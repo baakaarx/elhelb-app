@@ -98,10 +98,10 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     category: row.position === null ? null : ['A','B','C','D'][Math.min(3, Math.floor((Number(row.position)-1)*4/Number(row.buyer_count)))],
   });
   router.get('/customer-ranking', (req,res) => {
-    const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0,120) : '';
+    const query = typeof req.query.q === 'string' ? foldSearch(req.query.q.slice(0,120)) : '';
     const offset = Number(req.query.offset ?? 0), limit = 20;
     if (!Number.isSafeInteger(offset) || offset < 0 || offset > 10000000) { res.status(400).json({error:'راجع صفحة العملاء.'}); return; }
-    const match = `WHERE (?='' OR instr(lower(name),lower(?))>0 OR instr(phone,?)>0)`;
+    const match = `WHERE (?='' OR instr(${searchColumn('name')},?)>0 OR instr(${searchColumn('phone')},?)>0)`;
     const args = [query,query,query];
     const count = Number(store.get(`SELECT COUNT(*) AS n FROM customers ${match}`,...args)?.n || 0);
     const rows = store.all(`${customerRankCte} SELECT * FROM customer_ranks ${match}
@@ -162,9 +162,9 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       EXISTS(SELECT 1 FROM office_corrections_v1 x WHERE x.sale_id=s.id) AS corrected
       FROM office_sales_v1 s JOIN customers c ON c.id=s.customer_id JOIN warehouses w ON w.id=s.warehouse_id
       LEFT JOIN office_invoice_numbers_v1 n ON n.sale_id=s.id LEFT JOIN office_invoice_snapshots_v1 snap ON snap.sale_id=s.id
-      WHERE (?='' OR instr(${searchColumn('c.name')},lower(?))>0 OR instr(c.phone,?)>0 OR instr(lower(s.id),lower(?))>0
+      WHERE (?='' OR instr(${searchColumn('c.name')},lower(?))>0 OR instr(${searchColumn('c.phone')},?)>0 OR instr(lower(s.id),lower(?))>0
         OR instr(CAST(n.number AS TEXT),?)>0 OR instr(${searchColumn('w.name')},lower(?))>0
-        OR instr(${searchColumn('snap.customer_name')},lower(?))>0 OR instr(snap.phone,?)>0 OR instr(${searchColumn('snap.warehouse_name')},lower(?))>0)
+        OR instr(${searchColumn('snap.customer_name')},lower(?))>0 OR instr(${searchColumn('snap.phone')},?)>0 OR instr(${searchColumn('snap.warehouse_name')},lower(?))>0)
       ORDER BY CASE WHEN ?<>'' AND CAST(n.number AS TEXT)=? THEN 0 ELSE 1 END,s.created_at DESC,s.rowid DESC LIMIT ? OFFSET ?`,query,query,query,query,query,query,query,query,query,query,query,limit+1,offset);
     res.setHeader('Cache-Control','private, no-store');
     res.json({invoices:rows.slice(0,limit).map(x=>({...x,total:Number(x.total)/100,paid:Number(x.paid)/100})),offset,hasMore:rows.length>limit});

@@ -40,14 +40,21 @@ export const UNCONFIGURED = API_BASE === '' && Platform.OS !== 'web';
 // Bind this runtime to the session it displayed. Another tab may replace localStorage, but
 // it must never silently turn this tab's actions into actions by the other account.
 let boundToken: string | null | undefined;
+// Distinguishes even two logins to the same account; old asynchronous work must not own the new session.
+let sessionGeneration = 0;
+export const getSessionGeneration = () => sessionGeneration;
 export async function clearCurrentSession(): Promise<void> {
+  const generation = ++sessionGeneration;
   const expected = boundToken === undefined ? await getToken() : boundToken;
-  await clearTokenIfMatches(expected);
+  if (generation !== sessionGeneration) return;
   boundToken = null;
+  await clearTokenIfMatches(expected);
 }
 async function request<T>(path: string, init: RequestInit = {}, expectedToken?: string): Promise<T> {
-  const current = await getToken();
+  const generation = sessionGeneration;
   const loginRequest = path === '/api/auth/login' || path === '/api/auth/oauth';
+  const current = await getToken();
+  if (!loginRequest && generation !== sessionGeneration) throw new ApiError('الجلسة اتغيرت قبل إرسال الطلب.', 0, 'STALE_SESSION_RESPONSE');
   if (boundToken === undefined && !loginRequest) boundToken = current;
   if (!loginRequest && current !== boundToken) throw new ApiError('الجلسة اتغيرت في تبويب آخر. سجّل الدخول من جديد قبل المتابعة.', 401, 'SESSION_CHANGED');
   if (expectedToken !== undefined && (current !== expectedToken || boundToken !== expectedToken)) throw new ApiError('الجلسة اتغيرت؛ البيانات محفوظة لحسابها ولم تُرسل.', 401, 'SESSION_CHANGED');
@@ -64,7 +71,14 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
   const isJson = (res.headers.get('content-type') || '').includes('application/json');
   const body = isJson ? await res.json().catch(() => null) : null;
   if (!res.ok) {
-    if (res.status === 401 && !loginRequest) { await clearTokenIfMatches(token ?? null); boundToken = null; }
+    if (res.status === 401 && !loginRequest) {
+      // A response from an earlier login must not invalidate the current token. Treat it as
+      // an uncertain old request so callers do not mistake it for the current session expiring.
+      if (generation !== sessionGeneration || boundToken !== token) throw new ApiError('الرد يخص جلسة سابقة؛ راجع العملية قبل تكرارها.', 0, 'STALE_SESSION_RESPONSE');
+      await clearTokenIfMatches(token ?? null);
+      if (generation !== sessionGeneration || boundToken !== token) throw new ApiError('الرد يخص جلسة سابقة؛ راجع العملية قبل تكرارها.', 0, 'STALE_SESSION_RESPONSE');
+      boundToken = null;
+    }
     const code = typeof body?.code === 'string' ? body.code : undefined;
     throw new ApiError(body?.error || `فشل الطلب (${res.status})`, res.status, code);
   }
@@ -101,8 +115,9 @@ export const readOrderInvoiceNotice = (orderId:string) => post<{ok:true}>(`/api/
 
 export async function login(email: string, password: string) {
   const res = await post<{ token: string; user: User }>('/api/auth/login', { email: email.trim().toLowerCase(), password });
-  await setToken(res.token);
+  ++sessionGeneration;
   boundToken = res.token;
+  await setToken(res.token);
   return res.user;
 }
 export const me = () => get<{ user: User }>('/api/auth/me').then(r => r.user);
@@ -136,8 +151,9 @@ export const authProviders = () =>
  */
 export async function oauthLogin(provider: 'google' | 'apple', idToken: string, name?: string) {
   const res = await post<{ token: string; user: User }>('/api/auth/oauth', { provider, idToken, name });
-  await setToken(res.token);
+  ++sessionGeneration;
   boundToken = res.token;
+  await setToken(res.token);
   return res.user;
 }
 export const pushLocations = (points: GeoPoint[], expectedToken?: string) => post<{ accepted: number; duplicates: number }>('/api/locations', { points }, expectedToken);

@@ -51,3 +51,32 @@ test('order search works across pages without giving engineers other users order
  const other=await client.get('/api/orders').query({q:'عميل المهندس الثاني'}).set(a.auth);assert.deepEqual(other.body.orders,[]);
  const long=await client.get('/api/orders').query({q:'x'.repeat(121)}).set(admin);assert.equal(long.status,400);
 });
+
+test('stored Arabic and Persian digits and Arabic letter variants match in all customer searches without leaking ownership',async()=>{
+ const repEmail=`${randomUUID()}@search.local`, otherEmail=`${randomUUID()}@search.local`;
+ const rep=(await post('/api/reps',{name:'مهندس تطبيع',region:'القاهرة',email:repEmail,password:'RepPassword123!'})).user;
+ const other=(await post('/api/reps',{name:'مهندس آخر',region:'القاهرة',email:otherEmail,password:'RepPassword123!'})).user;
+ const repLogin=await client.post('/api/auth/login').send({email:repEmail,password:'RepPassword123!'});
+ const otherLogin=await client.post('/api/auth/login').send({email:otherEmail,password:'RepPassword123!'});
+ const repAuth={Authorization:`Bearer ${repLogin.body.token}`}, otherAuth={Authorization:`Bearer ${otherLogin.body.token}`};
+ const c=(await post('/api/customers',{name:'أَحمد ۱۲',phone:'٠١٠١٢٣٤٥٦٧٨',district:'إيتاي',repId:rep.id})).customer;
+ const sale=randomUUID(), order=randomUUID();
+ await post('/api/sales',{id:sale,customerId:c.id,warehouseId:warehouse,paid:0,lines:[{productId:product,qty:1,price:10}]});
+ await post('/api/orders',{id:order,customerId:c.id,recommendation:'سماد ٢٠',send:true},repAuth);
+ for(const q of ['احمد 12','أَحمد ۱۲','01012345678','٠١٠١٢٣٤٥٦٧٨']){
+  assert.ok((await client.get('/api/customers').query({q}).set(admin)).body.customers.some((v:any)=>v.id===c.id),`customers ${q}`);
+  assert.ok((await client.get('/api/sales/customer-ranking').query({q}).set(admin)).body.customers.some((v:any)=>v.id===c.id),`ranking ${q}`);
+  assert.ok((await client.get('/api/sales/invoices').query({q}).set(admin)).body.invoices.some((v:any)=>v.id===sale),`invoice ${q}`);
+  assert.ok((await client.get('/api/orders').query({q}).set(admin)).body.orders.some((v:any)=>v.id===order),`order ${q}`);
+  assert.deepEqual((await client.get('/api/customers').query({q}).set(otherAuth)).body.customers,[]);
+  assert.deepEqual((await client.get('/api/orders').query({q}).set(otherAuth)).body.orders,[]);
+ }
+ assert.ok((await client.get('/api/orders').query({q:'سماد 20'}).set(admin)).body.orders.some((v:any)=>v.id===order));
+ assert.ok((await client.get('/api/customers').query({q:'ايتاي'}).set(repAuth)).body.customers.some((v:any)=>v.id===c.id));
+ assert.equal((await client.patch(`/api/customers/${c.id}`).set(admin).send({name:'عميل جديد',phone:'01999999999'})).status,200);
+ const historical=await client.get('/api/sales/invoices').query({q:'01012345678'}).set(admin);
+ assert.ok(historical.body.invoices.some((v:any)=>v.id===sale && v.originalCustomerPhone==='٠١٠١٢٣٤٥٦٧٨'));
+ assert.deepEqual((await client.get('/api/customers').query({q:'%'}).set(admin)).body.customers,[]);
+ assert.deepEqual((await client.get('/api/customers').query({q:'_'}).set(admin)).body.customers,[]);
+ assert.ok(other.id);
+});

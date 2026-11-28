@@ -1281,8 +1281,8 @@ export function createApp(overrides: Partial<Config> = {}) {
     }
     const stage = (CUSTOMER_STAGES as readonly string[]).includes(String(req.query.stage)) ? String(req.query.stage) : '';
     if (stage) { where.push('c.stage=?'); params.push(stage); }
-    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
-    if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.village LIKE ? OR c.district LIKE ?)'); params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`); }
+    const q = typeof req.query.q === 'string' ? foldSearch(req.query.q.slice(0, 80)) : '';
+    if (q) { where.push(`(instr(${searchColumn('c.name')},?)>0 OR instr(${searchColumn('c.phone')},?)>0 OR instr(${searchColumn('c.village')},?)>0 OR instr(${searchColumn('c.district')},?)>0)`); params.push(q, q, q, q); }
     const limit = Math.min(500, Math.max(1, Math.floor(Number(req.query.limit) || 300)));
     const offset = Math.max(0, Math.min(1_000_000, Math.floor(Number(req.query.offset) || 0)));
     const rows = store.all(`${CUSTOMER_SELECT} WHERE ${where.length ? where.join(' AND ') : '1=1'}
@@ -2452,7 +2452,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     const orderSearch = foldSearch(String(req.query.q ?? ''));
     if (orderSearch.length > 120) { res.status(400).json({error:'عبارة البحث طويلة جدًا.'}); return; }
     if (orderSearch) {
-      where.push(`(instr(${searchColumn('c.name')},lower(?))>0 OR instr(c.phone,?)>0 OR instr(${searchColumn('u.name')},lower(?))>0 OR instr(lower(o.id),lower(?))>0 OR instr(${searchColumn('o.recommendation')},lower(?))>0 OR EXISTS(SELECT 1 FROM order_lines ol WHERE ol.order_id=o.id AND instr(${searchColumn('ol.product_name')},lower(?))>0))`);
+      where.push(`(instr(${searchColumn('c.name')},lower(?))>0 OR instr(${searchColumn('c.phone')},?)>0 OR instr(${searchColumn('u.name')},lower(?))>0 OR instr(lower(o.id),lower(?))>0 OR instr(${searchColumn('o.recommendation')},lower(?))>0 OR EXISTS(SELECT 1 FROM order_lines ol WHERE ol.order_id=o.id AND instr(${searchColumn('ol.product_name')},lower(?))>0))`);
       params.push(...Array(6).fill(orderSearch));
     }
     const rawLimit = req.query.limit === undefined ? '100' : String(req.query.limit);

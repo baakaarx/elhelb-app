@@ -11,25 +11,37 @@ const GPS_SAVE_WARNING_KEY = 'mandoub_gps_save_warning';
 // SecureStore has no web implementation; the packaged web build uses localStorage.
 const web = Platform.OS === 'web' && typeof localStorage !== 'undefined';
 
-export async function getToken(): Promise<string | null> {
-  try {
-    if (web) return localStorage.getItem(TOKEN_KEY);
-    return await SecureStore.getItemAsync(TOKEN_KEY);
-  } catch { return null; }
+// Serialize native SecureStore read/compare/delete against a new login in this runtime.
+// On web the actual compare-and-delete is synchronous, including across tabs.
+let tokenOperations: Promise<void> = Promise.resolve();
+function tokenOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const next = tokenOperations.then(operation);
+  tokenOperations = next.then(() => undefined, () => undefined);
+  return next;
 }
-export async function setToken(token: string | null): Promise<void> {
-  try {
-    if (web) { if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY); return; }
-    if (token) await SecureStore.setItemAsync(TOKEN_KEY, token);
-    else await SecureStore.deleteItemAsync(TOKEN_KEY);
-  } catch { /* a lost session is recoverable by signing in again */ }
+export function getToken(): Promise<string | null> {
+  return tokenOperation(async () => {
+    try { return web ? localStorage.getItem(TOKEN_KEY) : await SecureStore.getItemAsync(TOKEN_KEY); }
+    catch { return null; }
+  });
 }
-/** Do not erase a newer session installed by another browser tab. */
-export async function clearTokenIfMatches(expected: string | null): Promise<void> {
-  try {
-    if (web) { if (localStorage.getItem(TOKEN_KEY) === expected) localStorage.removeItem(TOKEN_KEY); return; }
-    if (await SecureStore.getItemAsync(TOKEN_KEY) === expected) await SecureStore.deleteItemAsync(TOKEN_KEY);
-  } catch { /* identity cleanup is best effort */ }
+export function setToken(token: string | null): Promise<void> {
+  return tokenOperation(async () => {
+    try {
+      if (web) { if (token) localStorage.setItem(TOKEN_KEY, token); else localStorage.removeItem(TOKEN_KEY); return; }
+      if (token) await SecureStore.setItemAsync(TOKEN_KEY, token);
+      else await SecureStore.deleteItemAsync(TOKEN_KEY);
+    } catch { /* a lost session is recoverable by signing in again */ }
+  });
+}
+/** Do not erase a newer session installed by another browser tab or a later local login. */
+export function clearTokenIfMatches(expected: string | null): Promise<void> {
+  return tokenOperation(async () => {
+    try {
+      if (web) { if (localStorage.getItem(TOKEN_KEY) === expected) localStorage.removeItem(TOKEN_KEY); return; }
+      if (await SecureStore.getItemAsync(TOKEN_KEY) === expected) await SecureStore.deleteItemAsync(TOKEN_KEY);
+    } catch { /* identity cleanup is best effort */ }
+  });
 }
 export async function getConsentAt(): Promise<number | null> {
   try {
@@ -81,7 +93,7 @@ export async function getActiveShift(): Promise<string | null> {
 }
 export async function setActiveShift(id: string | null): Promise<void> {
   try {
-    if (web) { if (id) localStorage.setItem(SHIFT_KEY, id); else localStorage.removeItem(SHIFT_KEY); return; }
+    if (web) { if (id) sessionStorage.setItem(SHIFT_KEY, id); else sessionStorage.removeItem(SHIFT_KEY); return; }
     if (id) await SecureStore.setItemAsync(SHIFT_KEY, id);
     else await SecureStore.deleteItemAsync(SHIFT_KEY);
   } catch { /* non-fatal */ }
