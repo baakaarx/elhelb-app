@@ -205,7 +205,28 @@ export async function myCustomers(): Promise<{ customers: Customer[] }> {
  * here, «بكام» is answered by the office. Cached the way the customer book is, because the question gets
  * asked in a farm with two bars of signal.
  */
-export const myProducts = () => get<{ products: Product[] }>('/api/products');
+export async function myProducts(): Promise<{ products: Product[] }> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const products: Product[] = [];
+      let revision: string | undefined;
+      for (let offset = 0; offset <= 1_000_000; offset += 300) {
+        const query = offset ? `?offset=${offset}${revision === undefined ? '' : `&revision=${encodeURIComponent(revision)}`}` : '';
+        const page = await get<{ products: Product[]; hasMore?: boolean; revision?: string }>(`/api/products${query}`);
+        if (!Array.isArray(page?.products)) throw new Error('تعذر قراءة قائمة الأصناف كاملة.');
+        if (!offset) revision = page.revision;
+        products.push(...page.products);
+        if (page.hasMore === undefined && page.products.length === 300) throw new Error('تعذر التأكد من اكتمال الأصناف؛ حدّث السيرفر.');
+        if (!page.hasMore) return { products };
+        if (!page.products.length) throw new Error('تعذر إكمال تحميل الأصناف.');
+      }
+      throw new Error('قائمة الأصناف أكبر من الحد المتاح للتحميل.');
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'PRODUCTS_CHANGED' || attempt === 2) throw error;
+    }
+  }
+  throw new Error('تعذر تحميل الأصناف كاملة.');
+}
 export const myRoute = (userId: string, date?: string) => get<RouteResponse>(`/api/reps/${userId}/route${date ? `?date=${date}` : ''}`);
 /**
  * `recordedAt` is the instant the visit was recorded. It is only sent when the phone had no
@@ -219,7 +240,7 @@ export async function checkInVisit(visit: VisitInput & { recordedAt?: number }, 
 export interface CheckOutBody {
   outcome: string; notes: string; amount: number | null;
   location: { lat: number; lng: number; accuracy: number | null } | null;
-  recordedAt?: number;
+  recordedAt?: number; requestId?: string; requestCapturedAt?: number;
 }
 export async function checkOutVisit(id: string, body: CheckOutBody, expectedToken?: string) {
   const result = await post<{ visit: Visit; duplicate: boolean; recordedLate?: boolean }>(`/api/visits/${id}/check-out`, body, expectedToken);

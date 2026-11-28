@@ -302,3 +302,21 @@ test('catalogue rejects prices below a piastre or above sale limit without repla
   const listed=await client.get('/api/products?q='+encodeURIComponent('سعر بدقة زائدة')).set(admin);
   assert.equal(listed.body.products[0].prices[0].price,10.25);
 });
+
+test('catalogue pages include all products, validate limits and use literal normalized search', async () => {
+ const rep=await makeRep('مهندس الصفحات');
+ const now=Date.now();
+ for(let i=0;i<302;i++) store.run('INSERT INTO products(id,name,category,unit,unit_size,notes,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),`صنف صفحات ${String(i).padStart(3,'0')}`,'other','عبوة','','ملاحظة سرية',1,now,now);
+ store.run('INSERT INTO products(id,name,category,unit,unit_size,notes,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),'أَمين ۱۲','other','عبوة','','',1,now,now);
+ const first=await client.get('/api/products').set(rep.auth); assert.equal(first.body.products.length,300); assert.equal(first.body.hasMore,true);
+ const next=await client.get('/api/products').query({offset:300}).set(rep.auth); assert.equal(next.body.hasMore,false); assert.ok(next.body.products.length>=3);
+ assert.equal(new Set([...first.body.products,...next.body.products].map((p:any)=>p.id)).size,first.body.products.length+next.body.products.length);
+ assert.ok([...first.body.products,...next.body.products].every((p:any)=>p.prices===undefined && p.notes===undefined));
+ assert.ok((await client.get('/api/products').query({q:'امين 12'}).set(admin)).body.products.some((p:any)=>p.name==='أَمين ۱۲'));
+ assert.equal((await client.get('/api/products').query({q:'%'}).set(admin)).body.products.length,0);
+ assert.equal((await client.get('/api/products').query({q:'ملاحظة سرية'}).set(rep.auth)).body.products.length,0);
+ for(const limit of ['1.5','foo','-1','0','501']) assert.equal((await client.get('/api/products').query({limit}).set(admin)).status,400);
+ store.run('DELETE FROM products WHERE id=?',first.body.products[0].id);
+ const changed=await client.get('/api/products').query({offset:300,revision:first.body.revision}).set(rep.auth);
+ assert.equal(changed.status,409); assert.equal(changed.body.code,'PRODUCTS_CHANGED');
+});

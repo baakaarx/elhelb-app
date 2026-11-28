@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { build } from 'esbuild';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+// Native APIs are deliberately simulated: this is not an Android background-service test.
+const mocks: Record<string,string> = {
+ 'react-native': `export const Platform={OS:'android'}`,
+ 'expo-battery': `export async function getBatteryLevelAsync(){return 1}`,
+ 'expo-location': `export const Accuracy={High:1}; export const watchPositionAsync=()=>new Promise(resolve=>{globalThis.__track.release=()=>{globalThis.__track.watcher=true;resolve({remove(){globalThis.__track.watcher=false}})}}); export const getForegroundPermissionsAsync=async()=>({status:'granted'}); export const getBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const requestForegroundPermissionsAsync=getForegroundPermissionsAsync; export const requestBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const hasStartedLocationUpdatesAsync=async()=>globalThis.__track.background; export const startLocationUpdatesAsync=async()=>{globalThis.__track.background=true}; export const stopLocationUpdatesAsync=async()=>{globalThis.__track.background=false}`,
+ 'expo-task-manager': `export const isTaskDefined=()=>false;export const defineTask=(_,fn)=>{globalThis.__task=fn}`,
+ './storage': `export async function setActiveShift(id){if(id===null && globalThis.__track.delayStop) await new Promise(resolve=>{globalThis.__track.releaseStop=resolve}); globalThis.__track.shift=id} export async function getActiveShift(){return globalThis.__track.shift}`,
+ './reports': `export async function enqueueLocation(point){globalThis.__track.points.push(point)} export async function flushOutbox(){}`,
+ './location': `export const MAX_ACCURACY_M=120;export const metersBetween=()=>0`,
+ './trackingAccuracy': `export const queueableAccuracy=()=>true`,
+ './locationCache': `export const discardCachedFixForMockLocation=()=>{}`,
+ './locationIntegrity': `export const announceMockLocation=()=>{};export const isMockedLocation=()=>false`,
+ './device': `export async function getDeviceId(){return 'device'}`,
+ './api': `export async function reportMockLocation(){}`,
+};
+async function load(file:string) {
+ const result=await build({entryPoints:[fileURLToPath(new URL(`../../mobile/src/${file}.ts`,import.meta.url))],bundle:true,platform:'node',format:'cjs',write:false,plugins:[{name:'isolated-native',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]!==undefined?{path:a.path,namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:'js'}));}}]});
+ const context:any={console,setTimeout,clearTimeout,Promise,Date,Math,globalThis:null,__track:{shift:null,watcher:false,background:false,points:[]},module:{exports:{}},exports:{}};
+ context.globalThis=context; vm.runInNewContext(result.outputFiles[0].text,context); return context;
+}
+test('tracking start and stop serialize; stale operations do not take ownership',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ let current=true; const start=tracking.startTracking('old',{background:true,isCurrent:()=>current});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ current=false; const stop=tracking.stopTracking(); c.__track.release(); await Promise.all([start,stop]);
+ assert.equal(c.__track.shift,null); assert.equal(c.__track.watcher,false); assert.equal(c.__track.background,false);
+ c.__track.release=null; const second=tracking.startTracking('new',{background:true});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release(); await second; await tracking.stopTracking(()=>false);
+ assert.equal(c.__track.shift,'new'); assert.equal(c.__track.background,true);
+ await tracking.stopTracking(); assert.equal(c.__track.shift,null); assert.equal(c.__track.background,false);
+});
+test('a delayed stop cannot erase or stop a newer tracking session',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ const first=tracking.startTracking('old',{background:true});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release(); await first;
+ c.__track.delayStop=true; const stop=tracking.stopTracking();
+ while(!c.__track.releaseStop) await new Promise(r=>setImmediate(r));
+ c.__track.release=null; const next=tracking.startTracking('new',{background:true});
+ assert.equal(c.__track.shift,'old');
+ c.__track.delayStop=false; c.__track.releaseStop(); await stop;
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release(); await next;
+ assert.equal(c.__track.shift,'new'); assert.equal(c.__track.watcher,true); assert.equal(c.__track.background,true);
+ await tracking.stopTracking();
+});
+test('background heartbeat uses fix timestamps, including delayed batches',async()=>{
+ const c=await load('trackingTask'); c.__track.shift='shift';
+ const now=Date.now(), times=[now-180000,now-120000,now-60000];
+ const locations=times.map(timestamp=>({timestamp,coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}})).reverse();
+ await c.__task({data:{locations},error:null});
+ assert.deepEqual(Array.from(c.__track.points,(p:any)=>p.recordedAt),times);
+});

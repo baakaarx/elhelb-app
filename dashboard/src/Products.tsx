@@ -68,10 +68,30 @@ export default function Products(_props: { timezone?: string }) {
     const id = ++requestId.current;
     setLoading(true); setError('');
     try {
-      const [list, kinds] = await Promise.all([
-        api<{ products: Product[] }>(`/api/products?${query}`),
-        api<{ tiers: PriceTier[] }>('/api/price-tiers'),
-      ]);
+      const fetchProducts = async () => {
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const products: Product[] = [];
+            let revision: string | undefined;
+            for (let offset = 0; offset <= 1_000_000; offset += 300) {
+              const params = new URLSearchParams(query);
+              if (offset) { params.set('offset', String(offset)); if (revision !== undefined) params.set('revision', revision); }
+              const page = await api<{ products: Product[]; hasMore?: boolean; revision?: string }>(`/api/products?${params}`);
+              if (!Array.isArray(page.products)) throw new Error('تعذر قراءة قائمة الأصناف كاملة.');
+              if (!offset) revision = page.revision;
+              products.push(...page.products);
+              if (page.hasMore === undefined && page.products.length === 300) throw new Error('تعذر التأكد من اكتمال الأصناف؛ حدّث السيرفر.');
+              if (!page.hasMore) return { products };
+              if (!page.products.length) throw new Error('تعذر إكمال تحميل الأصناف.');
+            }
+            throw new Error('قائمة الأصناف أكبر من الحد المتاح للتحميل.');
+          } catch (error) {
+            if (!(error instanceof ApiError) || error.code !== 'PRODUCTS_CHANGED' || attempt === 2) throw error;
+          }
+        }
+        throw new Error('تعذر تحميل الأصناف كاملة.');
+      };
+      const [list, kinds] = await Promise.all([fetchProducts(), api<{ tiers: PriceTier[] }>('/api/price-tiers')]);
       if (id !== requestId.current || currentQuery.current !== query) return;
       setResult({ query, products: list.products });
       setTiers(kinds.tiers);

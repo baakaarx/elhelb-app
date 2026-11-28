@@ -33,9 +33,12 @@ export function confirmedCheckIn(input: VisitInput, response: unknown): boolean 
   return !!r && r.id === input.id && r.customerId === input.customerId && r.purpose === input.purpose
     && r.inLat === input.location.lat && r.inLng === input.location.lng && r.inAccuracy === input.location.accuracy;
 }
-export function confirmedCheckOut(id: string, input: { outcome: string; notes: string; location: {lat: number; lng: number} | null }, response: unknown): boolean {
+export function confirmedCheckOut(id: string, input: { outcome: string; notes: string; location: {lat: number; lng: number} | null; recordedAt?: number; requestId?: string; requestCapturedAt?: number }, response: unknown): boolean {
   const r = entity(response, 'visit');
-  return !!r && r.id === id && r.status === 'closed' && r.outcome === input.outcome.trim()
+  const result = response as Value | null;
+  const timeConfirmed = input.requestId ? result?.checkoutRequestId === input.requestId && result?.checkoutCapturedAt === input.requestCapturedAt
+    : input.recordedAt === undefined || result?.checkoutRecordedAt === input.recordedAt || r?.checkedOutAt === input.recordedAt;
+  return !!r && timeConfirmed && r.id === id && r.status === 'closed' && r.outcome === input.outcome.trim()
     && (!input.notes.trim() || r.notes === input.notes.trim())
     && r.outLat === (input.location?.lat ?? null) && r.outLng === (input.location?.lng ?? null);
 }

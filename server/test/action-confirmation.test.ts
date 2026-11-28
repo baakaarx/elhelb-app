@@ -32,3 +32,13 @@ test('unconfirmed report stays in outbox and produces an explicit warning',async
  const result=await replayOutboxActions([{key:'r',kind:'report',payload:JSON.stringify(report)}] as any,{remove:async id=>{removed.push(id);},bump:async id=>{bumped.push(id);},reject:async()=>{},unreject:async()=>{}},{checkIn:async()=>{},checkOut:async()=>{},dailyReport:async()=>{},createOrder:async()=>{},report:async()=>{throw Object.assign(new Error('unknown response'),{status:503,code:'ACTION_CONFIRMATION_UNCERTAIN'});}});
  assert.deepEqual(removed,[]);assert.deepEqual(bumped,['r']);assert.match(result.notice!,/ما زالت على الهاتف/);
 });
+
+test('checkout confirmation requires request identity or the original offline time',()=>{
+ const row={id:'v',status:'closed',outcome:'تم',notes:'',outLat:null,outLng:null,checkedOutAt:1000};
+ const body={outcome:'تم',notes:'',location:null,recordedAt:2000};
+ assert.equal(confirmedCheckOut('v',body,{duplicate:true,visit:row}),false);
+ assert.equal(confirmedCheckOut('v',body,{duplicate:true,visit:row,checkoutRecordedAt:2000}),true);
+ const identified={...body,requestId:'id',requestCapturedAt:2000};
+ assert.equal(confirmedCheckOut('v',identified,{duplicate:true,visit:row,checkoutRecordedAt:2000}),false);
+ assert.equal(confirmedCheckOut('v',identified,{duplicate:true,visit:row,checkoutRequestId:'id',checkoutCapturedAt:2000}),true);
+});

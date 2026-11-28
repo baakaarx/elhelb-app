@@ -28,7 +28,16 @@ const STANDSTILL_MS = 30000;
 const STANDSTILL_METERS = 5;
 
 type Listener = (point: GeoPoint) => void;
+// All lifecycle operations share one queue: a late native start/stop must finish before the
+// next session can own the watcher, storage and background service.
+let lifecycleTail: Promise<void> = Promise.resolve();
+function lifecycle<T>(work: () => Promise<T>): Promise<T> {
+  const next = lifecycleTail.then(work);
+  lifecycleTail = next.then(() => undefined, () => undefined);
+  return next;
+}
 let subscription: Location.LocationSubscription | null = null;
+let shiftStartedAt = 0;
 let shiftId: string | null = null;
 let lastQueued: { lat: number; lng: number; at: number } | null = null;
 let mockReportState: { shiftId: string; lastAttemptAt: number; sent: boolean } | null = null;
@@ -40,6 +49,8 @@ const listeners = new Set<Listener>();
  * the accuracy gate on top of this.
  */
 export function shouldQueueFix(lat: number, lng: number, now: number = Date.now()): boolean {
+  // Delayed historical batches must not be suppressed by a newer foreground fix.
+  if (lastQueued && now < lastQueued.at) return true;
   if (lastQueued && now - lastQueued.at < STANDSTILL_MS && metersBetween(lastQueued, { lat, lng }) < STANDSTILL_METERS) return false;
   lastQueued = { lat, lng, at: now };
   return true;
@@ -127,10 +138,15 @@ export async function startBackgroundUpdates(): Promise<{ backgroundRunning: boo
   }
 }
 
-export async function startTracking(id: string, opts: { background: boolean; startedAt?: number } = { background: true }): Promise<{ backgroundRunning: boolean }> {
+export function startTracking(id: string, opts: { background: boolean; startedAt?: number; isCurrent?: () => boolean } = { background: true }): Promise<{ backgroundRunning: boolean }> {
+ return lifecycle(async () => {
+  const current = opts.isCurrent ?? (() => true);
+  if (!current()) return { backgroundRunning: false };
   shiftId = id;
+  shiftStartedAt = opts.startedAt ?? 0;
   lastQueued = null;
   await setActiveShift(id);
+  if (!current()) { await stopTrackingInternal(); return { backgroundRunning: false }; }
   if (!subscription) {
     subscription = await Location.watchPositionAsync(
       { accuracy: Location.Accuracy.High, timeInterval: CHUNK_MS, distanceInterval: 1 },
@@ -150,14 +166,14 @@ export async function startTracking(id: string, opts: { background: boolean; sta
           }
           return; // Never queue a location the operating system identifies as simulated.
         }
-        if (!shiftId || !Number.isFinite(position.timestamp) || position.timestamp < (opts.startedAt ?? 0)) return;
+        if (!shiftId || !Number.isFinite(position.timestamp) || position.timestamp < shiftStartedAt) return;
         const { latitude, longitude, accuracy } = position.coords;
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
         if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return;
         const now = Date.now();
         // Jitter filter + accuracy gate + stillness heartbeat, in one place shared with the
         // background task. A heartbeat requires a usable actual fix.
-        const fix = queueableFix(latitude, longitude, accuracy, now);
+        const fix = queueableFix(latitude, longitude, accuracy, position.timestamp || now);
         if (!fix) return;
         const point: GeoPoint = {
           id: randomUUID(), shiftId,
@@ -178,17 +194,24 @@ export async function startTracking(id: string, opts: { background: boolean; sta
   // The foreground service is what keeps locations flowing with the screen locked. Starting it
   // can fail (permission revoked, OS refusal) — that used to be swallowed, so the engineer
   // believed tracking was on while it died the moment the phone locked. Report the truth.
+  if (!current()) { await stopTrackingInternal(); return { backgroundRunning: false }; }
   const backgroundRunning = opts.background ? (await startBackgroundUpdates()).backgroundRunning : false;
+  if (!current()) { await stopTrackingInternal(); return { backgroundRunning: false }; }
   return { backgroundRunning };
+ });
 }
-export async function stopTracking() {
+async function stopTrackingInternal() {
   shiftId = null;
+  shiftStartedAt = 0;
   lastQueued = null;
   await setActiveShift(null);
   subscription?.remove();
   subscription = null;
   const running = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK).catch(() => false);
   if (running) await Location.stopLocationUpdatesAsync(BACKGROUND_TASK).catch(() => undefined);
+}
+export function stopTracking(isCurrent: () => boolean = () => true): Promise<void> {
+  return lifecycle(async () => { if (isCurrent()) await stopTrackingInternal(); });
 }
 export function onPoint(listener: Listener) {
   listeners.add(listener);
