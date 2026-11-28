@@ -56,8 +56,9 @@ function escapeXml(value: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
-    // Strip control characters that Excel refuses to open.
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
+    // XML 1.0 permits tabs/newlines and valid scalar values, but not lone surrogates,
+    // U+FFFE/U+FFFF or the other prohibited control characters.
+    .replace(/[^\u0009\u000a\u000d\u0020-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/gu, '');
 }
 
 function cellXml(ref: string, value: CellValue, style: number): string {

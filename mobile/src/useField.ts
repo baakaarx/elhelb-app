@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
-import { myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift, checkInVisit, checkOutVisit } from './api';
+import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift, checkInVisit, checkOutVisit } from './api';
 import { sendOrderWithOutbox, enqueueVisitCheckIn, enqueueVisitCheckOut, flushOutbox, outboxOwnerStatus, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
 import { hasBackgroundPermission, hasForegroundPermission, isBackgroundTracking, requestPermissions, startTracking, stopTracking } from './tracking';
 import { captureOnce, locationIssueMessage } from './location';
@@ -116,6 +116,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   /** Whose list is currently in memory: a second engineer on this phone must never see the first one's. */
   const listOwnerRef = useRef<string | null>(null);
   const customerRequestRef = useRef(0);
+  const productRequestRef = useRef(0);
+  const refreshRequestRef = useRef(0);
   const currentUserId = useRef(user?.id ?? null);
   currentUserId.current = user?.id ?? null;
   const writeCustomers = useCallback((next: Customer[]) => {
@@ -149,32 +151,43 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   useEffect(() => { trackingActiveRef.current = trackingActive; }, [trackingActive]);
 
   const refresh = useCallback(async () => {
-    if (!user) return;
+    if (!user || currentUserId.current !== user.id) return;
+    const generation = getSessionGeneration(), request = ++refreshRequestRef.current;
+    const isCurrent = () => mounted.current && currentUserId.current === user.id
+      && getSessionGeneration() === generation && refreshRequestRef.current === request;
     try {
       const [state, nextSummary, nextVisits] = await Promise.all([
         shiftState(),
         mySummary(),
         myVisits(),
       ]);
-      // A single empty answer used to look like "the shift ended". If the phone believes a
-      // shift is open, ask once more before dropping the engineer out mid-workday.
-      const confirmed = await confirmShiftState(state.shift, !!(await getActiveShift()), shiftState,
-        () => new Promise(resolve => setTimeout(resolve, 900)));
+      if (!isCurrent()) return;
+      const locallyActive = !!(await getActiveShift());
+      if (!isCurrent()) return;
+      // Recheck the session before retrying and before any tracking or storage side effects.
+      const confirmed = await confirmShiftState(state.shift, locallyActive, () => {
+        if (!isCurrent()) throw new Error('الطلب يخص جلسة سابقة.');
+        return shiftState();
+      }, () => new Promise(resolve => setTimeout(resolve, 900)));
+      if (!isCurrent()) return;
       if (confirmed.closed) {
         await setActiveShift(null);
+        if (!isCurrent()) return;
         await stopTracking().catch(() => undefined);
+        if (!isCurrent()) return;
         setTrackingActive(false);
         setError('الوردية اتقفلت على الحساب من السيرفر. ابدأ وردية جديدة عشان تسجيل الموقع يرجع.');
       }
-      if (!mounted.current) return;
+      if (!isCurrent()) return;
       setSummary({ ...(nextSummary ?? {}), shift: confirmed.shift } as RepSummary);
       setVisits(Array.isArray(nextVisits.visits) ? nextVisits.visits : []);
     } catch (e) {
+      if (!isCurrent()) return;
       const status = (e as { status?: number }).status ?? 0;
       if (status === 401) { onSessionExpired(); return; }
-      if (mounted.current) setError((e as Error).message);
+      setError((e as Error).message);
     } finally {
-      if (mounted.current) setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [user, onSessionExpired]);
 
@@ -186,9 +199,10 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
    * not pay for it every quarter-minute.
    */
   const loadCustomers = useCallback(async () => {
+    if (!user || currentUserId.current !== user.id) return;
     const request = ++customerRequestRef.current;
-    if (!user) { writeCustomers([]); setCustomersNotice(''); listOwnerRef.current = null; return; }
-    const isCurrent = () => mounted.current && customerRequestRef.current === request && currentUserId.current === user.id;
+    const generation = getSessionGeneration();
+    const isCurrent = () => mounted.current && customerRequestRef.current === request && currentUserId.current === user.id && getSessionGeneration() === generation;
     if (listOwnerRef.current !== user.id) {
       listOwnerRef.current = user.id;
       writeCustomers([]);
@@ -219,7 +233,9 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
    * network is gone, and the notice says it is not fresh rather than pretending otherwise.
    */
   const loadProducts = useCallback(async () => {
-    if (!user) { writeProducts([]); setProductsNotice(''); productsOwnerRef.current = null; return; }
+    if (!user || currentUserId.current !== user.id) return;
+    const generation = getSessionGeneration(), request = ++productRequestRef.current;
+    const isCurrent = () => mounted.current && currentUserId.current === user.id && getSessionGeneration() === generation && productRequestRef.current === request;
     if (productsOwnerRef.current !== user.id) {
       productsOwnerRef.current = user.id;
       writeProducts([]);
@@ -228,18 +244,18 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     setProductsLoading(true);
     try {
       const res = await myProducts();
-      if (!mounted.current) return;
+      if (!isCurrent()) return;
       writeProducts(Array.isArray(res.products) ? res.products : []);
       setProductsNotice('');
     } catch (e) {
-      if (!mounted.current) return;
+      if (!isCurrent()) return;
       const status = (e as { status?: number }).status ?? 0;
       if (status === 401) { onSessionExpired(); return; }
       setProductsNotice(productsRef.current.length
         ? 'القائمة المعروضة من آخر اتصال — أي صنف جديد يضيفه المكتب هيظهر أول ما الشبكة ترجع.'
         : `تعذر تحميل قائمة الأصناف. ${(e as Error).message || ''}`.trim());
     } finally {
-      if (mounted.current) setProductsLoading(false);
+      if (isCurrent()) setProductsLoading(false);
     }
   }, [onSessionExpired, user, writeProducts]);
 
@@ -250,19 +266,22 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       writeProducts([]); productsOwnerRef.current = null;
       return;
     }
+    let active = true;
+    const generation = getSessionGeneration();
+    const isCurrent = () => active && mounted.current && currentUserId.current === user.id && getSessionGeneration() === generation;
     void refresh();
     void checkGpsSaveNotice();
     void refreshQueuedVisits().catch(() => undefined);
     const timer = setInterval(() => {
-      if (syncing.current) return;
+      if (!isCurrent() || syncing.current) return;
       syncing.current = true;
       void (async () => {
         await checkGpsSaveNotice();
         const result = await flushOutbox(user.id).catch(() => {
-          if (mounted.current) setSyncNotice('تعذر قراءة أو مزامنة البيانات المحفوظة على الهاتف. حالة المزامنة غير مؤكدة؛ لا تمسح بيانات التطبيق واطلب المساعدة.');
+          if (isCurrent()) setSyncNotice('تعذر قراءة أو مزامنة البيانات المحفوظة على الهاتف. حالة المزامنة غير مؤكدة؛ لا تمسح بيانات التطبيق واطلب المساعدة.');
           return null;
         });
-        if (result && mounted.current) {
+        if (result && isCurrent()) {
           setPending(result.pending);
           // Cleared as soon as the server accepts the fixes again, so a fixed clock does not
           // leave a stale warning pinned to the screen all day.
@@ -274,20 +293,20 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         // not when the manager reports a stale signal.
         if (trackingActiveRef.current && Platform.OS !== 'web') {
           const running = await isBackgroundTracking();
-          if (mounted.current) setBackgroundNotice(running ? '' : BACKGROUND_NOTICE);
+          if (isCurrent()) setBackgroundNotice(running ? '' : BACKGROUND_NOTICE);
         }
-        await refresh();
+        if (isCurrent()) await refresh();
       })().catch(() => undefined).finally(() => { syncing.current = false; });
     }, 15000);
     void flushOutbox(user.id).then(result => {
       void refreshQueuedVisits().catch(() => undefined);
-      if (mounted.current) {
+      if (isCurrent()) {
         setPending(result.pending);
         setSyncNotice(result.notice ?? '');
         setOfflineNotice(pendingVisitNotice(result.pendingVisits, result.pendingOrders));
       }
-    }).catch(() => { if (mounted.current) setSyncNotice('تعذر قراءة أو مزامنة البيانات المحفوظة على الهاتف. حالة المزامنة غير مؤكدة؛ لا تمسح بيانات التطبيق واطلب المساعدة.'); });
-    return () => clearInterval(timer);
+    }).catch(() => { if (isCurrent()) setSyncNotice('تعذر قراءة أو مزامنة البيانات المحفوظة على الهاتف. حالة المزامنة غير مؤكدة؛ لا تمسح بيانات التطبيق واطلب المساعدة.'); });
+    return () => { active = false; clearInterval(timer); };
   }, [user, refresh, checkGpsSaveNotice, refreshQueuedVisits]);
 
   /**

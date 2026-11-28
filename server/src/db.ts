@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { foldSearch } from './search.js';
 
 export type Row = Record<string, any>;
 /** An open shift with no fixes for this long is treated as left behind, not as still running. */
@@ -37,6 +38,8 @@ export class Store {
   constructor(path: string) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
+    // Register per connection so stored values and search terms use the same Unicode rules.
+    this.db.function('fold_search', { deterministic: true }, value => foldSearch(String(value ?? '')));
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
