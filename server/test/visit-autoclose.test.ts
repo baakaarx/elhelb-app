@@ -416,3 +416,69 @@ test('the filters only add the extra rows they are about', async () => {
   assert.ok(!(await openOnly()).some(visit => visit.id === autoId), 'but not on the open one');
   assert.equal(listed.length, new Set(listed.map(visit => visit.id)).size, 'no visit is listed twice');
 });
+
+test('all retained actionable old visits are visible and all flags are booleans', async () => {
+  const rep = await makeRep('long-backlog');
+  await openShift(rep.token, `device-${rep.id.slice(0, 6)}`);
+  const id = await checkIn(rep.token, 'مزرعة نتيجة قديمة');
+  await client.post('/api/shifts/stop').set('Authorization', `Bearer ${rep.token}`);
+  const old = Date.now() - 30 * DAY;
+  store.run('UPDATE visits SET checked_in_at=? WHERE id=?', old, id);
+  const columns = store.all('PRAGMA table_info(visits)').map(row => String(row.name));
+  const source = store.get('SELECT * FROM visits WHERE id=?', id)!;
+  for (let i = 0; i < 55; i++) {
+    const values = columns.map(col => col === 'id' ? randomUUID() : col === 'checked_in_at' ? old + (i + 1) * 1000 : source[col]);
+    store.run(`INSERT INTO visits(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, ...values);
+  }
+  const listed = await client.get('/api/visits').set('Authorization', `Bearer ${rep.token}`);
+  assert.equal(listed.body.visits.length, 56);
+  const row = listed.body.visits.find((v: any) => v.id === id);
+  assert.equal(row.pendingResult, true); assert.equal(row.autoClosed, true); assert.equal(row.recordedOffline, false);
+  const completed = await client.post(`/api/visits/${id}/check-out`).set('Authorization', `Bearer ${rep.token}`)
+    .send({ outcome: 'نتيجة محفوظة', notes: '', amount: null, location: null });
+  assert.equal(completed.status, 200, JSON.stringify(completed.body));
+  const again = await client.get('/api/visits').set('Authorization', `Bearer ${rep.token}`);
+  assert.equal(again.body.visits.length, 55);
+});
+
+test('manager pages and daily summary cover more than 300 visits', async () => {
+  const rep = await makeRep('paged');
+  await openShift(rep.token, `device-${rep.id.slice(0, 6)}`);
+  const id = await checkIn(rep.token, 'مزرعة اختبار صفحات');
+  await client.post('/api/shifts/stop').set('Authorization', `Bearer ${rep.token}`);
+  const columns = store.all('PRAGMA table_info(visits)').map(row => String(row.name));
+  const source = store.get('SELECT * FROM visits WHERE id=?', id)!;
+  for (let i = 0; i < 304; i++) {
+    const values = columns.map(col => col === 'id' ? randomUUID() : col === 'auto_closed' ? 0 : col === 'duration_seconds' ? 120 : col === 'outcome' ? 'تم' : source[col]);
+    store.run(`INSERT INTO visits(${columns.join(',')}) VALUES(${columns.map(() => '?').join(',')})`, ...values);
+  }
+  const auth = `Bearer ${await admin()}`;
+  const day = localDate(config.timezone);
+  const first = await client.get('/api/visits').query({ date: day, repId: rep.id }).set('Authorization', auth);
+  const second = await client.get('/api/visits').query({ date: day, repId: rep.id, offset: 300 }).set('Authorization', auth);
+  assert.equal(first.body.total, 305); assert.equal(first.body.visits.length, 300);
+  assert.equal(second.body.visits.length, 5);
+  assert.equal(new Set([...first.body.visits, ...second.body.visits].map((v: any) => v.id)).size, 305);
+  assert.equal((await client.get('/api/visits?offset=-1').set('Authorization', auth)).status, 400);
+  const summary = await client.get('/api/me/summary').set('Authorization', `Bearer ${rep.token}`);
+  assert.equal(summary.body.visitsTotal, 305); assert.equal(summary.body.visitsCompleted, 305);
+  assert.equal(summary.body.avgVisitSeconds, 120, 'average uses all measured rows and excludes automatic closes');
+  const phone = await client.get('/api/visits').set('Authorization', `Bearer ${rep.token}`);
+  assert.equal(phone.body.visits.length, 305);
+});
+
+test('an open visit older than two weeks is returned and can be closed', async () => {
+  const rep = await makeRep('old-open');
+  const shift = await openShift(rep.token, `device-${rep.id.slice(0, 6)}`);
+  const id = await checkIn(rep.token, 'زيارة مفتوحة قديمة');
+  const old = Date.now() - 30 * DAY;
+  store.run('UPDATE visits SET checked_in_at=? WHERE id=?', old, id);
+  store.run('UPDATE shifts SET started_at=? WHERE id=?', old - 60000, shift);
+  const listed = await client.get('/api/visits').set('Authorization', `Bearer ${rep.token}`);
+  const item = listed.body.visits.find((v: any) => v.id === id);
+  assert.equal(item?.status, 'open');
+  assert.equal(item?.autoClosed, false); assert.equal(item?.pendingResult, false);
+  const closed = await client.post(`/api/visits/${id}/check-out`).set('Authorization', `Bearer ${rep.token}`)
+    .send({ outcome: 'نتيجة زيارة قديمة', notes: '', amount: null, location: null });
+  assert.equal(closed.status, 200, JSON.stringify(closed.body));
+});

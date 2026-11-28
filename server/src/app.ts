@@ -558,7 +558,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       recordedOffline: Boolean(row.recordedOffline),
     } : row) as T;
   function visitRow(id: string) { return asVisit(store.get(`${VISIT_SELECT} WHERE v.id=?`, id)); }
-  function listVisits(filter: { userId?: string; repId?: string; date?: string; status?: string }) {
+  function visitFilter(filter: { userId?: string; repId?: string; date?: string; status?: string }) {
     const where: string[] = []; const params: any[] = [];
     if (filter.userId) { where.push('v.user_id=?'); params.push(filter.userId); }
     if (filter.repId) { where.push('v.user_id=?'); params.push(filter.repId); }
@@ -567,7 +567,16 @@ export function createApp(overrides: Partial<Config> = {}) {
       const bounds = dayBounds(filter.date, config.timezone);
       where.push('v.checked_in_at>=? AND v.checked_in_at<?'); params.push(bounds.start, bounds.end);
     }
-    return store.all(`${VISIT_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY v.checked_in_at DESC LIMIT 300`, ...params).map(asVisit);
+    return { sql: where.length ? 'WHERE ' + where.join(' AND ') : '', params };
+  }
+  function listVisits(filter: { userId?: string; repId?: string; date?: string; status?: string }, page?: { limit: number; offset: number }) {
+    const { sql, params } = visitFilter(filter);
+    return store.all(`${VISIT_SELECT} ${sql} ORDER BY v.checked_in_at DESC,v.id DESC${page ? ' LIMIT ? OFFSET ?' : ''}`,
+      ...params, ...(page ? [page.limit, page.offset] : [])).map(asVisit);
+  }
+  function countVisits(filter: { userId?: string; repId?: string; date?: string; status?: string }) {
+    const { sql, params } = visitFilter(filter);
+    return Number(store.get(`SELECT COUNT(*) AS n FROM visits v ${sql}`, ...params)?.n ?? 0);
   }
   function dayDistance(userId: string, start: number, end: number) {
     const points = store.all('SELECT lat,lng,accuracy,speed,recorded_at AS recordedAt FROM locations WHERE user_id=? AND recorded_at>=? AND recorded_at<? ORDER BY recorded_at, received_at', userId, start, end) as unknown as GeoPoint[];
@@ -2515,25 +2524,27 @@ export function createApp(overrides: Partial<Config> = {}) {
     // list — and count — every visit the account ever recorded. Yesterday's visits belong to
     // `?date=`, and the manager's feed still spans everything unless a date is given.
     const scopeDate = date ?? (isAdmin ? undefined : localDate(config.timezone));
-    const visits = listVisits({ userId: isAdmin ? repId : res.locals.user.id, date: scopeDate, status });
-    // The manager's feed, and any explicit day, are answered exactly as asked.
-    if (isAdmin || date) { res.json({ visits }); return; }
-    /*
-     * The engineer's screen is titled "today", but two kinds of visit it must still show belong
-     * to an earlier day:
-     *   - one the system closed because the app was killed (the cleanup ran the next morning):
-     *     the result is missing and this screen is the only place it can be typed;
-     *   - one still open for an account with no running shift: nothing else can close it, and
-     *     every check-in is refused with a message about it.
-     * Both come along from the last two weeks. An open visit is not a "closed" row, so a filter
-     * for closed results asks only for the first kind.
-     */
+    const filter = { userId: isAdmin ? repId : res.locals.user.id, date: scopeDate, status };
+    // The manager feed is paged, with a total so no records are silently hidden. Existing
+    // clients still get the first 300; an explicit day for an engineer is also bounded.
+    if (isAdmin || date) {
+      const rawOffset = req.query.offset;
+      if (rawOffset !== undefined && (typeof rawOffset !== 'string' || !/^\d+$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset)))) {
+        res.status(400).json({ error: 'رقم الصفحة غير صحيح.' }); return;
+      }
+      const offset = Number(rawOffset ?? 0), limit = 300;
+      const visits = listVisits(filter, { limit, offset });
+      res.json({ visits, total: countVisits(filter), offset, limit }); return;
+    }
+    // Keep all today's rows and every actionable older row still in retention. The phone must
+    // be able to finish an old result or open visit even after weeks or a backlog of 50.
+    const visits = listVisits(filter);
     const wantsOpen = status !== 'closed';
     const wantsPending = status !== 'open';
     const extraSql = wantsOpen && wantsPending ? `(v.status='open' OR ${PENDING_RESULT_SQL})`
       : wantsOpen ? "v.status='open'" : PENDING_RESULT_SQL;
-    const pending = store.all(`${VISIT_SELECT} WHERE v.user_id=? AND ${extraSql} AND v.checked_in_at>=? ORDER BY v.checked_in_at DESC LIMIT 50`,
-      res.locals.user.id, Date.now() - 14 * 86400000) as Array<Record<string, any>>;
+    const pending = store.all(`${VISIT_SELECT} WHERE v.user_id=? AND ${extraSql} ORDER BY v.checked_in_at DESC,v.id DESC`,
+      res.locals.user.id).map(asVisit) as Array<Record<string, any>>;
     const seen = new Set(visits.map(visit => String(visit.id)));
     const missing = pending.filter(visit => !seen.has(String(visit.id)));
     const merged: Array<Record<string, any>> = missing.length
@@ -2560,13 +2571,13 @@ export function createApp(overrides: Partial<Config> = {}) {
           lastAccuracy: snapshot.location?.accuracy ?? null,
         }
       : dayDistance(user.id, bounds.start, bounds.end);
-    const visits = listVisits({ userId: user.id, date });
-    const completed = visits.filter(v => v.status === 'closed');
-    const measured = completed.filter(v => !v.autoClosed && v.durationSeconds !== null);
-    const open = visits.find(v => v.status === 'open') || null;
-    // Auto-closed visits have no measured checkout, so they count as completed but not in an
-    // average. The manager KPI already follows this rule; the engineer summary must agree.
-    const avgVisitSeconds = measured.length ? Math.round(measured.reduce((sum, v) => sum + Number(v.durationSeconds), 0) / measured.length) : null;
+    // Aggregates must cover the whole day, not the display page. The separate open-row lookup
+    // also avoids dropping an old open visit behind a large number of newer closed visits.
+    const stats = store.get(`SELECT COUNT(*) AS total, SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) AS completed,
+      AVG(CASE WHEN status='closed' AND auto_closed=0 THEN duration_seconds END) AS average
+      FROM visits WHERE user_id=? AND checked_in_at>=? AND checked_in_at<?`, user.id, bounds.start, bounds.end)!;
+    const open = asVisit(store.get(`${VISIT_SELECT} WHERE v.user_id=? AND v.status='open' AND v.checked_in_at>=? AND v.checked_in_at<? ORDER BY v.checked_in_at DESC,v.id DESC LIMIT 1`, user.id, bounds.start, bounds.end)) || null;
+    const avgVisitSeconds = stats.average == null ? null : Math.round(Number(stats.average));
     const collections = store.get("SELECT COUNT(*) AS c, COALESCE(SUM(amount),0) AS total FROM reports WHERE user_id=? AND type='collection' AND created_at>=? AND created_at<?", user.id, bounds.start, bounds.end);
     const daily = store.get('SELECT id, status, created_at AS createdAt FROM daily_reports WHERE user_id=? AND report_date=?', user.id, date);
     const shift = store.get('SELECT * FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', user.id);
@@ -2578,7 +2589,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       // The banner that asks for a stillness reason uses the server's threshold, not its own.
       idleReasonMinutes: config.idleReasonMinutes,
       distanceMeters: distance.meters, pointCount: distance.points, firstFixAt: distance.first, lastFixAt: distance.last, lastFixAccuracy: distance.lastAccuracy,
-      visitsTotal: visits.length, visitsCompleted: completed.length, openVisit: open, avgVisitSeconds,
+      visitsTotal: Number(stats.total), visitsCompleted: Number(stats.completed ?? 0), openVisit: open, avgVisitSeconds,
       collectionsCount: Number(collections?.c || 0), collectionAmount: Number(collections?.total || 0),
       dailyReport: daily || null,
     });
