@@ -59,7 +59,7 @@ test('تغيير كلمة مرور حساب المخازن وإيقافه وإع
 
 test('تغيير الشهر بسرعة لا يعرض أرقام شهر قديم تحت الشهر الجديد',async({page})=>{
  await signInAsManager(page);await page.getByRole('button',{name:'السجل الشهري',exact:true}).click();
- const select=page.getByLabel('الشهر',{exact:true});await expect(page.getByRole('button',{name:'تحديث',exact:true})).toBeEnabled();
+ const select=page.getByLabel('الشهر',{exact:true});await expect(page.locator('section.page').getByRole('button',{name:'تحديث',exact:true})).toBeEnabled();
  const months=await select.locator('option').evaluateAll(options=>options.map(o=>(o as HTMLOptionElement).value));
  let release!:()=>void,started!:()=>void;const gate=new Promise<void>(r=>release=r),waiting=new Promise<void>(r=>started=r);
  await page.route('**/api/monthly?*',async route=>{
@@ -79,7 +79,7 @@ test('تغيير الشهر بسرعة لا يعرض أرقام شهر قديم 
 
 test('تغيير فترة المؤشرات بسرعة لا يستبدلها برد قديم',async({page})=>{
  await signInAsManager(page);await page.getByRole('button',{name:'مؤشرات التأثير',exact:true}).click();
- await expect(page.getByRole('button',{name:'تحديث',exact:true})).toBeEnabled();
+ await expect(page.locator('section.page').getByRole('button',{name:'تحديث',exact:true})).toBeEnabled();
  let release!:()=>void,started!:()=>void;const gate=new Promise<void>(r=>release=r),waiting=new Promise<void>(r=>started=r);
  let count=0;
  await page.route('**/api/kpis?*',async route=>{
@@ -88,7 +88,7 @@ test('تغيير فترة المؤشرات بسرعة لا يستبدلها بر
  });
  await page.getByRole('button',{name:'اليوم',exact:true}).click();await waiting;
  await page.getByRole('button',{name:'٣٠ يوم',exact:true}).click();
- await expect(page.getByRole('button',{name:'تحديث',exact:true})).toBeEnabled();
+ await expect(page.locator('section.page').getByRole('button',{name:'تحديث',exact:true})).toBeEnabled();
  release();await page.waitForTimeout(300);await expect(page.getByText('رد قديم لا يجب عرضه')).toHaveCount(0);
  await page.unroute('**/api/kpis?*');await page.route('**/api/kpis?*',route=>route.abort());
  await page.getByRole('button',{name:'٧ أيام',exact:true}).click();await expect(page.getByRole('alert')).toBeVisible();await expect(page.locator('.stats')).toHaveCount(0);

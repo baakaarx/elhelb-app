@@ -18,14 +18,21 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [reload, setReload] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
   useEffect(() => {
     let cancelled = false;
     setLoading(true); setLoaded(false); setLoadError('');
-    api<{ visits: Visit[] }>('/api/visits').then(res => { if (!cancelled) { setVisits(res.visits); setLoaded(true); setLoadError(''); } })
+    const params = new URLSearchParams();
+    if (offset) params.set('offset', String(offset));
+    if (visitStatus !== 'all') params.set('status', visitStatus);
+    if (repId !== 'all') params.set('repId', repId);
+    const query = params.toString();
+    api<{ visits: Visit[]; total?: number }>(`/api/visits${query ? `?${query}` : ''}`).then(res => { if (!cancelled) { setVisits(res.visits); setTotal(res.total ?? res.visits.length); setLoaded(true); setLoadError(''); } })
       .catch(e => { if (!cancelled) setLoadError(`تعذر تحميل الزيارات. ${e instanceof Error ? e.message : ''}`); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [version, reload]);
+  }, [version, reload, offset, visitStatus, repId]);
   const visibleVisits = useMemo(() => visits.filter(v => (visitStatus === 'all' || v.status === visitStatus) && (repId === 'all' || v.userId === repId)), [visits, visitStatus, repId]);
   async function remove(id: string) {
     try { await del(`/api/visits/${id}`); setVisits(list => list.filter(row => row.id !== id)); setError(''); onReviewed(); }
@@ -35,19 +42,19 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
     <header className="page-head"><div><h2>الزيارات والطلبيات</h2><p className="muted">زيارات المهندسين والطلبيات المرسلة للمكتب.</p></div>
       {sentOrders > 0 && <span className="pill warn">{formatNumber(sentOrders)} طلبية مستنية فاتورة</span>}</header>
     <div className="tabs" role="tablist">
-      <button role="tab" aria-selected={tab === 'visits'} className={tab === 'visits' ? 'tab active' : 'tab'} onClick={() => setTab('visits')}>الزيارات ({loaded ? formatNumber(visits.length) : '—'})</button>
+      <button role="tab" aria-selected={tab === 'visits'} className={tab === 'visits' ? 'tab active' : 'tab'} onClick={() => setTab('visits')}>الزيارات ({loaded ? formatNumber(total) : '—'})</button>
       <button role="tab" aria-selected={tab === 'orders'} className={tab === 'orders' ? 'tab active' : 'tab'} onClick={() => setTab('orders')}>الطلبيات{sentOrders > 0 ? ` (${formatNumber(sentOrders)} مستنية)` : ''}</button>
     </div>
     {tab === 'orders' ? <Orders timezone={timezone} version={ordersVersion} onInvoice={onInvoice} /> : <>
       <div className="filters">
-        <label className="field inline"><span>الحالة</span><select value={visitStatus} onChange={e => setVisitStatus(e.target.value as typeof visitStatus)}><option value="all">الكل</option><option value="open">مفتوحة</option><option value="closed">منتهية</option></select></label>
-        <label className="field inline"><span>المهندس</span><select value={repId} onChange={e => setRepId(e.target.value)}><option value="all">كل الفريق</option>{reps.map(rep => <option key={rep.id} value={rep.id}>{rep.name}</option>)}</select></label>
+        <label className="field inline"><span>الحالة</span><select value={visitStatus} onChange={e => { setOffset(0); setVisitStatus(e.target.value as typeof visitStatus); }}><option value="all">الكل</option><option value="open">مفتوحة</option><option value="closed">منتهية</option></select></label>
+        <label className="field inline"><span>المهندس</span><select value={repId} onChange={e => { setOffset(0); setRepId(e.target.value); }}><option value="all">كل الفريق</option>{reps.map(rep => <option key={rep.id} value={rep.id}>{rep.name}</option>)}</select></label>
       </div>
       {error && <p className="error" role="alert">{error}</p>}
       {loadError && <div><p className="error" role="alert">{loadError}</p><button className="btn ghost sm" onClick={() => setReload(value => value + 1)}>إعادة تحميل الزيارات</button></div>}
       {loading ? <p className="muted">جارٍ التحميل…</p> : !loaded ? null : (
         visibleVisits.length === 0 ? <p className="empty">لا توجد زيارات بهذه الفلاتر بعد.</p> : (
-          <SearchableList label="الزيارات" items={visibleVisits} scope="البحث في الزيارات المحمّلة فقط (حتى ٣٠٠ زيارة)." text={v=>[v.customerName,v.repName,v.phone,v.governorate,v.district,v.village,v.outcome,v.notes,v.id]}>{rows=><ul className="stack-list">
+          <SearchableList label="الزيارات" items={visibleVisits} scope="البحث في الصفحة المحمّلة فقط؛ استخدم أزرار الصفحات للوصول لباقي الزيارات." text={v=>[v.customerName,v.repName,v.phone,v.governorate,v.district,v.village,v.outcome,v.notes,v.id]}>{rows=><ul className="stack-list">
             {rows.map(visit => (
               <li key={visit.id} className="card report">
                 <div className="report-head">
@@ -93,6 +100,11 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
           </ul>}</SearchableList>
         )
       )}
+      {loaded && <div className="filters" aria-label="صفحات الزيارات">
+        <button type="button" className="btn ghost sm" disabled={loading || offset === 0} onClick={() => setOffset(value => Math.max(0, value - 300))}>الصفحة السابقة</button>
+        <span className="muted small">المعروض {formatNumber(visits.length)} من {formatNumber(total)} · بداية من {formatNumber(total ? offset + 1 : 0)}</span>
+        <button type="button" className="btn ghost sm" disabled={loading || offset + visits.length >= total || visits.length === 0} onClick={() => setOffset(value => value + 300)}>الصفحة التالية</button>
+      </div>}
     </>}
   </section>;
 }

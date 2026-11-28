@@ -298,8 +298,19 @@ export default function App() {
       api<RouteResponse>(`/api/reps/${selectedId}/route${query}`)
         .then(res => { if (!cancelled) setRoute(res); })
         .catch(() => { if (!cancelled) setRoute(null); });
-      api<{ visits: Visit[] }>(`/api/visits${query}&repId=${selectedId}`)
-        .then(res => { if (!cancelled) setVisits(res.visits); })
+      const fetchVisits = async () => {
+        const url = `/api/visits${query}&repId=${selectedId}`;
+        const first = await api<{ visits: Visit[]; total?: number }>(url);
+        const rows = [...first.visits];
+        const total = first.total ?? rows.length;
+        while (!cancelled && rows.length < total) {
+          const next = await api<{ visits: Visit[] }>(`${url}&offset=${rows.length}`);
+          if (!next.visits.length) break;
+          rows.push(...next.visits);
+        }
+        return rows;
+      };
+      fetchVisits().then(rows => { if (!cancelled) setVisits(rows); })
         .catch(() => { if (!cancelled) setVisits([]); });
     };
     load();

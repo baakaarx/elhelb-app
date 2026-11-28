@@ -52,3 +52,21 @@ test('points that report unusable accuracy are ignored', () => {
   const meters = distanceMeters(points);
   assert.ok(meters > 50 && meters < 80, `expected the clean segment only, got ${meters}`);
 });
+
+test('calendar boundaries handle half-hour DST, midnight jumps and skipped dates', async () => {
+  const { dayBounds, localDate } = await import('../src/geo.js');
+  const lord = dayBounds('2025-10-05', 'Australia/Lord_Howe');
+  assert.equal(new Date(lord.start).toISOString(), '2025-10-04T13:30:00.000Z');
+  assert.equal(lord.end - lord.start, 23.5 * 3600000);
+  assert.equal(localDate('Australia/Lord_Howe', lord.start - 1), '2025-10-04');
+  assert.equal(localDate('Australia/Lord_Howe', lord.end - 1), '2025-10-05');
+  const cairo = dayBounds('2024-04-26', 'Africa/Cairo');
+  assert.equal(cairo.end - cairo.start, 23 * 3600000);
+  assert.equal(new Date(cairo.start).toISOString(), '2024-04-25T22:00:00.000Z');
+  const beforeSkip = dayBounds('2011-12-29', 'Pacific/Apia');
+  assert.equal(localDate('Pacific/Apia', beforeSkip.end), '2011-12-31');
+  assert.throws(() => dayBounds('2011-12-30', 'Pacific/Apia'));
+  const copy = dayBounds('2025-10-05', 'Australia/Lord_Howe');
+  copy.start = 0;
+  assert.equal(dayBounds('2025-10-05', 'Australia/Lord_Howe').start, lord.start, 'cached bounds cannot be modified by callers');
+});

@@ -50,7 +50,7 @@ export default function VisitsScreen({ user, field }: { user: User; field: Field
     outLat: null, outLng: null, repName: user.name, repColor: user.color,
   } : null;
   const open = localVisit ?? field.summary?.openVisit ?? null;
-  // The list also carries visits from the last two weeks: those whose result is still missing
+  // The list also carries older visits still retained: those whose result is still missing
   // (the system closed them) and one left open by a shift that ended somewhere else. Every
   // figure in the header is about today, so the average is not a mix of several days.
   const todayVisits = allVisits.filter(visit => isToday(visit.checkedInAt, timeZone));

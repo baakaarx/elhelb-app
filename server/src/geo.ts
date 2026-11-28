@@ -83,34 +83,39 @@ export function distanceMeters(points: GeoPoint[]): number {
   }
   return total;
 }
+const dayBoundsCache = new Map<string, { start: number; end: number }>();
 export function dayBounds(date: string, timezone: string): { start: number; end: number } {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Invalid date');
   const noon = new Date(`${date}T12:00:00Z`);
   if (!Number.isFinite(noon.getTime()) || noon.toISOString().slice(0, 10) !== date) throw new Error('Invalid date');
-  // Resolve each calendar boundary separately: a local day can be 23 or 25 hours.
-  // Samples around the candidate also handle zones whose transition is at midnight.
-  const midnight = (day: string) => {
-    const utc = new Date(`${day}T00:00:00Z`).getTime();
-    const sample = utc + 12 * 3600000;
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-    }).formatToParts(sample);
-    const value = (type: string) => Number(parts.find(p => p.type === type)?.value);
-    const offset = Date.UTC(value('year'), value('month') - 1, value('day'), value('hour'), value('minute'), value('second')) - sample;
-    const candidate = utc - offset;
-    const valid = [-3, -2, -1, 0, 1, 2, 3].map(hours => candidate + hours * 3600000).filter(time => localDate(timezone, time) === day).sort((a, b) => a - b);
-    if (!valid.length) throw new Error('This calendar day does not exist in the configured timezone');
-    return valid[0];
+  const key = `${timezone}|${date}`;
+  const cached = dayBoundsCache.get(key);
+  if (cached) return { ...cached };
+  // Search the first instant whose local calendar date reaches the boundary. Unlike sampling
+  // whole-hour offsets, this handles half-hour transitions, midnight jumps and skipped days.
+  const boundary = (day: string) => {
+    const utc = Date.parse(`${day}T00:00:00Z`);
+    let lo = utc - 3 * 86400000, hi = utc + 3 * 86400000;
+    while (hi - lo > 1) {
+      const mid = lo + Math.floor((hi - lo) / 2);
+      if (localDate(timezone, mid) < day) lo = mid; else hi = mid;
+    }
+    return hi;
   };
-  const start = midnight(date);
+  const start = boundary(date);
+  if (localDate(timezone, start) !== date) throw new Error('This calendar day does not exist in the configured timezone');
   const next = new Date(noon.getTime() + 86400000).toISOString().slice(0, 10);
-  const end = midnight(next);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || localDate(timezone, start) !== date) throw new Error('Invalid day');
+  const end = boundary(next);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) throw new Error('Invalid day');
+  if (dayBoundsCache.size >= 1024) dayBoundsCache.delete(dayBoundsCache.keys().next().value!);
+  dayBoundsCache.set(key, { start, end });
   return { start, end };
 }
+const dateFormatters = new Map<string, Intl.DateTimeFormat>();
 export function localDate(timezone: string, time = Date.now()): string {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(time);
+  let formatter = dateFormatters.get(timezone);
+  if (!formatter) { formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }); dateFormatters.set(timezone, formatter); }
+  const parts = formatter.formatToParts(time);
   const value = (type: string) => parts.find(p => p.type === type)?.value;
   return `${value('year')}-${value('month')}-${value('day')}`;
 }
