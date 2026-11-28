@@ -1,3 +1,4 @@
+import FoldList from './FoldList';
 import { useReveal } from './useReveal';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { ApiError, api, del, patch, post } from './api';
@@ -246,7 +247,7 @@ export default function Customers({ timezone }: { timezone?: string }) {
               : 'مفيش عملاء لسه. اضغط «عميل جديد» عشان تضيف أول عميل.'}
           </p>
         ) : (
-          <div className="kpi-table-wrap customers-table">
+          <FoldList label="قائمة العملاء"><div className="kpi-table-wrap customers-table">
             <table className="kpi-table">
               <thead>
                 <tr>
@@ -308,7 +309,7 @@ export default function Customers({ timezone }: { timezone?: string }) {
                 ))}
               </tbody>
             </table>
-          </div>
+          </div></FoldList>
         )}
         {(page > 0 || hasMore) && <div className="filters">
           <button className="btn ghost sm" disabled={loading || page === 0} onClick={() => setPage(p => p - 1)}>السابق</button>

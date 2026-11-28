@@ -4,6 +4,8 @@ import { colors, fonts, space } from './theme';
 import { Body, Button, Card, Empty, Heading, Pill, Row, SectionTitle } from './ui';
 import { CheckInSheet, CheckOutSheet } from './VisitSheets';
 import CatalogueSheet from './CatalogueSheet';
+import ListTools from './ListTools';
+import { listMatches, useListDisplay } from './listSearch';
 import { dayText, hhmmss, isToday, timeText } from './format';
 import { customerStageLabels, visitPurposeLabels, type User, type Visit } from './types';
 import type { FieldBundle } from './useField';
@@ -38,6 +40,7 @@ export default function VisitsScreen({ user, field }: { user: User; field: Field
   const shift = field.summary?.shift ?? null;
   const allVisits = Array.isArray(field.visits) ? field.visits : [];
   const visits = useMemo(() => (filter === 'all' ? allVisits : allVisits.filter(v => v.status === filter)), [allVisits, filter]);
+  const list = useListDisplay(visits, (v,q)=>listMatches(q,v.customerName,v.phone,v.governorate,v.district,v.village,v.outcome,v.notes,v.id), v=>!!v.pendingResult || (v.status==='open' && !isToday(v.checkedInAt,timeZone)));
   const localCustomer = localStart ? field.customers.find(c => c.id === localStart.customerId) : undefined;
   const localVisit: Visit | null = localStart ? {
     id: localStart.id, userId: user.id, customerId: localStart.customerId, customerName: localCustomer?.name ?? 'عميل محفوظ على الهاتف',
@@ -123,11 +126,12 @@ export default function VisitsScreen({ user, field }: { user: User; field: Field
           </Row>
         } />
 
-        {visits.length === 0 ? (
-          <Empty title="لا زيارات في هذا التصنيف" hint="كل زيارة تسجّلها تُضاف هنا بسجل الوقت والنتيجة." />
+        <ListTools label="سجل الزيارات" query={list.query} onQuery={list.changeQuery} collapsed={list.collapsed} setCollapsed={list.setCollapsed} all={list.all} setAll={list.setAll} count={list.filtered.length} shown={list.displayed.length} />
+        {!list.collapsed && (list.filtered.length === 0 ? (
+          <Empty title={list.query ? 'مفيش زيارات مطابقة للبحث' : 'لا زيارات في هذا التصنيف'} hint="كل زيارة تسجّلها تُضاف هنا بسجل الوقت والنتيجة." />
         ) : (
           <Card style={{ gap: 0 }}>
-            {visits.map((visit, index) => (
+            {list.displayed.map((visit, index) => (
               <View key={visit.id} style={[styles.row, index > 0 && styles.rowBorder]}>
                 <View style={[styles.marker, { backgroundColor: visit.status === 'open' ? colors.amber : colors.green500 }]}>
                   <Text style={styles.markerText}>{visit.status === 'open' ? '●' : '✓'}</Text>
@@ -155,7 +159,7 @@ export default function VisitsScreen({ user, field }: { user: User; field: Field
               </View>
             ))}
           </Card>
-        )}
+        ))}
         <Text style={styles.footnote}>كل زيارة تُسجَّل بالموقع والدقة وتظهر فورًا في لوحة المدير.</Text>
       </ScrollView>
 

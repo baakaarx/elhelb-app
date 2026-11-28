@@ -17,6 +17,7 @@ import Customers from './Customers';
 import Sales from './Sales';
 import Warehouses from './Warehouses';
 import Staff from './Staff';
+import SearchableList from './SearchableList';
 import { orderChime } from './orderSound';
 import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, Report, RouteResponse, User, Visit } from './types';
 import ConfirmAction from './ConfirmAction';
@@ -203,11 +204,28 @@ export default function App() {
     socket.on('disconnect', () => { liveRef.current = false; setConnected(false); });
     socket.on('connect_error', () => { liveRef.current = false; setConnected(false); });
     socket.on('overview', (data: Overview) => { updateOrderNotice(data.latestOrderNoticeId, {id:data.latestOrderNoticeOrderId,sold:data.latestOrderNoticeSold}, orderNoticeCursor.current === null); if ((data.sentOrders ?? 0) === 0 || (data.latestOrderNoticeSold && data.latestOrderNoticeOrderId === orderNoticeOrderId.current)) { orderNoticeOrderId.current = null; setOrderNotice(''); } setOverview(data); setSyncedAt(Date.now()); });
-    socket.on('report', () => { bumpReports(); refresh(); });
-    socket.on('daily-report', () => { bumpReports(); refresh(); });
-    socket.on('visit', () => { bumpReports(); refresh(); });
-    socket.on('order', (event: { id?: string; sold?: boolean; noticeId?: number; customerName?: string; repName?: string }) => { if (event?.sold && event.id && orderNoticeOrderId.current === event.id) { orderNoticeOrderId.current = null; setOrderNotice(''); } updateOrderNotice(event?.noticeId, event); bumpOrders(); refresh(); });
-    return () => { liveRef.current = false; socket.close(); socketRef.current = null; };
+    // Each field event used to launch three HTTP requests immediately. A burst of visits and
+    // orders could exhaust the dashboard user's rate limit even though the engineers had
+    // separate budgets. Batch invalidations over a short, bounded window; don't debounce by
+    // resetting the timer, or a continuous stream could prevent the screen from refreshing.
+    let eventTimer: ReturnType<typeof setTimeout> | null = null;
+    let reportsDirty = false;
+    let ordersDirty = false;
+    const scheduleEventRefresh = (kind: 'report' | 'order') => {
+      if (kind === 'report') reportsDirty = true; else ordersDirty = true;
+      if (eventTimer !== null) return;
+      eventTimer = setTimeout(() => {
+        eventTimer = null;
+        if (reportsDirty) { reportsDirty = false; bumpReports(); }
+        if (ordersDirty) { ordersDirty = false; bumpOrders(); }
+        void refresh();
+      }, 1000);
+    };
+    socket.on('report', () => scheduleEventRefresh('report'));
+    socket.on('daily-report', () => scheduleEventRefresh('report'));
+    socket.on('visit', () => scheduleEventRefresh('report'));
+    socket.on('order', (event: { id?: string; sold?: boolean; noticeId?: number; customerName?: string; repName?: string }) => { if (event?.sold && event.id && orderNoticeOrderId.current === event.id) { orderNoticeOrderId.current = null; setOrderNotice(''); } updateOrderNotice(event?.noticeId, event); scheduleEventRefresh('order'); });
+    return () => { if (eventTimer !== null) clearTimeout(eventTimer); liveRef.current = false; socket.close(); socketRef.current = null; };
     // `connected` is intentionally excluded: re-creating the socket on every connect event would
     // churn connections. The poll below has its own effect precisely so it can follow it.
   }, [user, refresh, bumpReports, bumpOrders, updateOrderNotice]);
@@ -383,9 +401,9 @@ export default function App() {
               </div>
               <div className="panel">
                 <div className="team-panel-heading"><div><h3>الفريق الآن</h3><p className="muted small">اختر مهندسًا لعرض التفاصيل</p></div><span className="team-count">{formatNumber(reps.length)}</span></div>
-                <ul className="rep-list">
+                <SearchableList label="الفريق الآن" items={reps} text={r=>[r.name,r.region,r.email,r.phone,r.id]}>{rows=><ul className="rep-list">
                   {reps.length === 0 && <li className="empty">لا يوجد مهندسون بعد. أضفهم من صفحة الفريق.</li>}
-                  {reps.map(rep => (
+                  {rows.map(rep => (
                     <li key={rep.id}>
                       <button className={selectedId === rep.id ? 'rep active' : 'rep'} onClick={() => {setSelectedIdleId(null);setSelectedId(rep.id);}}>
                         <span className="dot" style={{ background: rep.color }} aria-hidden="true" />
@@ -406,7 +424,7 @@ export default function App() {
                       </button>
                     </li>
                   ))}
-                </ul>
+                </ul>}</SearchableList>
                 {selected && (
                   <div className="selected-summary" ref={selectedSummaryRef} role="region" aria-label="تفاصيل المهندس المحدد" tabIndex={-1}>
                     <h4>{selected.name}</h4>
@@ -427,8 +445,8 @@ export default function App() {
                     {visits.length > 0 && (
                       <div className="selected-visits">
                         <h5>زيارات {routeDate || 'اليوم'} ({formatNumber(visits.length)})</h5>
-                        <div className="visit-cards">
-                          {visits.map(visit => (
+                        <SearchableList label="زيارات المهندس" items={visits} scope="البحث في الزيارات المحمّلة لهذا اليوم أو التاريخ." text={v=>[v.customerName,v.phone,v.governorate,v.district,v.village,v.outcome,v.notes,v.id]}>{rows=><div className="visit-cards">
+                          {rows.map(visit => (
                             <article key={visit.id} className="card report visit-card">
                               <div className="report-head">
                                 <span className="dot" style={{ background: visit.status === 'open' ? '#b45309' : '#2f7a5f' }} aria-hidden="true" />
@@ -468,7 +486,7 @@ export default function App() {
                               </div>
                             </article>
                           ))}
-                        </div>
+                        </div>}</SearchableList>
                       </div>
                     )}
                   </div>
@@ -760,9 +778,9 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
         <div className="panel">
           <h3 className="panel-title">قبول المهندسين <span className="pill warn">{formatNumber(pending.length)} بانتظار الموافقة</span></h3>
           <p className="muted small">الحساب الذي تنشئه من النموذج أعلاه يصبح جاهزًا للدخول مباشرة. طلبات الانضمام المعلّقة (إن وُجدت) لا يمكنها الدخول حتى توافق عليها هنا.</p>
-          <ul className="rep-list">
+          <SearchableList label="طلبات قبول المهندسين" items={pending} text={r=>[r.name,r.email,r.region,r.id]}>{rows=><ul className="rep-list">
             {pending.length === 0 && <li className="empty">لا يوجد طلبات جديدة — كل المهندسين مقبولين.</li>}
-            {pending.map(rep => (
+            {rows.map(rep => (
               <li key={rep.id} className="team-row" style={{ borderColor: '#f0c27a', background: '#fffaf0' }}>
                 <span className="dot" style={{ background: rep.color }} aria-hidden="true" />
                 <span className="grow"><strong>{rep.name}</strong><small dir="ltr">{rep.email}</small><small>{(rep as any).oauthProvider ? `دخول عبر ${(rep as any).oauthProvider}` : rep.region || 'بدون منطقة'} · {rep.createdAt ? `انضم ${localDateText(rep.createdAt, timezone)}` : 'تاريخ الانضمام غير مسجّل'}</small>{(rep as any).deviceId ? <small className="mono" dir="ltr">📱 {(rep as any).deviceId.slice(0, 12)}…</small> : <small className="muted small">بدون جهاز بعد</small>}</span>
@@ -775,14 +793,14 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
                 </span>
               </li>
             ))}
-          </ul>
+          </ul>}</SearchableList>
         </div>
         <div className="panel">
           <h3 className="panel-title">الناس اللي في الشغل حالاً ({formatNumber(inWork.length)} / {formatNumber(teamReps.filter(r => r.active).length)})</h3>
           <p className="muted small">يظهر فقط المهندسين اللي فاتحين وردية أو متصلين الآن — مربوط بجهازهم.</p>
-          <ul className="rep-list">
+          <SearchableList label="الفريق في الشغل" items={inWork} text={r=>[r.name,r.email,r.region,r.id]}>{rows=><ul className="rep-list">
             {inWork.length === 0 && <li className="empty">مفيش حد في الشغل دلوقتي — أول ما يفتح وردية هيظهر هنا بعلامة خضراء.</li>}
-            {inWork.map(rep => (
+            {rows.map(rep => (
               <li key={rep.id} className="team-row">
                 <span className="dot" style={{ background: rep.color }} aria-hidden="true" />
                 <span className="grow"><strong>{rep.name}</strong><small dir="ltr">{rep.email}</small><small>{rep.tracking ? '● في وردية الآن' : '○ متصل'} · {rep.region || 'بدون منطقة'} · {formatNumber(rep.visitsToday)} زيارة اليوم · {rep.shiftStartedAt ? `بدأ ${timeText(rep.shiftStartedAt, timezone)}` : ''}</small>{(rep as any).deviceId ? <small className="mono" dir="ltr">📱 {(rep as any).deviceId.slice(0, 12)}…</small> : null}</span>
@@ -795,12 +813,12 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
                 </span>
               </li>
             ))}
-          </ul>
+          </ul>}</SearchableList>
           {teamReps.filter(r => !inWork.includes(r) && (r as any).approvalStatus !== 'pending').length > 0 && (
             <>
               <h4 className="muted small" style={{ marginTop: 12 }}>باقي الفريق (خارج الوردية)</h4>
-              <ul className="rep-list muted">
-                {teamReps.filter(r => !inWork.includes(r) && (r as any).approvalStatus !== 'pending').map(rep => (
+              <SearchableList label="باقي الفريق" items={teamReps.filter(r => !inWork.includes(r) && (r as any).approvalStatus !== 'pending')} text={r=>[r.name,r.email,r.region,r.id]}>{rows=><ul className="rep-list muted">
+                {rows.map(rep => (
                   <li key={rep.id} className="team-row" style={{ opacity: rep.active ? 0.85 : 0.65 }}>
                     <span className="dot" style={{ background: rep.color }} aria-hidden="true" />
                     <span className="grow"><strong>{rep.name}</strong><small>{rep.region || 'بدون منطقة'}{rep.active ? '' : ' · الحساب متوقف'}</small></span>
@@ -811,7 +829,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
                     {deleteButton(rep)}
                   </li>
                 ))}
-              </ul>
+              </ul>}</SearchableList>
             </>
           )}
           {regionFor && <form className="panel reveal-target" ref={regionForm.ref} tabIndex={-1} onSubmit={event => void saveRegion(event)}>

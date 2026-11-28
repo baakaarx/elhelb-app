@@ -2,6 +2,7 @@ import { useReveal } from './useReveal';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, patch, post } from './api';
 import { formatNumber } from './session';
+import SearchableList from './SearchableList';
 type StaffUser={id:string; name:string; email:string; accessScope:'full'|'warehouse';active:boolean};
 export default function Staff() {
   const [list,setList]=useState<StaffUser[]|null>(null), [name,setName]=useState(''), [email,setEmail]=useState(''), [password,setPassword]=useState(''), [scope,setScope]=useState<'full'|'warehouse'>('warehouse'), [error,setError]=useState(''), [message,setMessage]=useState(''), [busy,setBusy]=useState(false);
@@ -36,7 +37,7 @@ export default function Staff() {
       <label className="field inline"><span>كلمة المرور الجديدة</span><input required minLength={passwordMin??undefined} type="password" dir="ltr" value={resetPassword} onChange={e=>setResetPassword(e.target.value)} /></label>
       <button className="btn primary sm" disabled={busy}>حفظ كلمة المرور</button> <button type="button" className="btn ghost sm" onClick={()=>{setResetUser(null);setResetPassword('');}}>إلغاء</button>
       <p className="muted small">تغيير كلمة المرور بيخرج كل أجهزة الحساب.</p></form>}
-    <div className="panel"><h3>الحسابات</h3>{list===null?(loadingList?<p>جارٍ تحميل الحسابات…</p>:<div><p>الحسابات غير متاحة؛ أعد التحميل قبل تعديلها أو إنشاء حساب آخر.</p><button type="button" className="btn ghost sm" disabled={busy} onClick={()=>void retryLoad()}>إعادة تحميل الحسابات</button></div>):<ul className="stack-list">{list.map(u=><li className="card staff-row" key={u.id}><strong>{u.name}</strong> · <span dir="ltr">{u.email}</span> · {u.accessScope==='warehouse'?'مخازن':'مبيعات / مدير'} · {u.active?'شغال':'موقوف'}
-      <div className="filters"><button className="btn ghost sm" disabled={busy} onClick={()=>{setResetUser(u);setResetPassword('');resetForm.reveal();}}>كلمة مرور جديدة</button><button className="btn ghost sm" disabled={busy} onClick={()=>void update(u,{active:!u.active})}>{u.active?'إيقاف الحساب':'تفعيل الحساب'}</button></div></li>)}</ul>}</div>
+    <div className="panel"><h3>الحسابات</h3>{list===null?(loadingList?<p>جارٍ تحميل الحسابات…</p>:<div><p>الحسابات غير متاحة؛ أعد التحميل قبل تعديلها أو إنشاء حساب آخر.</p><button type="button" className="btn ghost sm" disabled={busy} onClick={()=>void retryLoad()}>إعادة تحميل الحسابات</button></div>):<SearchableList label="حسابات المكتب والمخازن" items={list} text={u=>[u.name,u.email,u.id,u.accessScope==='warehouse'?'مخازن':'مبيعات مدير']}>{rows=><ul className="stack-list">{rows.map(u=><li className="card staff-row" key={u.id}><strong>{u.name}</strong> · <span dir="ltr">{u.email}</span> · {u.accessScope==='warehouse'?'مخازن':'مبيعات / مدير'} · {u.active?'شغال':'موقوف'}
+      <div className="filters"><button className="btn ghost sm" disabled={busy} onClick={()=>{setResetUser(u);setResetPassword('');resetForm.reveal();}}>كلمة مرور جديدة</button><button className="btn ghost sm" disabled={busy} onClick={()=>void update(u,{active:!u.active})}>{u.active?'إيقاف الحساب':'تفعيل الحساب'}</button></div></li>)}</ul>}</SearchableList>}</div>
   </section>;
 }

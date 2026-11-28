@@ -5,6 +5,7 @@ import { dateTimeText } from './dates';
 import { visitPurposeLabels, type Rep, type Visit } from './types';
 import ConfirmAction from './ConfirmAction';
 import Orders from './Orders';
+import SearchableList from './SearchableList';
 
 export default function Reports({ reps, onReviewed, onInvoice, version = 0, ordersVersion = 0, openOrdersRequest = 0, sentOrders = 0, timezone }: { reps: Rep[]; onReviewed: () => void; onInvoice: (orderId:string)=>void; version?: number; ordersVersion?: number; openOrdersRequest?: number; sentOrders?: number; timezone?: string }) {
   const [tab, setTab] = useState<'visits' | 'orders'>(openOrdersRequest ? 'orders' : 'visits');
@@ -46,8 +47,8 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
       {loadError && <div><p className="error" role="alert">{loadError}</p><button className="btn ghost sm" onClick={() => setReload(value => value + 1)}>إعادة تحميل الزيارات</button></div>}
       {loading ? <p className="muted">جارٍ التحميل…</p> : !loaded ? null : (
         visibleVisits.length === 0 ? <p className="empty">لا توجد زيارات بهذه الفلاتر بعد.</p> : (
-          <ul className="stack-list">
-            {visibleVisits.map(visit => (
+          <SearchableList label="الزيارات" items={visibleVisits} scope="البحث في الزيارات المحمّلة فقط (حتى ٣٠٠ زيارة)." text={v=>[v.customerName,v.repName,v.phone,v.governorate,v.district,v.village,v.outcome,v.notes,v.id]}>{rows=><ul className="stack-list">
+            {rows.map(visit => (
               <li key={visit.id} className="card report">
                 <div className="report-head">
                   <span className="dot" style={{ background: visit.repColor }} aria-hidden="true" />
@@ -89,7 +90,7 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
                 </div>
               </li>
             ))}
-          </ul>
+          </ul>}</SearchableList>
         )
       )}
     </>}

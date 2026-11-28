@@ -8,6 +8,8 @@ import { randomUUID } from './tracking';
 import type { FieldBundle } from './useField';
 import type { OrderView, Visit } from './types';
 import { myOrders } from './api';
+import ListTools from './ListTools';
+import { listMatches, useListDisplay } from './listSearch';
 
 /** The engineer writes the recommendation; sales later selects and prices actual products. */
 export default function OrderSheet({ visible, onClose, field, visit, onSubmitted }: { visible: boolean; onClose: () => void; field: FieldBundle; visit?: Visit | null; onSubmitted: (result: 'sent' | 'queued') => void }) {
@@ -20,6 +22,7 @@ export default function OrderSheet({ visible, onClose, field, visit, onSubmitted
   const submitting = useRef(false);
   const [history, setHistory] = useState<OrderView[]>([]);
   const [historyError, setHistoryError] = useState('');
+  const historyList = useListDisplay(history, (o,q)=>listMatches(q,o.customerName,o.id,o.recommendation,...o.lines.map(l=>l.productName)));
   const selected = useMemo(() => field.customers.find(row => row.id === customerId) ?? null, [field.customers, customerId]);
 
   useEffect(() => {
@@ -27,7 +30,7 @@ export default function OrderSheet({ visible, onClose, field, visit, onSubmitted
     setCustomerId(visit?.customerId ?? ''); setSearch(''); setRecommendation(''); setNotes(''); setError('');
     void field.loadCustomers();
     let active = true;
-    setHistory([]); setHistoryError('');
+    setHistory([]); setHistoryError(''); historyList.changeQuery(''); historyList.setCollapsed(false);
     void myOrders().then(result => { if (active) setHistory(result.orders); })
       .catch(() => { if (active) setHistoryError('تعذر تحميل الطلبيات السابقة — حاول لما الشبكة ترجع.'); });
     return () => { active = false; };
@@ -62,7 +65,10 @@ export default function OrderSheet({ visible, onClose, field, visit, onSubmitted
     <View style={{ gap: 6 }}>
       <Text style={styles.label}>طلبياتك السابقة</Text>
       {historyError ? <Text style={styles.notice}>{historyError}</Text> : null}
-      {history.slice(0, 10).map(order => <Card key={order.id} tone="plain">
+      <Body muted>البحث في آخر ٥٠ طلبية محمّلة فقط.</Body>
+      <ListTools label="الطلبيات السابقة" query={historyList.query} onQuery={historyList.changeQuery} collapsed={historyList.collapsed} setCollapsed={historyList.setCollapsed} all={historyList.all} setAll={historyList.setAll} count={historyList.filtered.length} shown={historyList.displayed.length} />
+      {!historyList.collapsed && historyList.query && historyList.filtered.length===0 ? <Body muted>لا توجد نتائج مطابقة.</Body> : null}
+      {!historyList.collapsed && historyList.displayed.map(order => <Card key={order.id} tone="plain">
         <Text style={styles.name}>{order.customerName} · {order.sold ? 'اتسجلت لها فاتورة' : order.status === 'draft' ? 'مسودة' : 'اتبعتت للمكتب'}</Text>
         {order.recommendation ? <Text style={styles.detail}>{order.recommendation}</Text> : <Text style={styles.detail}>{order.lines.map(line => `${line.productName}: ${line.qty} ${line.unit} ${line.unitSize}`).join(' · ')}</Text>}
       </Card>)}

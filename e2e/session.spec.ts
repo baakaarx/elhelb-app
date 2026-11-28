@@ -23,7 +23,7 @@ test.describe('تسجيل الدخول', () => {
     await submitLogin(page, E2E_ADMIN.email, E2E_ADMIN.password);
     await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات' })).toBeVisible();
     await expect(page.getByRole('application', { name: 'خريطة مواقع المهندسين' })).toBeVisible();
-    await expect(page.getByText('الفريق الآن')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'الفريق الآن', exact: true })).toBeVisible();
   });
 
   test('an engineer account cannot sign into the manager website', async ({ page }) => {

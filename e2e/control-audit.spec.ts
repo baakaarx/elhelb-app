@@ -59,7 +59,7 @@ test('تغيير كلمة مرور حساب المخازن وإيقافه وإع
 
 test('تغيير الشهر بسرعة لا يعرض أرقام شهر قديم تحت الشهر الجديد',async({page})=>{
  await signInAsManager(page);await page.getByRole('button',{name:'السجل الشهري',exact:true}).click();
- const select=page.getByLabel('الشهر');await expect(page.getByRole('button',{name:'تحديث',exact:true})).toBeEnabled();
+ const select=page.getByLabel('الشهر',{exact:true});await expect(page.getByRole('button',{name:'تحديث',exact:true})).toBeEnabled();
  const months=await select.locator('option').evaluateAll(options=>options.map(o=>(o as HTMLOptionElement).value));
  let release!:()=>void,started!:()=>void;const gate=new Promise<void>(r=>release=r),waiting=new Promise<void>(r=>started=r);
  await page.route('**/api/monthly?*',async route=>{

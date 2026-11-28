@@ -1,3 +1,4 @@
+import FoldList from './FoldList';
 import { useReveal } from './useReveal';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { ApiError, api, del, patch, post } from './api';
@@ -337,7 +338,7 @@ export default function Products(_props: { timezone?: string }) {
           </p>
         ) : (
           <>
-            <div className="kpi-table-wrap products-table">
+            <FoldList label="قائمة الأصناف"><div className="kpi-table-wrap products-table">
               <table className="kpi-table">
                 <thead>
                   <tr>
@@ -406,7 +407,7 @@ export default function Products(_props: { timezone?: string }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </div></FoldList>
             <p className="muted small" style={{ marginTop: 10 }}>
               كل سعر للعبوة المكتوبة. مسح السعر يعني إنه غير محدد، مش صفر. نوع السعر الموقوف بيحتفظ بأسعاره لحد ما تمسحها.
             </p>
