@@ -15,11 +15,12 @@ export const matchesSearch = (query: string, ...values: (string | number | null 
 };
 
 /** Search is explicitly scoped to supplied rows. Operations and totals never use this filtered list. */
-export default function SearchableList<T>({ label, items, text, children, scope, initiallyShowAll = false }: {
+export default function SearchableList<T>({ label, items, text, children, scope, initiallyShowAll = false, query: controlledQuery, onQueryChange }: {
   label: string; items: T[]; text: (item: T) => (string | number | null | undefined)[];
-  children: (items: T[]) => ReactNode; scope?: string; initiallyShowAll?: boolean;
+  children: (items: T[]) => ReactNode; scope?: string; initiallyShowAll?: boolean; query?: string; onQueryChange?: (query: string) => void;
 }) {
-  const [query, setQuery] = useState('');
+  const [localQuery, setLocalQuery] = useState('');
+  const query = controlledQuery ?? localQuery;
   const [collapsed, setCollapsed] = useState(false);
   const [showAll, setShowAll] = useState(initiallyShowAll);
   const id = useId();
@@ -27,7 +28,7 @@ export default function SearchableList<T>({ label, items, text, children, scope,
   const visible = showAll ? filtered : filtered.slice(0, 10);
   return <div className="searchable-list">
     <div className="list-tools">
-      <label className="field list-search"><span>بحث في {label}</span><input type="search" value={query} onChange={e => { setQuery(e.target.value); setCollapsed(false); setShowAll(initiallyShowAll); }} placeholder="اكتب للبحث" /></label>
+      <label className="field list-search"><span>بحث في {label}</span><input type="search" value={query} onChange={e => { setLocalQuery(e.target.value); onQueryChange?.(e.target.value); setCollapsed(false); setShowAll(initiallyShowAll); }} placeholder="اكتب للبحث" /></label>
       <button type="button" className="btn ghost sm" aria-expanded={!collapsed} aria-controls={id} onClick={() => setCollapsed(value => !value)}>{collapsed ? 'فتح القائمة' : 'طي القائمة'}</button>
     </div>
     {scope && <p className="muted small">{scope}</p>}

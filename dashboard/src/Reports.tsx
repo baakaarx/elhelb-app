@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { api, del } from './api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, del, ApiError } from './api';
 import { durationText, formatNumber } from './session';
 import { dateTimeText } from './dates';
 import { visitPurposeLabels, type Rep, type Visit } from './types';
@@ -11,6 +11,7 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
   const [tab, setTab] = useState<'visits' | 'orders'>(openOrdersRequest ? 'orders' : 'visits');
   useEffect(() => { if (openOrdersRequest) setTab('orders'); }, [openOrdersRequest]);
   const [visits, setVisits] = useState<Visit[]>([]);
+  const [visitSearch, setVisitSearch] = useState('');
   const [visitStatus, setVisitStatus] = useState<'all' | 'open' | 'closed'>('all');
   const [repId, setRepId] = useState('all');
   const [error, setError] = useState('');
@@ -20,16 +21,18 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
   const [reload, setReload] = useState(0);
   const [offset, setOffset] = useState(0);
   const [total, setTotal] = useState(0);
+  const revision = useRef<string | undefined>(undefined);
+  const [changedNotice, setChangedNotice] = useState('');
   useEffect(() => {
     let cancelled = false;
     setLoading(true); setLoaded(false); setLoadError('');
     const params = new URLSearchParams();
-    if (offset) params.set('offset', String(offset));
+    if (offset) { params.set('offset', String(offset)); if (revision.current !== undefined) params.set('revision', revision.current); }
     if (visitStatus !== 'all') params.set('status', visitStatus);
     if (repId !== 'all') params.set('repId', repId);
     const query = params.toString();
-    api<{ visits: Visit[]; total?: number }>(`/api/visits${query ? `?${query}` : ''}`).then(res => { if (!cancelled) { setVisits(res.visits); setTotal(res.total ?? res.visits.length); setLoaded(true); setLoadError(''); } })
-      .catch(e => { if (!cancelled) setLoadError(`تعذر تحميل الزيارات. ${e instanceof Error ? e.message : ''}`); })
+    api<{ visits: Visit[]; total?: number; revision?: string }>(`/api/visits${query ? `?${query}` : ''}`).then(res => { if (!cancelled) { setVisits(res.visits); setTotal(res.total ?? res.visits.length); revision.current = res.revision; setLoaded(true); setLoadError(''); } })
+      .catch(e => { if (!cancelled) { if (e instanceof ApiError && e.code === 'VISITS_CHANGED' && offset) { revision.current = undefined; setChangedNotice('تغير سجل الزيارات؛ عُرضت الصفحة الأولى لتجنب فقد أو تكرار سجلات.'); setOffset(0); } else setLoadError(`تعذر تحميل الزيارات. ${e instanceof Error ? e.message : ''}`); } })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [version, reload, offset, visitStatus, repId]);
@@ -50,11 +53,12 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
         <label className="field inline"><span>الحالة</span><select value={visitStatus} onChange={e => { setOffset(0); setVisitStatus(e.target.value as typeof visitStatus); }}><option value="all">الكل</option><option value="open">مفتوحة</option><option value="closed">منتهية</option></select></label>
         <label className="field inline"><span>المهندس</span><select value={repId} onChange={e => { setOffset(0); setRepId(e.target.value); }}><option value="all">كل الفريق</option>{reps.map(rep => <option key={rep.id} value={rep.id}>{rep.name}</option>)}</select></label>
       </div>
+      {changedNotice && <p className="muted" role="status">{changedNotice}</p>}
       {error && <p className="error" role="alert">{error}</p>}
       {loadError && <div><p className="error" role="alert">{loadError}</p><button className="btn ghost sm" onClick={() => setReload(value => value + 1)}>إعادة تحميل الزيارات</button></div>}
       {loading ? <p className="muted">جارٍ التحميل…</p> : !loaded ? null : (
         visibleVisits.length === 0 ? <p className="empty">لا توجد زيارات بهذه الفلاتر بعد.</p> : (
-          <SearchableList label="الزيارات" items={visibleVisits} scope="البحث في الصفحة المحمّلة فقط؛ استخدم أزرار الصفحات للوصول لباقي الزيارات." text={v=>[v.customerName,v.repName,v.phone,v.governorate,v.district,v.village,v.outcome,v.notes,v.id]}>{rows=><ul className="stack-list">
+          <SearchableList label="الزيارات" query={visitSearch} onQueryChange={setVisitSearch} items={visibleVisits} scope="البحث في الصفحة المحمّلة فقط؛ استخدم أزرار الصفحات للوصول لباقي الزيارات." text={v=>[v.customerName,v.repName,v.phone,v.governorate,v.district,v.village,v.outcome,v.notes,v.id]}>{rows=><ul className="stack-list">
             {rows.map(visit => (
               <li key={visit.id} className="card report">
                 <div className="report-head">

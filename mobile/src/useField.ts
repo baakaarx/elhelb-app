@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift, checkInVisit, checkOutVisit } from './api';
 import { sendOrderWithOutbox, enqueueVisitCheckIn, enqueueVisitCheckOut, flushOutbox, outboxOwnerStatus, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
-import { hasBackgroundPermission, hasForegroundPermission, isBackgroundTracking, requestPermissions, startTracking, stopTracking } from './tracking';
+import { hasBackgroundPermission, hasForegroundPermission, isBackgroundTracking, requestPermissions, startTracking, stopTracking, randomUUID } from './tracking';
 import { captureOnce, locationIssueMessage } from './location';
 import { confirmShiftState } from './shiftReconciliation';
 import { shouldQueue } from './retry';
 import { getDeviceId, getDeviceName } from './device';
-import { getActiveShift, setActiveShift } from './storage';
+import { getActiveShift } from './storage';
 import type { Customer, OrderInput, Product, RepSummary, User, Visit, VisitInput } from './types';
 
 export interface CheckOutInput {
@@ -171,9 +171,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       }, () => new Promise(resolve => setTimeout(resolve, 900)));
       if (!isCurrent()) return;
       if (confirmed.closed) {
-        await setActiveShift(null);
-        if (!isCurrent()) return;
-        await stopTracking().catch(() => undefined);
+        await stopTracking(isCurrent).catch(() => undefined);
         if (!isCurrent()) return;
         setTrackingActive(false);
         setError('الوردية اتقفلت على الحساب من السيرفر. ابدأ وردية جديدة عشان تسجيل الموقع يرجع.');
@@ -317,6 +315,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
    * simply could not resume. Now it only re-attaches to the existing shift.
    */
   const resumeTracking = useCallback(async ({ background }: { background: boolean }) => {
+    const generation = getSessionGeneration();
+    const isCurrent = () => mounted.current && currentUserId.current === user?.id && getSessionGeneration() === generation;
     setBusy(true); setError('');
     try {
       const outboxState = await outboxOwnerStatus(user?.id ?? null);
@@ -329,7 +329,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       const shift = summary?.shift ?? (await shiftState()).shift;
       const shiftId = shift?.id ?? await getActiveShift();
       if (!shiftId) throw new Error('لا توجد وردية مفتوحة على هذا الجهاز. ابدأ وردية جديدة.');
-      const tracking = await startTracking(shiftId, { background: background && permission.background, startedAt: shift ? Number(shift.started_at) : undefined });
+      const tracking = await startTracking(shiftId, { background: background && permission.background, startedAt: shift ? Number(shift.started_at) : undefined, isCurrent });
+      if (!isCurrent()) return;
       if (background && !tracking.backgroundRunning) throw new Error(BACKGROUND_START_FAILED);
       setTrackingActive(true);
       setBackgroundNotice('');
@@ -344,6 +345,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     const shift = summary?.shift;
     if (!shift || trackingActive || busy) return;
     let cancelled = false;
+    const generation = getSessionGeneration();
+    const isCurrent = () => !cancelled && mounted.current && currentUserId.current === user?.id && getSessionGeneration() === generation;
     (async () => {
       const outboxState = await outboxOwnerStatus(user?.id ?? null);
       if (outboxState.blockedByOwner) {
@@ -352,9 +355,9 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       }
       if (!(await hasForegroundPermission())) return;
       const background = await hasBackgroundPermission();
-      if (cancelled) return;
-      const tracking = await startTracking(shift.id, { background, startedAt: Number(shift.started_at) });
-      if (!cancelled) {
+      if (!isCurrent()) return;
+      const tracking = await startTracking(shift.id, { background, startedAt: Number(shift.started_at), isCurrent });
+      if (isCurrent()) {
         setTrackingActive(true);
         // The shift is already open, so a missing background permission cannot block here —
         // warn persistently instead of going quiet until the screen locks.
@@ -365,6 +368,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   }, [summary?.shift?.id, summary?.shift?.started_at, trackingActive, busy, user?.id]);
 
   const beginShift = useCallback(async ({ background }: { background: boolean }) => {
+    const generation = getSessionGeneration();
+    const isCurrent = () => mounted.current && currentUserId.current === user?.id && getSessionGeneration() === generation;
     setBusy(true); setError('');
     try {
       const outboxState = await outboxOwnerStatus(user?.id ?? null);
@@ -379,14 +384,18 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (!fix) throw new Error(locationIssueMessage() || 'GPS مطلوب — فعّل الموقع وانتظر حتى تثبت الإشارة قبل بدء الوردية.');
       const deviceId = await getDeviceId();
       const deviceName = await getDeviceName();
+      if (!isCurrent()) return;
       const res = await startShift('1.0', fix, deviceId, deviceName);
+      if (!isCurrent()) return;
       try {
-        const tracking = await startTracking(res.shift.id, { background: background && permission.background, startedAt: res.shift.started_at });
+        const tracking = await startTracking(res.shift.id, { background: background && permission.background, startedAt: res.shift.started_at, isCurrent });
+        if (!isCurrent()) return;
         if (background && !tracking.backgroundRunning) throw new Error(BACKGROUND_START_FAILED);
         setTrackingActive(true);
         setBackgroundNotice('');
       } catch (e) {
-        await stopTracking().catch(() => undefined);
+        await stopTracking(isCurrent).catch(() => undefined);
+        if (!isCurrent()) return;
         setTrackingActive(false);
         // The server may already have opened the shift. Refresh its state rather than
         // pretending it didn't, and let the engineer retry from the consent sheet.
@@ -404,6 +413,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   }, [loadCustomers, refresh, user?.id]);
 
   const finishShift = useCallback(async () => {
+    const generation = getSessionGeneration();
+    const isCurrent = () => mounted.current && currentUserId.current === user?.id && getSessionGeneration() === generation;
     // Ending the shift with a customer visit still open left the server to close it without a
     // result, and the visit's duration became "when the shift happened to stop". The engineer
     // records the result first — one button away in the visits tab.
@@ -420,8 +431,11 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     }
     setBusy(true); setError('');
     try {
+      if (!isCurrent()) return;
       await stopShift();
-      await stopTracking();
+      if (!isCurrent()) return;
+      await stopTracking(isCurrent);
+      if (!isCurrent()) return;
       setTrackingActive(false);
       setBackgroundNotice('');
       await flushOutbox(user?.id);
@@ -491,10 +505,12 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   const checkOut = useCallback(async (id: string, input: CheckOutInput) => {
     setBusy(true); setError('');
     try {
+      const requestCapturedAt = Date.now();
+      const requestBody = { ...input, requestId: randomUUID(), requestCapturedAt };
       const local = user?.id ? await queuedVisitState(user.id) : {starts:[],finished:[]};
       if (local.finished.includes(id)) throw new Error('نتيجة الزيارة محفوظة بالفعل وتنتظر المزامنة؛ لا تكررها.');
       if (local.starts.some(v => v.id === id)) {
-        await enqueueVisitCheckOut(id, { ...input, recordedAt: Date.now() }, user?.id);
+        await enqueueVisitCheckOut(id, { ...requestBody, recordedAt: requestCapturedAt }, user?.id);
         await refreshQueuedVisits();
         setOfflineNotice('نتيجة الزيارة محفوظة على الهاتف وتنتظر مزامنة بداية الزيارة. لا تكررها.');
         const result = await flushOutbox(user?.id).catch(() => null);
@@ -504,10 +520,10 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         return;
       }
       try {
-        await checkOutVisit(id, input);
+        await checkOutVisit(id, requestBody);
       } catch (e) {
         if (!shouldQueue(e)) throw e;
-        await enqueueVisitCheckOut(id, { ...input, recordedAt: Date.now() }, user?.id);
+        await enqueueVisitCheckOut(id, { ...requestBody, recordedAt: requestCapturedAt }, user?.id);
         await refreshQueuedVisits();
         setOfflineNotice('نتيجة الزيارة محفوظة على الهاتف ولم نتأكد من وصولها. سيحاول التطبيق مزامنتها أثناء فتحه؛ لا تكررها.');
         const result = await flushOutbox(user?.id).catch(() => null);

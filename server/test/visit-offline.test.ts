@@ -234,3 +234,29 @@ test('deleting a visit rolls back if its audit cannot be saved',async()=>{
  finally{store.db.exec('DROP TRIGGER fail_delete_visit');}
  assert.equal((await client.delete(`/api/visits/${id}`).set(auth(await admin()))).status,200);
 });
+
+test('checkout identity proves a lost live response and rejects different timestamps', async () => {
+  const rep = await makeRep('checkout-proof'); await openShiftSince(rep, HOUR);
+  const id = randomUUID();
+  assert.equal((await checkIn(rep.token, { id, location: {lat:31.2,lng:29.9,accuracy:8} })).status, 201);
+  const at = Date.now(), requestId = randomUUID();
+  const body = { outcome:'تمت الزيارة', notes:'', amount:null, location:null, requestId, requestCapturedAt:at };
+  const first = await visit(rep.token,id,body); assert.equal(first.status,200,JSON.stringify(first.body));
+  const retry = await visit(rep.token,id,{...body,recordedAt:at}); assert.equal(retry.status,200,JSON.stringify(retry.body));
+  assert.equal(retry.body.duplicate,true); assert.equal(retry.body.checkoutRequestId,requestId);
+  assert.equal((await visit(rep.token,id,{...body,requestCapturedAt:at-1200000,recordedAt:at-1200000})).status,409);
+  assert.equal((await visit(rep.token,id,{...body,requestId:randomUUID()})).status,409);
+  const legacy = await visit(rep.token,id,{outcome:body.outcome,notes:'',amount:null,location:null,recordedAt:at-1200000});
+  assert.equal(legacy.status,409);
+});
+
+test('visit paging detects inserts, deletes and updates between pages', async () => {
+ const rep = await makeRep('revision'); await openShiftSince(rep,HOUR);
+ const id=randomUUID(); assert.equal((await checkIn(rep.token,{id,location:{lat:31.2,lng:29.9,accuracy:8}})).status,201);
+ const token=await admin(); const first=await client.get('/api/visits').set(auth(token));
+ assert.equal(first.status,200); assert.match(first.body.revision,/^\d+$/);
+ store.run('DELETE FROM visits WHERE id=?',id);
+ const next=await client.get('/api/visits').query({offset:300,revision:first.body.revision}).set(auth(token));
+ assert.equal(next.status,409); assert.equal(next.body.code,'VISITS_CHANGED');
+ assert.equal((await client.get('/api/visits').query({offset:300}).set(auth(token))).status,200,'legacy offset remains available');
+});

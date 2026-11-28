@@ -362,6 +362,16 @@ export class Store {
       CREATE INDEX IF NOT EXISTS visits_user_time ON visits(user_id, checked_in_at);
       CREATE INDEX IF NOT EXISTS visits_open ON visits(user_id, status);
       CREATE INDEX IF NOT EXISTS visits_created ON visits(created_at);
+      CREATE TABLE IF NOT EXISTS visit_checkout_requests_v1 (
+        visit_id TEXT PRIMARY KEY REFERENCES visits(id) ON DELETE CASCADE,
+        request_id TEXT, captured_at INTEGER, recorded_at INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS visits_revision_v1 (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+      INSERT OR IGNORE INTO visits_revision_v1(id,revision) VALUES (1,0);
+      CREATE TRIGGER IF NOT EXISTS visits_revision_insert_v1 AFTER INSERT ON visits BEGIN UPDATE visits_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS visits_revision_update_v1 AFTER UPDATE ON visits BEGIN UPDATE visits_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS visits_revision_delete_v1 AFTER DELETE ON visits BEGIN UPDATE visits_revision_v1 SET revision=revision+1 WHERE id=1; END;
+
 
       -- ---- What the engineer agreed to sell: the order ------------------------------------------
       --
@@ -508,6 +518,15 @@ export class Store {
         CREATE INDEX IF NOT EXISTS locations_recorded ON locations(recorded_at);
       `);
     }
+    // Detect concurrent catalogue changes while a client assembles multiple pages.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS products_revision_v1 (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+      INSERT OR IGNORE INTO products_revision_v1(id,revision) VALUES(1,0);
+      CREATE TRIGGER IF NOT EXISTS products_revision_insert_v1 AFTER INSERT ON products BEGIN UPDATE products_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS products_revision_update_v1 AFTER UPDATE ON products BEGIN UPDATE products_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS products_revision_delete_v1 AFTER DELETE ON products BEGIN UPDATE products_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS product_prices_revision_insert_v1 AFTER INSERT ON product_prices BEGIN UPDATE products_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS product_prices_revision_update_v1 AFTER UPDATE ON product_prices BEGIN UPDATE products_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS product_prices_revision_delete_v1 AFTER DELETE ON product_prices BEGIN UPDATE products_revision_v1 SET revision=revision+1 WHERE id=1; END;`);
     // Preserve the original point for safe duplicate checks even when the stored timestamp was
     // adjusted for clock skew. Old points have no fingerprint and are checked conservatively.
     this.db.exec(`CREATE TABLE IF NOT EXISTS location_requests_v1 (

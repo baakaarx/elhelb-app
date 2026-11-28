@@ -300,15 +300,23 @@ export default function App() {
         .catch(() => { if (!cancelled) setRoute(null); });
       const fetchVisits = async () => {
         const url = `/api/visits${query}&repId=${selectedId}`;
-        const first = await api<{ visits: Visit[]; total?: number }>(url);
-        const rows = [...first.visits];
-        const total = first.total ?? rows.length;
-        while (!cancelled && rows.length < total) {
-          const next = await api<{ visits: Visit[] }>(`${url}&offset=${rows.length}`);
-          if (!next.visits.length) break;
-          rows.push(...next.visits);
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            const first = await api<{ visits: Visit[]; total?: number; revision?: string }>(url);
+            const rows = [...first.visits];
+            const total = first.total ?? rows.length;
+            while (!cancelled && rows.length < total) {
+              const revision = first.revision === undefined ? '' : `&revision=${encodeURIComponent(first.revision)}`;
+              const next = await api<{ visits: Visit[] }>(`${url}&offset=${rows.length}${revision}`);
+              if (!next.visits.length) throw new Error('تعذر تحميل الزيارات كاملة.');
+              rows.push(...next.visits);
+            }
+            return rows;
+          } catch (error) {
+            if (!(error instanceof ApiError) || error.code !== 'VISITS_CHANGED' || attempt === 2) throw error;
+          }
         }
-        return rows;
+        throw new Error('تعذر تحميل الزيارات كاملة.');
       };
       fetchVisits().then(rows => { if (!cancelled) setVisits(rows); })
         .catch(() => { if (!cancelled) setVisits([]); });

@@ -22,7 +22,8 @@ if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
     // manager as «البطارية —» and the low-battery warning never fired. One read per batch: the
     // OS gives a background run only seconds, and expo-battery is already a dependency.
     const batteryLevel = await currentBattery();
-    for (const position of data.locations) {
+    const positions = [...data.locations].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    for (const position of positions) {
       if (isMockedLocation(position)) {
         discardCachedFixForMockLocation();
         announceMockLocation();
@@ -38,12 +39,13 @@ if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
         }
         continue; // Do not persist or upload a fix marked simulated by the operating system.
       }
+      if (!Number.isFinite(position.timestamp) || position.timestamp <= 0) continue;
       const accuracy = position.coords.accuracy ?? null;
       const { latitude, longitude } = position.coords;
       if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) continue;
       // Same gate as the foreground watcher: network guesses above the shared limit are not
       // turned into fabricated fresh coordinates. A stillness heartbeat needs an actual usable fix.
-      const fix = queueableFix(latitude, longitude, accuracy);
+      const fix = queueableFix(latitude, longitude, accuracy, position.timestamp);
       if (!fix) continue;
       const point: GeoPoint = {
         id: randomUUID(),
@@ -51,7 +53,7 @@ if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
         lat: fix.lat, lng: fix.lng,
         accuracy: fix.accuracy, speed: position.coords.speed != null && position.coords.speed >= 0 && position.coords.speed <= 150 ? position.coords.speed : null,
         heading: position.coords.heading != null && position.coords.heading >= 0 && position.coords.heading < 360 ? position.coords.heading : null, battery: batteryLevel,
-        recordedAt: position.timestamp || Date.now(),
+        recordedAt: position.timestamp,
       };
       // If storage is full, enqueueLocation records a warning. Still attempt to flush the
       // already-saved backlog below: otherwise the background task cannot free any space until

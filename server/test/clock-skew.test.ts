@@ -78,3 +78,19 @@ test('the server answers a fast clock with a code the app can read', async () =>
   assert.equal(honest.status, 200, JSON.stringify(honest.body));
   assert.equal(honest.body.accepted, 1, 'an honest timestamp is stored');
 });
+
+test('a future fix does not shift an unrelated historical timestamp', async () => {
+ const admin = await client.post('/api/auth/login').send({email:config.adminEmail,password:config.adminPassword});
+ const email=`${randomUUID()}@clock.test`;
+ const created=await client.post('/api/reps').set('Authorization',`Bearer ${admin.body.token}`).send({name:'مهندس توقيت',region:'القاهرة',email,password:'RepPassword123!'});
+ assert.equal(created.status,201);
+ const login=await client.post('/api/auth/login').send({email,password:'RepPassword123!'}); const auth=`Bearer ${login.body.token}`;
+ const shift=await client.post('/api/shifts/start').set('Authorization',auth).send({consentVersion:'1.0',deviceId:'clock-change-device',location:{lat:31.2,lng:29.9,accuracy:8}});
+ assert.equal(shift.status,200); const shiftId=shift.body.shift.id;
+ instance.store.run('UPDATE shifts SET started_at=? WHERE id=?',Date.now()-3600000,shiftId);
+ const at=Date.now()-600000; const point=(recordedAt:number)=>({id:randomUUID(),shiftId,lat:31.2,lng:29.9,accuracy:8,speed:0,heading:null,battery:null,recordedAt});
+ const old=point(at),future=point(Date.now()+180000);
+ const res=await client.post('/api/locations').set('Authorization',auth).send({points:[old,future]}); assert.equal(res.status,200,JSON.stringify(res.body));
+ assert.equal(instance.store.get('SELECT recorded_at FROM locations WHERE point_id=?',old.id)?.recorded_at,at);
+ const retry=await client.post('/api/locations').set('Authorization',auth).send({points:[old,future]}); assert.equal(retry.body.duplicates,2);
+});

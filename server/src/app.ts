@@ -190,7 +190,10 @@ const closeVisit = z.object({
   location: reportLocation.nullable().default(null),
   /** Same as a check-in: the instant the phone closed the visit, when it had no signal. */
   recordedAt: z.number().int().nonnegative().optional(),
-}).strict();
+  requestId: z.string().uuid().optional(),
+  requestCapturedAt: z.number().int().nonnegative().optional(),
+}).refine(data => (data.requestId === undefined) === (data.requestCapturedAt === undefined), 'بيانات تأكيد الإنهاء غير مكتملة.')
+  .refine(data => data.requestId === undefined || data.recordedAt === undefined || data.recordedAt === data.requestCapturedAt, 'وقت الإنهاء لا يطابق الطلب الأصلي.');
 
 /** How far back a visit typed with no signal may still be accepted. */
 const OFFLINE_WINDOW_MS = 24 * 3600000;
@@ -1178,7 +1181,8 @@ export function createApp(overrides: Partial<Config> = {}) {
     // A phone whose clock runs fast used to lose its whole day: every fix looked like it came
     // from the future, the batch was rejected, and the engineer saw "everything is sent" while
     // the manager saw no signal. A real offset is measured from the newest fix and removed from
-    // the whole batch, which keeps the spacing between fixes intact. A few seconds of drift is
+    // future-dated fixes only; timestamps already in the past may have a different clock offset.
+    // Their true capture times cannot be inferred. A few seconds of drift is
     // ordinary jitter and is left alone, so a fix taken exactly at the shift start still counts.
     const newestStamp = parsed.data.points.reduce((latest, point) => Math.max(latest, point.recordedAt), 0);
     const drift = newestStamp > now ? newestStamp - now : 0;
@@ -1191,7 +1195,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     const clockSkew = drift > CLOCK_SKEW_FLOOR_MS ? drift : 0;
     const shiftCache = new Map<string, Record<string, any> | undefined>();
     const stamped = (recordedAt: number, shift: Record<string, any>) => {
-      if (!clockSkew) return recordedAt;
+      // A historical timestamp might predate a clock change; never apply a later
+      // inferred offset to it. Future fixes remain approximate, not proven capture times.
+      if (!clockSkew || recordedAt <= now) return recordedAt;
       const corrected = Math.min(now, recordedAt - clockSkew);
       // Correcting a fast clock can pull the first fix of the shift a little before its start;
       // the fix belongs to that shift, so it is pinned to the boundary instead of being dropped.
@@ -1202,7 +1208,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       const shift = shiftCache.get(point.shiftId);
       const recordedAt = shift ? stamped(point.recordedAt, shift) : point.recordedAt;
       if (!shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
-        || (!clockSkew && recordedAt < Number(shift.started_at))) {
+        || ((recordedAt === point.recordedAt) && recordedAt < Number(shift.started_at))) {
         res.status(422).json({ error: 'نقطة خارج وردية مصرح بها أو خارج مدة الاحتفاظ. لن يتم قبول الدفعة.' }); return;
       }
     }
@@ -1658,8 +1664,12 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!isAdmin || req.query.includeInactive !== '1') where.push('p.active=1');
     const category = ['pesticide', 'fertilizer', 'other'].includes(String(req.query.category)) ? String(req.query.category) : '';
     if (category) { where.push('p.category=?'); params.push(category); }
-    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
-    if (q) { where.push('(p.name LIKE ? OR p.unit LIKE ? OR p.unit_size LIKE ? OR p.notes LIKE ?)'); params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`); }
+    const q = typeof req.query.q === 'string' ? foldSearch(req.query.q.slice(0, 80)) : '';
+    if (q) {
+      const columns = ['p.name', 'p.unit', 'p.unit_size', ...(res.locals.user.role === 'admin' ? ['p.notes'] : [])];
+      where.push(`(${columns.map(column => `instr(${searchColumn(column)},?)>0`).join(' OR ')})`);
+      params.push(...columns.map(() => q));
+    }
     // «every item that has no price for this buyer type» is the list the office still has to finish,
     // so it is a filter and not a scroll.
     const unpricedFor = typeof req.query.unpricedFor === 'string' && req.query.unpricedFor ? req.query.unpricedFor : '';
@@ -1667,9 +1677,18 @@ export function createApp(overrides: Partial<Config> = {}) {
       where.push('p.id NOT IN (SELECT product_id FROM product_prices WHERE tier_id=?)');
       params.push(unpricedFor);
     }
-    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 300));
-    const rows = store.all(`SELECT p.* FROM products p
-      WHERE ${where.length ? where.join(' AND ') : '1=1'} ORDER BY p.name COLLATE NOCASE LIMIT ?`, ...params, limit) as Array<Record<string, any>>;
+    const rawLimit = req.query.limit ?? '300', rawOffset = req.query.offset ?? '0';
+    if (typeof rawLimit !== 'string' || !/^\d+$/.test(rawLimit) || !Number.isSafeInteger(Number(rawLimit)) || Number(rawLimit) < 1 || Number(rawLimit) > 500
+      || typeof rawOffset !== 'string' || !/^\d+$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset)) || Number(rawOffset) > 1_000_000) {
+      res.status(400).json({ error: 'راجع عدد الأصناف أو رقم الصفحة.' }); return;
+    }
+    const revision = String(store.get('SELECT revision FROM products_revision_v1 WHERE id=1')!.revision);
+    if (req.query.revision !== undefined && (typeof req.query.revision !== 'string' || !/^\d+$/.test(req.query.revision))) { res.status(400).json({error:'نسخة الأصناف غير صحيحة.'}); return; }
+    if (req.query.revision !== undefined && req.query.revision !== revision) { res.status(409).json({code:'PRODUCTS_CHANGED',error:'تغيرت الأصناف أثناء التحميل؛ أعد المحاولة.'}); return; }
+    const limit = Number(rawLimit), offset = Number(rawOffset);
+    const found = store.all(`SELECT p.* FROM products p
+      WHERE ${where.length ? where.join(' AND ') : '1=1'} ORDER BY p.name COLLATE NOCASE,p.id LIMIT ? OFFSET ?`, ...params, limit + 1, offset) as Array<Record<string, any>>;
+    const hasMore = found.length > limit, rows = found.slice(0, limit);
     const ids = rows.map(row => String(row.id));
     const prices = isAdmin && ids.length
       ? store.all(`SELECT pp.product_id AS productId, pp.tier_id AS tierId, pp.price AS price
@@ -1681,6 +1700,10 @@ export function createApp(overrides: Partial<Config> = {}) {
       list.push({ tierId: String(price.tierId), price: Number(price.price) });
       byProduct.set(String(price.productId), list);
     }
+    // A second process may write while this connection reads the page and its prices.
+    if (String(store.get('SELECT revision FROM products_revision_v1 WHERE id=1')!.revision) !== revision) {
+      res.status(409).json({code:'PRODUCTS_CHANGED',error:'تغيرت الأصناف أثناء التحميل؛ أعد المحاولة.'}); return;
+    }
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       // Prices travel to the office only. A phone that never quotes a price cannot be blamed for one.
@@ -1688,6 +1711,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       // column lands on `products`, it must not reach a phone just because somebody forgot to delete it.
       // `notes` is dropped on purpose too — it is the office telling itself how to store the thing, and
       // nothing on the rep's screen reads it, so nothing in his pocket should carry it.
+      hasMore, offset, limit, revision,
       products: rows.map(row => {
         const shaped = asProduct(row, isAdmin ? byProduct.get(String(row.id)) ?? [] : undefined);
         return isAdmin ? shaped : { id: shaped.id, name: shaped.name, category: shaped.category, unit: shaped.unit, unitSize: shaped.unitSize, active: shaped.active };
@@ -2099,7 +2123,18 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'بيانات إنهاء الزيارة غير صحيحة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
     const visit = visitRow(String(req.params.id));
     if (!visit || visit.userId !== res.locals.user.id) { res.status(404).json({ error: 'الزيارة غير موجودة.' }); return; }
-    const sameResult = (saved: Record<string, any> | undefined) => !!saved && saved.status === 'closed'
+    const original = () => store.get('SELECT * FROM visit_checkout_requests_v1 WHERE visit_id=?', visit.id);
+    const sameRequest = (saved: Record<string, any>) => {
+      const previous = original(), data = parsed.data;
+      if (data.requestId) return !!previous && previous.request_id === data.requestId && previous.captured_at === data.requestCapturedAt;
+      if (data.recordedAt !== undefined) return previous?.recorded_at != null
+        ? previous.recorded_at === data.recordedAt : Number(saved.checkedOutAt) === data.recordedAt;
+      return true; // Legacy live clients have no request time or identity to compare.
+    };
+    const saveRequest = () => store.run('INSERT OR REPLACE INTO visit_checkout_requests_v1(visit_id,request_id,captured_at,recorded_at) VALUES(?,?,?,?)',
+      visit.id, parsed.data.requestId ?? null, parsed.data.requestCapturedAt ?? null, parsed.data.recordedAt ?? null);
+    const confirmation = () => ({ ...(parsed.data.requestId ? { checkoutRequestId: parsed.data.requestId, checkoutCapturedAt: parsed.data.requestCapturedAt } : {}), ...(parsed.data.recordedAt !== undefined ? { checkoutRecordedAt: parsed.data.recordedAt } : {}) });
+    const sameResult = (saved: Record<string, any> | undefined) => !!saved && sameRequest(saved) && saved.status === 'closed'
       && !(saved.autoClosed && saved.outcome === AUTO_CLOSED_OUTCOME) && saved.outcome === parsed.data.outcome
       && (!parsed.data.notes || saved.notes === parsed.data.notes)
       && saved.outLat === (parsed.data.location?.lat ?? null) && saved.outLng === (parsed.data.location?.lng ?? null);
@@ -2129,7 +2164,7 @@ export function createApp(overrides: Partial<Config> = {}) {
         if (!sameResult(visit)) {
           res.status(409).json({ error: 'الزيارة انتهت بنتيجة مختلفة؛ راجع المكتب قبل إعادة المحاولة.', code: 'VISIT_RESULT_CONFLICT' }); return;
         }
-        res.json({ visit, duplicate: true });
+        res.json({ visit, duplicate: true, ...confirmation() });
         return;
       }
       const late = parsed.data;
@@ -2153,6 +2188,7 @@ export function createApp(overrides: Partial<Config> = {}) {
         changed = Number(store.run("UPDATE visits SET outcome=?, notes=?, out_lat=?, out_lng=? WHERE id=? AND status='closed' AND auto_closed=1 AND outcome=?",
           late.outcome, late.notes || visit.notes, late.location?.lat ?? null, late.location?.lng ?? null, visit.id, AUTO_CLOSED_OUTCOME).changes) > 0;
         if (!changed) return;
+        saveRequest();
         if (lateAt !== null) {
           store.run('UPDATE visits SET checked_out_at=?, duration_seconds=?, recorded_offline=1 WHERE id=?', lateAt, lateDuration, visit.id);
         }
@@ -2160,12 +2196,12 @@ export function createApp(overrides: Partial<Config> = {}) {
       });
       if (!changed) {
         const saved = visitRow(visit.id);
-        if (sameResult(saved)) { res.json({ visit: saved, duplicate: true }); return; }
+        if (sameResult(saved)) { res.json({ visit: saved, duplicate: true, ...confirmation() }); return; }
         res.status(409).json({ error: 'حالة الزيارة اتغيرت أثناء الحفظ؛ راجعها وأعد المحاولة.', code: 'VISIT_CHANGED' }); return;
       }
       io.to('admins').emit('visit', visitRow(visit.id));
       invalidateKpis(); broadcast();
-      res.json({ visit: visitRow(visit.id), duplicate: false, recordedLate: true });
+      res.json({ visit: visitRow(visit.id), duplicate: false, recordedLate: true, ...confirmation() });
       return;
     }
     const data = parsed.data;
@@ -2195,17 +2231,18 @@ export function createApp(overrides: Partial<Config> = {}) {
         out_lat=?, out_lng=?, recorded_offline=MAX(recorded_offline, ?) WHERE id=? AND status='open'`, closedAt, duration, data.outcome, data.notes || visit.notes,
         data.location?.lat ?? null, data.location?.lng ?? null, offline ? 1 : 0, visit.id).changes) > 0;
       if (!changed) return;
+      saveRequest();
       store.audit(res.locals.user.id, offline ? 'visit.check_out_offline' : 'visit.check_out',
         { visitId: visit.id, durationSeconds: duration, ...(offline ? { recordedAt: closedAt } : {}) });
     });
     if (!changed) {
       const saved = visitRow(visit.id);
-      if (sameResult(saved)) { res.json({ visit: saved, duplicate: true }); return; }
+      if (sameResult(saved)) { res.json({ visit: saved, duplicate: true, ...confirmation() }); return; }
       res.status(409).json({ error: 'حالة الزيارة اتغيرت أثناء الحفظ؛ راجعها وأعد المحاولة.', code: 'VISIT_CHANGED' }); return;
     }
     io.to('admins').emit('visit', visitRow(visit.id));
     invalidateKpis(); broadcast();
-    res.json({ visit: visitRow(visit.id), duplicate: false });
+    res.json({ visit: visitRow(visit.id), duplicate: false, ...confirmation() });
   });
   /* The field sends quantities only. Prices belong to a sales invoice, never to the recommendation. */
   const ORDER_SELECT = `SELECT o.id, o.customer_id AS customerId, o.visit_id AS visitId, o.user_id AS userId,
@@ -2532,9 +2569,20 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (rawOffset !== undefined && (typeof rawOffset !== 'string' || !/^\d+$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset)))) {
         res.status(400).json({ error: 'رقم الصفحة غير صحيح.' }); return;
       }
+      const revision = String(store.get('SELECT revision FROM visits_revision_v1 WHERE id=1')!.revision);
+      if (req.query.revision !== undefined && (typeof req.query.revision !== 'string' || !/^\d+$/.test(req.query.revision))) {
+        res.status(400).json({ error: 'نسخة الزيارات غير صحيحة.' }); return;
+      }
+      if (req.query.revision !== undefined && req.query.revision !== revision) {
+        res.status(409).json({ code: 'VISITS_CHANGED', error: 'تغير سجل الزيارات أثناء التنقل؛ أعد التحميل من البداية.' }); return;
+      }
       const offset = Number(rawOffset ?? 0), limit = 300;
       const visits = listVisits(filter, { limit, offset });
-      res.json({ visits, total: countVisits(filter), offset, limit }); return;
+      const total = countVisits(filter);
+      if (String(store.get('SELECT revision FROM visits_revision_v1 WHERE id=1')!.revision) !== revision) {
+        res.status(409).json({ code: 'VISITS_CHANGED', error: 'تغير سجل الزيارات أثناء التنقل؛ أعد التحميل من البداية.' }); return;
+      }
+      res.json({ visits, total, offset, limit, revision }); return;
     }
     // Keep all today's rows and every actionable older row still in retention. The phone must
     // be able to finish an old result or open visit even after weeks or a backlog of 50.

@@ -20,9 +20,13 @@ test('سجل المدير يوضح العدد الكامل ويعرض الصفح
   const controls = page.locator('[aria-label="صفحات الزيارات"]');
   await expect(controls).toContainText('٣٠١');
   await expect(page.getByRole('button', { name: 'الصفحة السابقة' })).toBeDisabled();
+  const search = page.getByLabel('بحث في الزيارات');
+  await search.fill('عميل');
   await page.getByRole('button', { name: 'الصفحة التالية' }).click();
   await expect(page.getByRole('heading', { name: /عميل الصفحة التالية/ })).toBeVisible();
+  await expect(search).toHaveValue('عميل');
   await expect(page.getByRole('button', { name: 'الصفحة التالية' })).toBeDisabled();
   await page.getByRole('button', { name: 'الصفحة السابقة' }).click();
   await expect(page.getByRole('heading', { name: /عميل صفحة أولى 0/ })).toBeVisible();
+  await expect(search).toHaveValue('عميل');
 });
