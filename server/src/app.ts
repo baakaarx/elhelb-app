@@ -1178,67 +1178,62 @@ export function createApp(overrides: Partial<Config> = {}) {
     const parsed = batchSchema.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'بيانات الموقع غير صالحة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
     const now = Date.now(), cutoff = now - config.retentionDays * 86400000;
-    // A phone whose clock runs fast used to lose its whole day: every fix looked like it came
-    // from the future, the batch was rejected, and the engineer saw "everything is sent" while
-    // the manager saw no signal. A real offset is measured from the newest fix and removed from
-    // future-dated fixes only; timestamps already in the past may have a different clock offset.
-    // Their true capture times cannot be inferred. A few seconds of drift is
-    // ordinary jitter and is left alone, so a fix taken exactly at the shift start still counts.
-    const newestStamp = parsed.data.points.reduce((latest, point) => Math.max(latest, point.recordedAt), 0);
-    const drift = newestStamp > now ? newestStamp - now : 0;
-    if (drift > CLOCK_SKEW_TOLERANCE_MS) {
-      res.status(422).json({
-        error: 'ساعة الهاتف متقدمة كثيرًا عن السيرفر. فعّل «الوقت التلقائي» في إعدادات الهاتف ثم أعد المحاولة.',
-        code: 'CLOCK_SKEW', skewMinutes: Math.round(drift / 60000),
-      }); return;
-    }
-    const clockSkew = drift > CLOCK_SKEW_FLOOR_MS ? drift : 0;
-    const shiftCache = new Map<string, Record<string, any> | undefined>();
-    const stamped = (recordedAt: number, shift: Record<string, any>) => {
-      // A historical timestamp might predate a clock change; never apply a later
-      // inferred offset to it. Future fixes remain approximate, not proven capture times.
-      if (!clockSkew || recordedAt <= now) return recordedAt;
-      const corrected = Math.min(now, recordedAt - clockSkew);
-      // Correcting a fast clock can pull the first fix of the shift a little before its start;
-      // the fix belongs to that shift, so it is pinned to the boundary instead of being dropped.
-      return corrected < Number(shift.started_at) ? Number(shift.started_at) : corrected;
-    };
-    for (const point of parsed.data.points) {
-      if (!shiftCache.has(point.shiftId)) shiftCache.set(point.shiftId, store.get('SELECT * FROM shifts WHERE id=? AND user_id=?', point.shiftId, res.locals.user.id));
-      const shift = shiftCache.get(point.shiftId);
-      const recordedAt = shift ? stamped(point.recordedAt, shift) : point.recordedAt;
-      if (!shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
-        || ((recordedAt === point.recordedAt) && recordedAt < Number(shift.started_at))) {
-        res.status(422).json({ error: 'نقطة خارج وردية مصرح بها أو خارج مدة الاحتفاظ. لن يتم قبول الدفعة.' }); return;
-      }
-    }
     let accepted = 0, duplicates = 0;
     const historicalFixes: number[] = [];
+    let skewMinutes = 0;
     try { store.transaction(() => {
+      // Validate identity before time/shift checks. A previously accepted raw request can have
+      // been clock-corrected on first receipt, and the shift may since have ended. Recalculating
+      // its timestamp before detecting a retry incorrectly rejects a confirmed point. The read,
+      // validation and insertion share the write lock so a concurrent change cannot invalidate it.
+      const existingFor = (id: string) => store.get(`SELECT l.*, r.request_hash FROM locations l LEFT JOIN location_requests_v1 r
+        ON r.user_id=l.user_id AND r.point_id=l.point_id WHERE l.user_id=? AND l.point_id=?`, res.locals.user.id, id);
+      const hash = (p: typeof parsed.data.points[number]) => createHash('sha256').update(JSON.stringify(p)).digest('hex');
+      const matches = (p: typeof parsed.data.points[number], old: Record<string, any>) => old.request_hash ? old.request_hash === hash(p)
+        : old.shift_id === p.shiftId && old.lat === p.lat && old.lng === p.lng
+          && old.accuracy === p.accuracy && old.speed === p.speed && old.heading === p.heading
+          && old.battery === p.battery && old.recorded_at === p.recordedAt;
+      const fresh: typeof parsed.data.points = [];
       for (const p of parsed.data.points) {
-        const requestHash = createHash('sha256').update(JSON.stringify(p)).digest('hex');
-        const existing = store.get(`SELECT l.*, r.request_hash FROM locations l LEFT JOIN location_requests_v1 r
-          ON r.user_id=l.user_id AND r.point_id=l.point_id WHERE l.user_id=? AND l.point_id=?`, res.locals.user.id, p.id);
+        const old = existingFor(p.id);
+        if (old) { if (!matches(p, old)) throw Error('LOCATION_ID_CONFLICT'); }
+        else fresh.push(p);
+      }
+      const newestStamp = fresh.reduce((latest, point) => Math.max(latest, point.recordedAt), 0);
+      const drift = newestStamp > now ? newestStamp - now : 0;
+      if (drift > CLOCK_SKEW_TOLERANCE_MS) { skewMinutes = Math.round(drift / 60000); throw Error('CLOCK_SKEW'); }
+      const clockSkew = drift > CLOCK_SKEW_FLOOR_MS ? drift : 0;
+      const shiftCache = new Map<string, Record<string, any> | undefined>();
+      const stamped = (recordedAt: number, shift: Record<string, any>) => {
+        // Historical points may have a different clock offset; future times remain approximate.
+        if (!clockSkew || recordedAt <= now) return recordedAt;
+        return Math.max(Number(shift.started_at), Math.min(now, recordedAt - clockSkew));
+      };
+      for (const point of fresh) {
+        if (!shiftCache.has(point.shiftId)) shiftCache.set(point.shiftId, store.get('SELECT * FROM shifts WHERE id=? AND user_id=?', point.shiftId, res.locals.user.id));
+        const shift = shiftCache.get(point.shiftId);
+        const recordedAt = shift ? stamped(point.recordedAt, shift) : point.recordedAt;
+        if (!shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
+          || (recordedAt === point.recordedAt && recordedAt < Number(shift.started_at))) throw Error('LOCATION_OUTSIDE_SHIFT');
+      }
+      for (const p of parsed.data.points) {
+        const existing = existingFor(p.id);
         if (existing) {
-          // Old rows lack the original timestamp; accept only an exact stored match, otherwise
-          // retain the point for manual review instead of claiming an unproven duplicate.
-          const same = existing.request_hash ? existing.request_hash === requestHash
-            : existing.shift_id === p.shiftId && existing.lat === p.lat && existing.lng === p.lng
-              && existing.accuracy === p.accuracy && existing.speed === p.speed && existing.heading === p.heading
-              && existing.battery === p.battery && existing.recorded_at === p.recordedAt;
-          if (!same) throw Error('LOCATION_ID_CONFLICT');
+          if (!matches(p, existing)) throw Error('LOCATION_ID_CONFLICT');
           duplicates++; continue;
         }
         const recordedAt = stamped(p.recordedAt, shiftCache.get(p.shiftId) as Record<string, any>);
         store.run(`INSERT INTO locations(point_id,user_id,shift_id,lat,lng,accuracy,speed,heading,battery,recorded_at,received_at,source)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, p.id, res.locals.user.id, p.shiftId, p.lat, p.lng, p.accuracy, p.speed, p.heading, p.battery, recordedAt, now, 'gps');
-        store.run('INSERT INTO location_requests_v1(user_id,point_id,request_hash) VALUES(?,?,?)',res.locals.user.id,p.id,requestHash);
+        store.run('INSERT INTO location_requests_v1(user_id,point_id,request_hash) VALUES(?,?,?)',res.locals.user.id,p.id,hash(p));
         accepted++;
         if (recordedAt < now - 5 * 60000) historicalFixes.push(recordedAt);
       }
       store.run('UPDATE users SET last_seen=? WHERE id=?', now, res.locals.user.id);
     }); } catch (error) {
       if ((error as Error).message === 'LOCATION_ID_CONFLICT') { res.status(422).json({error:'معرّف نقطة الموقع مستخدم لبيانات مختلفة أو قديمة لا يمكن تأكيدها. النقطة محفوظة على الهاتف؛ راجع المكتب.',code:'LOCATION_ID_CONFLICT'}); return; }
+      if ((error as Error).message === 'CLOCK_SKEW') { res.status(422).json({error:'ساعة الهاتف متقدمة كثيرًا عن السيرفر. فعّل «الوقت التلقائي» في إعدادات الهاتف ثم أعد المحاولة.',code:'CLOCK_SKEW',skewMinutes}); return; }
+      if ((error as Error).message === 'LOCATION_OUTSIDE_SHIFT') { res.status(422).json({error:'نقطة خارج وردية مصرح بها أو خارج مدة الاحتفاظ. لن يتم قبول الدفعة.'}); return; }
       throw error;
     }
     // Recent fixes cannot belong to a completed cached day, so they only refresh the live view.
@@ -1298,12 +1293,16 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (stage) { where.push('c.stage=?'); params.push(stage); }
     const q = typeof req.query.q === 'string' ? foldSearch(req.query.q.slice(0, 80)) : '';
     if (q) { where.push(`(instr(${searchColumn('c.name')},?)>0 OR instr(${searchColumn('c.phone')},?)>0 OR instr(${searchColumn('c.village')},?)>0 OR instr(${searchColumn('c.district')},?)>0)`); params.push(q, q, q, q); }
+    const revision = String(store.get('SELECT revision FROM customers_revision_v1 WHERE id=1')!.revision);
+    if (req.query.revision !== undefined && (typeof req.query.revision !== 'string' || !/^\d+$/.test(req.query.revision))) { res.status(400).json({error:'نسخة العملاء غير صحيحة.'}); return; }
+    if (req.query.revision !== undefined && req.query.revision !== revision) { res.status(409).json({code:'CUSTOMERS_CHANGED',error:'تغيرت قائمة العملاء أثناء التحميل؛ أعد المحاولة.'}); return; }
     const limit = Math.min(500, Math.max(1, Math.floor(Number(req.query.limit) || 300)));
     const offset = Math.max(0, Math.min(1_000_000, Math.floor(Number(req.query.offset) || 0)));
     const rows = store.all(`${CUSTOMER_SELECT} WHERE ${where.length ? where.join(' AND ') : '1=1'}
       ORDER BY c.name COLLATE NOCASE, c.id LIMIT ? OFFSET ?`, ...params, limit + 1, offset) as Array<Record<string, any>>;
+    if (String(store.get('SELECT revision FROM customers_revision_v1 WHERE id=1')!.revision) !== revision) { res.status(409).json({code:'CUSTOMERS_CHANGED',error:'تغيرت قائمة العملاء أثناء التحميل؛ أعد المحاولة.'}); return; }
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ customers: rows.slice(0, limit).map(row => asCustomer(row)!), hasMore: rows.length > limit });
+    res.json({ customers: rows.slice(0, limit).map(row => asCustomer(row)!), hasMore: rows.length > limit, revision });
   });
 
   const customerGateError = (statusCode: number, message: string, code?: string) => Object.assign(new Error(message), { customerGate: true, statusCode, code });

@@ -14,7 +14,8 @@ export interface ReviewItem {
 }
 
 export function reviewDailyReports(store: Store, opts: { limit?: number } = {}) {
-  const reports = listDailyReports(store, {}).filter(r => r.status === 'new').slice(0, opts.limit ?? 20);
+  const totalPending = Number(store.get("SELECT COUNT(*) AS n FROM daily_reports WHERE status='new'")?.n ?? 0);
+  const reports = listDailyReports(store, {status:'new'}).slice(0, opts.limit ?? 20);
 
   const items: ReviewItem[] = reports.map(r => {
     const issues: string[] = [];
@@ -65,11 +66,11 @@ export function reviewDailyReports(store: Store, opts: { limit?: number } = {}) 
 
   const summary = items.length === 0
     ? 'لا توجد تقارير يومية معلقة للمراجعة — كل التقارير تم اعتمادها.'
-    : `تمت مراجعة ${items.length} تقرير معلق: ${items.filter(i => i.score === 'مكتمل').length} مكتمل، ${items.filter(i => i.score === 'ناقص' || i.score === 'يحتاج متابعة').length} يحتاج متابعة.`;
+    : `تم تحليل ${items.length} من ${totalPending} تقرير معلق: ${items.filter(i => i.score === 'مكتمل').length} مكتمل، ${items.filter(i => i.score === 'ناقص' || i.score === 'يحتاج متابعة').length} يحتاج متابعة في العينة.`;
 
   return {
     summary,
-    details: { totalPending: items.length, items },
+    details: { totalPending, items },
     suggestions: items.flatMap(i => i.suggestions).slice(0, 5),
   };
 }

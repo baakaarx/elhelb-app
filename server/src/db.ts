@@ -518,6 +518,12 @@ export class Store {
         CREATE INDEX IF NOT EXISTS locations_recorded ON locations(recorded_at);
       `);
     }
+    // A customer list cannot safely combine OFFSET pages across assignment/name changes.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS customers_revision_v1 (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+      INSERT OR IGNORE INTO customers_revision_v1(id,revision) VALUES(1,0);
+      CREATE TRIGGER IF NOT EXISTS customers_revision_insert_v1 AFTER INSERT ON customers BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS customers_revision_update_v1 AFTER UPDATE ON customers BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS customers_revision_delete_v1 AFTER DELETE ON customers BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;`);
     // Detect concurrent catalogue changes while a client assembles multiple pages.
     this.db.exec(`CREATE TABLE IF NOT EXISTS products_revision_v1 (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
       INSERT OR IGNORE INTO products_revision_v1(id,revision) VALUES(1,0);

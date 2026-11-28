@@ -7,11 +7,11 @@ import { fileURLToPath } from 'node:url';
 // Native APIs are deliberately simulated: this is not an Android background-service test.
 const mocks: Record<string,string> = {
  'react-native': `export const Platform={OS:'android'}`,
- 'expo-battery': `export async function getBatteryLevelAsync(){return 1}`,
- 'expo-location': `export const Accuracy={High:1}; export const watchPositionAsync=()=>new Promise(resolve=>{globalThis.__track.release=()=>{globalThis.__track.watcher=true;resolve({remove(){globalThis.__track.watcher=false}})}}); export const getForegroundPermissionsAsync=async()=>({status:'granted'}); export const getBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const requestForegroundPermissionsAsync=getForegroundPermissionsAsync; export const requestBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const hasStartedLocationUpdatesAsync=async()=>globalThis.__track.background; export const startLocationUpdatesAsync=async()=>{globalThis.__track.background=true}; export const stopLocationUpdatesAsync=async()=>{globalThis.__track.background=false}`,
+ 'expo-battery': `export async function getBatteryLevelAsync(){if(globalThis.__track.delayBattery) await new Promise(resolve=>globalThis.__track.releaseBattery=resolve);return 1}`,
+ 'expo-location': `export const Accuracy={High:1}; export const watchPositionAsync=(_opts,callback)=>new Promise(resolve=>{globalThis.__track.callback=callback;globalThis.__track.release=()=>{globalThis.__track.watcher=true;resolve({remove(){globalThis.__track.watcher=false}})}}); export const getForegroundPermissionsAsync=async()=>({status:'granted'}); export const getBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const requestForegroundPermissionsAsync=getForegroundPermissionsAsync; export const requestBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const hasStartedLocationUpdatesAsync=async()=>globalThis.__track.background; export const startLocationUpdatesAsync=async()=>{globalThis.__track.background=true}; export const stopLocationUpdatesAsync=async()=>{globalThis.__track.background=false}`,
  'expo-task-manager': `export const isTaskDefined=()=>false;export const defineTask=(_,fn)=>{globalThis.__task=fn}`,
- './storage': `export async function setActiveShift(id){if(id===null && globalThis.__track.delayStop) await new Promise(resolve=>{globalThis.__track.releaseStop=resolve}); globalThis.__track.shift=id} export async function getActiveShift(){return globalThis.__track.shift}`,
- './reports': `export async function enqueueLocation(point){globalThis.__track.points.push(point)} export async function flushOutbox(){}`,
+ './storage': `export async function setActiveShift(id){if(id===null && globalThis.__track.delayStop) await new Promise(resolve=>{globalThis.__track.releaseStop=resolve}); globalThis.__track.shift=id} export async function getActiveShift(){return globalThis.__track.shift} export async function getActiveUserId(){return globalThis.__track.owner}`,
+ './reports': `export async function enqueueLocation(point,owner){await Promise.resolve();globalThis.__track.points.push({...point,owner:owner??globalThis.__track.owner})} export async function flushOutbox(){}`,
  './location': `export const MAX_ACCURACY_M=120;export const metersBetween=()=>0`,
  './trackingAccuracy': `export const queueableAccuracy=()=>true`,
  './locationCache': `export const discardCachedFixForMockLocation=()=>{}`,
@@ -21,7 +21,7 @@ const mocks: Record<string,string> = {
 };
 async function load(file:string) {
  const result=await build({entryPoints:[fileURLToPath(new URL(`../../mobile/src/${file}.ts`,import.meta.url))],bundle:true,platform:'node',format:'cjs',write:false,plugins:[{name:'isolated-native',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]!==undefined?{path:a.path,namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:'js'}));}}]});
- const context:any={console,setTimeout,clearTimeout,Promise,Date,Math,globalThis:null,__track:{shift:null,watcher:false,background:false,points:[]},module:{exports:{}},exports:{}};
+ const context:any={console,setTimeout,clearTimeout,Promise,Date,Math,globalThis:null,__track:{shift:null,owner:'old-user',watcher:false,background:false,points:[]},module:{exports:{}},exports:{}};
  context.globalThis=context; vm.runInNewContext(result.outputFiles[0].text,context); return context;
 }
 test('tracking start and stop serialize; stale operations do not take ownership',async()=>{
@@ -57,4 +57,24 @@ test('background heartbeat uses fix timestamps, including delayed batches',async
  const locations=times.map(timestamp=>({timestamp,coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}})).reverse();
  await c.__task({data:{locations},error:null});
  assert.deepEqual(Array.from(c.__track.points,(p:any)=>p.recordedAt),times);
+});
+
+test('a delayed background fix stays bound to the owner at batch start',async()=>{
+ const c=await load('trackingTask'); c.__track.shift='old-shift'; c.__track.owner='old-user'; c.__track.delayBattery=true;
+ const pending=c.__task({data:{locations:[{timestamp:Date.now(),coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}}]},error:null});
+ while(!c.__track.releaseBattery) await new Promise(r=>setImmediate(r));
+ c.__track.owner='new-user'; c.__track.shift='new-shift'; c.__track.releaseBattery(); await pending;
+ assert.ok(c.__track.points.every((p:any)=>p.owner !== 'new-user' || p.shiftId !== 'old-shift'));
+});
+
+test('a foreground fix already captured cannot be reassigned to a new login',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ const start=tracking.startTracking('old-shift',{background:false,ownerId:'old-user'});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release(); await start;
+ c.__track.callback({timestamp:Date.now(),coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}});
+ c.__track.owner='new-user';
+ await new Promise(r=>setImmediate(r));
+ assert.equal(c.__track.points.length,1); assert.equal(c.__track.points[0].owner,'old-user');
+ await tracking.stopTracking();
 });

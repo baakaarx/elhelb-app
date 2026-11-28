@@ -43,8 +43,8 @@ let gpsSaveFailure = false;
 export async function hasGpsSaveFailure(): Promise<boolean> { return gpsSaveFailure || (await getGpsSaveWarning()) === '1'; }
 export async function acknowledgeGpsSaveFailure(): Promise<void> { gpsSaveFailure = false; await setGpsSaveWarning(null); }
 /** Locations are batched so one offline flap does not create a burst of requests. */
-export async function enqueueLocation(point: GeoPoint) {
-  try { await addOutboxItem('location', point); }
+export async function enqueueLocation(point: GeoPoint, ownerId: string) {
+  try { await addOutboxItem('location', point, ownerId); }
   catch (error) { gpsSaveFailure = true; await setGpsSaveWarning('1'); throw error; }
 }
 export async function enqueueReport(report: ReportInput, userId?: string) { await addOutboxItem('report', report, userId); }

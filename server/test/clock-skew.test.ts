@@ -94,3 +94,24 @@ test('a future fix does not shift an unrelated historical timestamp', async () =
  assert.equal(instance.store.get('SELECT recorded_at FROM locations WHERE point_id=?',old.id)?.recorded_at,at);
  const retry=await client.post('/api/locations').set('Authorization',auth).send({points:[old,future]}); assert.equal(retry.body.duplicates,2);
 });
+
+test('a confirmed original future-clock GPS point can be retried after its shift ends', async () => {
+ const a=await client.post('/api/auth/login').send({email:config.adminEmail,password:config.adminPassword});
+ const email=`${randomUUID()}@clock.test`;
+ await client.post('/api/reps').set('Authorization',`Bearer ${a.body.token}`).send({name:'مهندس إعادة',region:'القاهرة',email,password:'RepPassword123!'});
+ const l=await client.post('/api/auth/login').send({email,password:'RepPassword123!'}); const auth=`Bearer ${l.body.token}`;
+ const start=await client.post('/api/shifts/start').set('Authorization',auth).send({consentVersion:'1.0',deviceId:'replay-clock-device',location:{lat:31.2,lng:29.9,accuracy:8}});
+ const shiftId=start.body.shift.id, t=Date.now();
+ instance.store.run('UPDATE shifts SET started_at=? WHERE id=?',t-3600000,shiftId);
+ const point={id:randomUUID(),shiftId,lat:31.2,lng:29.9,accuracy:8,speed:0,heading:null,battery:null,recordedAt:t+180000};
+ const first=await client.post('/api/locations').set('Authorization',auth).send({points:[point]});assert.equal(first.status,200,JSON.stringify(first.body));
+ instance.store.run('UPDATE shifts SET ended_at=? WHERE id=?',t+1000,shiftId);
+ const original=Date.now;
+ try {
+  Date.now=()=>t+30000;
+  const replay=await client.post('/api/locations').set('Authorization',auth).send({points:[point]});
+  assert.equal(replay.status,200,JSON.stringify(replay.body));assert.equal(replay.body.duplicates,1);
+  const conflict=await client.post('/api/locations').set('Authorization',auth).send({points:[{...point,lat:31.1}]});
+  assert.equal(conflict.status,422);assert.equal(conflict.body.code,'LOCATION_ID_CONFLICT');
+ } finally { Date.now=original; }
+});

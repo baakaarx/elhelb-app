@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import * as Battery from 'expo-battery';
 import * as Location from 'expo-location';
 import { enqueueLocation, flushOutbox } from './reports';
-import { setActiveShift } from './storage';
+import { getActiveUserId, setActiveShift } from './storage';
 import { MAX_ACCURACY_M, metersBetween } from './location';
 import { queueableAccuracy } from './trackingAccuracy';
 import { discardCachedFixForMockLocation } from './locationCache';
@@ -39,6 +39,7 @@ function lifecycle<T>(work: () => Promise<T>): Promise<T> {
 let subscription: Location.LocationSubscription | null = null;
 let shiftStartedAt = 0;
 let shiftId: string | null = null;
+let shiftOwnerId: string | null = null;
 let lastQueued: { lat: number; lng: number; at: number } | null = null;
 let mockReportState: { shiftId: string; lastAttemptAt: number; sent: boolean } | null = null;
 const listeners = new Set<Listener>();
@@ -138,11 +139,15 @@ export async function startBackgroundUpdates(): Promise<{ backgroundRunning: boo
   }
 }
 
-export function startTracking(id: string, opts: { background: boolean; startedAt?: number; isCurrent?: () => boolean } = { background: true }): Promise<{ backgroundRunning: boolean }> {
+export function startTracking(id: string, opts: { background: boolean; startedAt?: number; isCurrent?: () => boolean; ownerId?: string } = { background: true }): Promise<{ backgroundRunning: boolean }> {
  return lifecycle(async () => {
   const current = opts.isCurrent ?? (() => true);
   if (!current()) return { backgroundRunning: false };
+  const owner = opts.ownerId ?? await getActiveUserId();
+  if (!current()) return { backgroundRunning: false };
+  if (!owner) throw new Error('تعذر تحديد الحساب صاحب التتبع. سجّل الدخول مرة أخرى.');
   shiftId = id;
+  shiftOwnerId = owner;
   shiftStartedAt = opts.startedAt ?? 0;
   lastQueued = null;
   await setActiveShift(id);
@@ -166,7 +171,7 @@ export function startTracking(id: string, opts: { background: boolean; startedAt
           }
           return; // Never queue a location the operating system identifies as simulated.
         }
-        if (!shiftId || !Number.isFinite(position.timestamp) || position.timestamp < shiftStartedAt) return;
+        if (!shiftId || !shiftOwnerId || !Number.isFinite(position.timestamp) || position.timestamp < shiftStartedAt) return;
         const { latitude, longitude, accuracy } = position.coords;
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
         if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return;
@@ -185,8 +190,9 @@ export function startTracking(id: string, opts: { background: boolean; startedAt
           recordedAt: position.timestamp || now,
         };
         for (const listener of listeners) listener(point);
-        void enqueueLocation(point).then(() => {
-          if (now - lastSent > 3000) { lastSent = now; return flushOutbox(); }
+        const owner = shiftOwnerId;
+        void enqueueLocation(point, owner).then(() => {
+          if (now - lastSent > 3000) { lastSent = now; return flushOutbox(owner); }
         }).catch(() => undefined);
       },
     );
@@ -202,6 +208,7 @@ export function startTracking(id: string, opts: { background: boolean; startedAt
 }
 async function stopTrackingInternal() {
   shiftId = null;
+  shiftOwnerId = null;
   shiftStartedAt = 0;
   lastQueued = null;
   await setActiveShift(null);

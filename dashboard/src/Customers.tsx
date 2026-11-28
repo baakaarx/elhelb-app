@@ -27,6 +27,8 @@ export default function Customers({ timezone }: { timezone?: string }) {
   const [filters, setFilters] = useState({ q: '', includeInactive: false });
   const [page, setPage] = useState(0);
   const requestNumber = useRef(0);
+  const revision = useRef<string | undefined>(undefined);
+  const [changedNotice, setChangedNotice] = useState('');
   const [loading, setLoading] = useState(true);
   const [listInvalid, setListInvalid] = useState(false);
   const [error, setError] = useState('');
@@ -60,21 +62,25 @@ export default function Customers({ timezone }: { timezone?: string }) {
     setLoading(true); setError('');
     try {
       const [list, areas, kinds] = await Promise.all([
-        api<{ customers: Customer[]; hasMore: boolean }>(`/api/customers?${query}`),
+        api<{ customers: Customer[]; hasMore: boolean; revision?: string }>(`/api/customers?${query}${page > 0 && revision.current !== undefined ? `&revision=${encodeURIComponent(revision.current)}` : ''}`),
         api<AreaBook>('/api/customers/areas'),
         api<{ tiers: PriceTier[] }>('/api/price-tiers'),
       ]);
       if (request !== requestNumber.current || currentQuery.current !== query) return;
+      revision.current = list.revision;
       setResult({query, customers:list.customers, hasMore:list.hasMore});
       setBook(areas);
       setTiers(kinds.tiers);
       setListInvalid(false);setError('');
     } catch (e) {
-      if (request === requestNumber.current && currentQuery.current === query) {setListInvalid(true);setError(`تعذر تحميل قائمة العملاء. أعد التحميل قبل المحاولة مرة أخرى. ${messageOf(e, '')}`);}
+      if (request === requestNumber.current && currentQuery.current === query) {
+        if (e instanceof ApiError && e.code === 'CUSTOMERS_CHANGED' && page > 0) { revision.current = undefined; setChangedNotice('تغيرت قائمة العملاء؛ رجعنا للصفحة الأولى لتجنب فقد أو تكرار سجلات.'); setPage(0); }
+        else {setListInvalid(true);setError(`تعذر تحميل قائمة العملاء. أعد التحميل قبل المحاولة مرة أخرى. ${messageOf(e, '')}`);}
+      }
     } finally {
       if (request === requestNumber.current && currentQuery.current === query) setLoading(false);
     }
-  }, [query]);
+  }, [query, page]);
 
   useEffect(() => { const timer = setTimeout(() => void load(), 200); return () => { clearTimeout(timer); requestNumber.current++; }; }, [load]);
 
@@ -200,6 +206,7 @@ export default function Customers({ timezone }: { timezone?: string }) {
 
   return (
     <section className="page">
+      {changedNotice && <p className="muted" role="status">{changedNotice}</p>}
       <header className="page-head">
         <h2>قائمة العملاء</h2>
         <button className="btn primary" disabled={loading || listInvalid || !ready} onClick={openCreate}>عميل جديد</button>
