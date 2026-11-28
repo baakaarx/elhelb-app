@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { colors, fonts, radius, space } from './theme';
-import { Body, Card, Empty, Field, Pill, Sheet } from './ui';
+import { Body, Card, Empty, Pill, Sheet } from './ui';
+import ListTools from './ListTools';
+import { listMatches, useListDisplay } from './listSearch';
 import { productCategoryLabels, type Product, type ProductCategory } from './types';
 import type { FieldBundle } from './useField';
 
@@ -28,28 +30,19 @@ const CATEGORIES: Array<{ id: ProductCategory | 'all'; label: string }> = [
 ];
 
 export default function CatalogueSheet({ visible, onClose, field }: { visible: boolean; onClose: () => void; field: FieldBundle }) {
-  const [search, setSearch] = useState('');
   const [category, setCategory] = useState<ProductCategory | 'all'>('all');
-
+  const products = field.products;
+  const list = useListDisplay(products.filter(product => category === 'all' || product.category === category), (p,q)=>listMatches(q,p.name,p.unit,p.unitSize));
+  const matches = list.filtered;
   useEffect(() => {
     if (!visible) return;
-    setSearch(''); setCategory('all');
+    list.changeQuery(''); list.setCollapsed(false); setCategory('all');
     void field.loadProducts();
   }, [visible]);
 
-  const products = field.products;
-  const matches = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    return products.filter(product => {
-      if (category !== 'all' && product.category !== category) return false;
-      if (!term) return true;
-      return `${product.name} ${product.unit} ${product.unitSize}`.toLowerCase().includes(term);
-    });
-  }, [products, search, category]);
-
   return (
     <Sheet visible={visible} onClose={onClose} title="قائمة الأصناف">
-      <Field label="دوّر بالاسم أو العبوة" value={search} onChangeText={setSearch} placeholder="مثال: يوريا أو شيكارة" autoCapitalize="none" />
+      <ListTools label="الأصناف" placeholder="مثال: يوريا أو شيكارة" query={list.query} onQuery={list.changeQuery} collapsed={list.collapsed} setCollapsed={list.setCollapsed} all={list.all} setAll={list.setAll} count={matches.length} shown={list.displayed.length} />
       <View style={styles.chips}>
         {CATEGORIES.map(item => (
           <Pressable
@@ -66,7 +59,7 @@ export default function CatalogueSheet({ visible, onClose, field }: { visible: b
 
       {field.productsNotice ? <Body muted style={{ fontSize: 12 }}>{field.productsNotice}</Body> : null}
 
-      {products.length === 0 ? (
+      {!list.collapsed && (products.length === 0 ? (
         <Empty
           title={field.productsLoading ? 'جارٍ تحميل القائمة…' : 'مفيش أصناف في قائمة الشركة لسه'}
           hint={field.productsLoading
@@ -82,7 +75,7 @@ export default function CatalogueSheet({ visible, onClose, field }: { visible: b
         <>
           <Body muted style={{ fontSize: 12 }}>{matches.length} صنف{category === 'all' ? '' : ` في ${CATEGORIES.find(item => item.id === category)?.label}`}</Body>
           <Card style={{ gap: 0 }}>
-            {matches.map((product, index) => (
+            {list.displayed.map((product, index) => (
               <View key={product.id} style={[styles.row, index > 0 && styles.rowBorder]}>
                 <View style={{ flex: 1, gap: 3 }}>
                   <Text style={styles.name}>{product.name}</Text>
@@ -93,7 +86,7 @@ export default function CatalogueSheet({ visible, onClose, field }: { visible: b
             ))}
           </Card>
         </>
-      )}
+      ))}
 
       <Body muted style={{ fontSize: 11.5 }}>
         الأسعار عند المكتب وحده — لو العميل سأل عن السعر، اطلب من المكتب: السعر بيتحدّد حسب نوع العميل وبيتكتب في الداشبورد.

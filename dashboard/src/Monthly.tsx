@@ -1,3 +1,4 @@
+import SearchableList from './SearchableList';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiBlob } from './api';
 import { ago, durationText, formatNumber } from './session';
@@ -74,7 +75,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
       <div className="panel filters">
         <label className="field inline">
           <span>الشهر</span>
-          <select value={month} onChange={e => setSelectedMonth(e.target.value)} disabled={!timezone}>
+          <select aria-label="الشهر" value={month} onChange={e => setSelectedMonth(e.target.value)} disabled={!timezone}>
             {months.map(m => <option key={m} value={m}>{m}</option>)}
           </select>
         </label>
@@ -97,7 +98,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
       <div className="panel">
         <h3 className="panel-title">سجل {month} · {formatNumber(rows.length)} مهندس</h3>
         {rows.length === 0 && !loading ? <p className="empty">لا توجد بيانات لهذا الشهر.</p> : (
-          <div className="kpi-table-wrap">
+          <SearchableList label="السجل الشهري" items={rows} text={r=>[r.name,r.region,r.repId]}>{visibleRows=><div className="kpi-table-wrap">
             <table className="kpi-table">
               <thead>
                 <tr>
@@ -105,7 +106,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
                 </tr>
               </thead>
               <tbody>
-                {rows.map(r => (
+                {visibleRows.map(r => (
                   <tr key={r.repId}>
                     <td><span className="dot" style={{ background: r.color }} aria-hidden="true" /> {r.name}{r.active ? null : <em className="muted small"> · موقوف</em>}</td>
                     <td>{r.region || '—'}</td>
@@ -126,8 +127,9 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
                 </tr>
               </tfoot>
             </table>
-          </div>
+          </div>}</SearchableList>
         )}
+        <p className="muted small">الإجمالي يشمل كل الفريق، ولا يتغير بالبحث أو طي القائمة.</p>
         <p className="muted small" style={{ marginTop: 10 }}>
           {reps.length} مهندس على الحساب · البيانات حتى {data?.to ?? month} بتوقيت {data?.timezone ?? 'Africa/Cairo'}.
         </p>

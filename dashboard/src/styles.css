@@ -767,3 +767,9 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
 /* Grid items must shrink on phones; their tables and chart scroll inside their own containers. */
 .customer-analysis { min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .customer-chart-panel, .customer-detail { min-width: 0; }
+
+/* Long lists keep their search and controls visible even while rows are folded. */
+.searchable-list { margin-block: 12px; }
+.list-tools { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
+.list-search { flex: 1 1 220px; max-width: 420px; }
+.list-more { margin-top: 10px; }

@@ -1,5 +1,6 @@
 import { createInsightsRouter } from './insights.js';
 import { hasDecimalPrecision } from './decimal.js';
+import { foldSearch, searchColumn } from './search.js';
 import { createSalesRouter } from './sales.js';
 import express from 'express';
 import cors from 'cors';
@@ -2447,6 +2448,13 @@ export function createApp(overrides: Partial<Config> = {}) {
       where.push('NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)');
     } else if (status) { where.push('o.status=?'); params.push(status); }
     if (isAdmin && typeof req.query.repId === 'string' && req.query.repId) { where.push('o.user_id=?'); params.push(String(req.query.repId)); }
+    if (req.query.q !== undefined && typeof req.query.q !== 'string') { res.status(400).json({error:'راجع عبارة البحث.'}); return; }
+    const orderSearch = foldSearch(String(req.query.q ?? ''));
+    if (orderSearch.length > 120) { res.status(400).json({error:'عبارة البحث طويلة جدًا.'}); return; }
+    if (orderSearch) {
+      where.push(`(instr(${searchColumn('c.name')},lower(?))>0 OR instr(c.phone,?)>0 OR instr(${searchColumn('u.name')},lower(?))>0 OR instr(lower(o.id),lower(?))>0 OR instr(${searchColumn('o.recommendation')},lower(?))>0 OR EXISTS(SELECT 1 FROM order_lines ol WHERE ol.order_id=o.id AND instr(${searchColumn('ol.product_name')},lower(?))>0))`);
+      params.push(...Array(6).fill(orderSearch));
+    }
     const rawLimit = req.query.limit === undefined ? '100' : String(req.query.limit);
     const rawOffset = req.query.offset === undefined ? '0' : String(req.query.offset);
     if (!/^\d{1,6}$/.test(rawLimit) || Number(rawLimit) < 1 || !/^\d{1,9}$/.test(rawOffset)) {

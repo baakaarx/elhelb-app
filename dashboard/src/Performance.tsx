@@ -1,3 +1,4 @@
+import SearchableList from './SearchableList';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from './api';
 import LocationName from './LocationName';
@@ -92,7 +93,7 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
       <div className="panel">
         <h3 className="panel-title">مقارنة الفريق · {from} ← {to}</h3>
         {rows.length === 0 && !loading ? <p className="empty">لا توجد بيانات في هذه الفترة.</p> : (
-          <div className="kpi-table-wrap">
+          <SearchableList label="مقارنة الفريق" items={rows} text={r=>[r.name,r.region,r.repId]}>{visibleRows=><div className="kpi-table-wrap">
             <table className="kpi-table">
               <thead>
                 <tr>
@@ -101,7 +102,7 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
                 </tr>
               </thead>
               <tbody>
-                {rows.map(row => <KpiTableRow key={row.repId} row={row} rep={reps.find(rep => rep.id === row.repId)} staleMinutes={staleGpsMinutes} timezone={timezone} />)}
+                {visibleRows.map(row => <KpiTableRow key={row.repId} row={row} rep={reps.find(rep => rep.id === row.repId)} staleMinutes={staleGpsMinutes} timezone={timezone} />)}
               </tbody>
               <tfoot>
                 <tr>
@@ -111,8 +112,9 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
                 </tr>
               </tfoot>
             </table>
-          </div>
+          </div>}</SearchableList>
         )}
+        <p className="muted small">الإجمالي يشمل كل الفريق، ولا يتغير بالبحث أو طي القائمة.</p>
         <p className="muted small" style={{ marginTop: 10 }}>
           {formatNumber(reps.length)} مهندس على الحساب · المبالغ الميدانية القديمة ليست دفعات مبيعات ولا تخصم من حساب العميل؛ راجع المبيعات قبل تسجيل أي دفعة.
           المسافة تُستبعد منها النقاط الضعيفة الدقة، وهي تقديرية.

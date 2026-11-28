@@ -40,7 +40,7 @@ test('report date defaults follow a late server timezone and preserve manual cho
   // Monthly mounts before /api/overview completes. Its provisional Cairo default must not be
   // queried or left selected once the configured timezone arrives.
   await page.getByRole('button', { name: 'السجل الشهري' }).click();
-  const monthSelect = page.getByLabel('الشهر');
+  const monthSelect = page.getByLabel('الشهر', { exact: true });
   await expect(monthSelect).toBeDisabled();
   await expect(monthSelect).toHaveValue('2026-01');
   overviewReleased = true;

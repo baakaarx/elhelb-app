@@ -57,11 +57,11 @@ test.describe('المتابعة الحية والفريق', () => {
     await page.getByLabel('الهاتف').fill('01012345678');
     await page.getByRole('button', { name: 'إنشاء حساب المهندس' }).click();
     await expect(page.getByLabel('المنطقة')).toHaveAttribute('required', '');
-    await expect(page.getByRole('status')).toHaveCount(0);
+    await expect(page.locator('.ok-text[role="status"]')).toHaveCount(0);
     await page.getByLabel('المنطقة').fill('الإسكندرية');
     await page.getByRole('button', { name: 'إنشاء حساب المهندس' }).click();
 
-    await expect(page.getByRole('status')).toContainText(email);
+    await expect(page.locator('.ok-text[role="status"]')).toContainText(email);
     const listedReps = await page.evaluate(async () => {
       const token = window.localStorage.getItem('mandoub.token');
       const response = await fetch('/api/reps', { headers: token ? { 'X-Mandoub-Token': token } : {} });

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { hasDecimalPrecision } from './decimal.js';
+import { foldSearch, searchColumn } from './search.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { invoicePdf } from './invoicePdf.js';
 import { z } from 'zod';
@@ -147,6 +148,26 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
         lines:store.all('SELECT product_name AS name,unit,unit_size AS unitSize,milli_qty AS qty,price_piasters AS price,line_piasters AS amount FROM office_sales_lines_v1 WHERE sale_id=? ORDER BY rowid',s.id)
           .map(l=>({...l,qty:Number(l.qty)/1000,price:Number(l.price)/100,amount:Number(l.amount)/100}))})),
       receipts:receipts.slice(0,100).map(r=>({...r,amount:Number(r.amount)/100,corrected:!!store.get('SELECT 1 FROM office_corrections_v1 WHERE receipt_id=?',r.id)}))});
+  });
+  // Search the full invoice history, not just the overview's latest 50. Keep filtering and
+  // pagination on the server and use bound parameters; a search never changes accounting.
+  router.get('/invoices', (req,res) => {
+    if (req.query.q !== undefined && typeof req.query.q !== 'string') { res.status(400).json({error:'راجع عبارة البحث.'}); return; }
+    const query=foldSearch(String(req.query.q ?? ''));
+    const offset=Number(req.query.offset ?? 0), limit=30;
+    if(query.length>120 || !Number.isSafeInteger(offset) || offset<0 || offset>10000000){res.status(400).json({error:'راجع البحث أو صفحة الفواتير.'});return;}
+    const rows=store.all(`SELECT s.id,n.number AS invoiceNumber,c.name AS customerName,c.phone AS customerPhone,w.name AS warehouseName,
+      snap.customer_name AS originalCustomerName,snap.phone AS originalCustomerPhone,snap.warehouse_name AS originalWarehouseName,
+      s.total_piasters AS total,s.paid_piasters AS paid,s.created_at AS createdAt,
+      EXISTS(SELECT 1 FROM office_corrections_v1 x WHERE x.sale_id=s.id) AS corrected
+      FROM office_sales_v1 s JOIN customers c ON c.id=s.customer_id JOIN warehouses w ON w.id=s.warehouse_id
+      LEFT JOIN office_invoice_numbers_v1 n ON n.sale_id=s.id LEFT JOIN office_invoice_snapshots_v1 snap ON snap.sale_id=s.id
+      WHERE (?='' OR instr(${searchColumn('c.name')},lower(?))>0 OR instr(c.phone,?)>0 OR instr(lower(s.id),lower(?))>0
+        OR instr(CAST(n.number AS TEXT),?)>0 OR instr(${searchColumn('w.name')},lower(?))>0
+        OR instr(${searchColumn('snap.customer_name')},lower(?))>0 OR instr(snap.phone,?)>0 OR instr(${searchColumn('snap.warehouse_name')},lower(?))>0)
+      ORDER BY CASE WHEN ?<>'' AND CAST(n.number AS TEXT)=? THEN 0 ELSE 1 END,s.created_at DESC,s.rowid DESC LIMIT ? OFFSET ?`,query,query,query,query,query,query,query,query,query,query,query,limit+1,offset);
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({invoices:rows.slice(0,limit).map(x=>({...x,total:Number(x.total)/100,paid:Number(x.paid)/100})),offset,hasMore:rows.length>limit});
   });
   router.get('/overview', (_req,res) => {
     const totals=store.get(`SELECT COUNT(*) AS count,COALESCE(SUM(total_piasters),0) AS sales FROM office_sales_net_v1`)!;

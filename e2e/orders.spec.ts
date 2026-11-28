@@ -7,7 +7,7 @@ test('الطلبية توصية كميات فقط ولا يمكن تسعيرها
  await expect(nav.locator('em.badge')).toHaveText('١');await nav.click();await page.getByRole('tab',{name:/الطلبيات/}).click();
  const card=page.locator('.order-card').filter({hasText:'عميل اختبار الطلبية'});
  await expect(card).toContainText('مستنية فاتورة');await expect(card).toContainText('يوريا ٤٦٪');await expect(card).toContainText('أحمد حسن');
- await expect(card).toContainText('ترشيح ٢');await expect(page.getByRole('button',{name:/تسعير/})).toHaveCount(0);await expect(page.locator('.orders-panel input')).toHaveCount(0);
+ await expect(card).toContainText('ترشيح ٢');await expect(page.getByRole('button',{name:/تسعير/})).toHaveCount(0);await expect(card.locator('input')).toHaveCount(0);await expect(page.getByRole('searchbox',{name:'بحث في الطلبيات'})).toBeVisible();
  const token=await page.evaluate(()=>localStorage.getItem('mandoub.token'));const headers={'X-Mandoub-Token':token!,'X-Mandoub-Client':'admin'};
  const orders=await (await page.request.get('/api/orders?status=sent',{headers})).json();const order=orders.orders.find((o:{customerName:string})=>o.customerName==='عميل اختبار الطلبية');
  expect(order.lines[0]).not.toHaveProperty('price');expect(order.lines[0]).not.toHaveProperty('suggestedPrice');
