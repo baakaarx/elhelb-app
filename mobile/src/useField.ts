@@ -329,7 +329,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       const shift = summary?.shift ?? (await shiftState()).shift;
       const shiftId = shift?.id ?? await getActiveShift();
       if (!shiftId) throw new Error('لا توجد وردية مفتوحة على هذا الجهاز. ابدأ وردية جديدة.');
-      const tracking = await startTracking(shiftId, { background: background && permission.background, startedAt: shift ? Number(shift.started_at) : undefined, isCurrent });
+      const tracking = await startTracking(shiftId, { background: background && permission.background, startedAt: shift ? Number(shift.started_at) : undefined, isCurrent, ownerId: user?.id });
       if (!isCurrent()) return;
       if (background && !tracking.backgroundRunning) throw new Error(BACKGROUND_START_FAILED);
       setTrackingActive(true);
@@ -356,7 +356,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (!(await hasForegroundPermission())) return;
       const background = await hasBackgroundPermission();
       if (!isCurrent()) return;
-      const tracking = await startTracking(shift.id, { background, startedAt: Number(shift.started_at), isCurrent });
+      const tracking = await startTracking(shift.id, { background, startedAt: Number(shift.started_at), isCurrent, ownerId: user?.id });
       if (isCurrent()) {
         setTrackingActive(true);
         // The shift is already open, so a missing background permission cannot block here —
@@ -388,7 +388,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       const res = await startShift('1.0', fix, deviceId, deviceName);
       if (!isCurrent()) return;
       try {
-        const tracking = await startTracking(res.shift.id, { background: background && permission.background, startedAt: res.shift.started_at, isCurrent });
+        const tracking = await startTracking(res.shift.id, { background: background && permission.background, startedAt: res.shift.started_at, isCurrent, ownerId: user?.id });
         if (!isCurrent()) return;
         if (background && !tracking.backgroundRunning) throw new Error(BACKGROUND_START_FAILED);
         setTrackingActive(true);

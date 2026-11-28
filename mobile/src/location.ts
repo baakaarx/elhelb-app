@@ -1,6 +1,6 @@
 import * as Location from 'expo-location';
 import { announceMockLocation, isMockedLocation, MOCK_LOCATION_MESSAGE, trustedFix, type TrustedFix } from './locationIntegrity';
-import { cacheFix, clearLocationCache, discardCachedFixForMockLocation, getCachedFix, lastKnownMaxAge } from './locationCache';
+import { cacheFix, clearLocationCache, discardCachedFixForMockLocation, getCachedFix, lastKnownMaxAge, freshPositionTimestamp } from './locationCache';
 
 export type Fix = TrustedFix;
 export { MOCK_LOCATION_MESSAGE, onMockLocationDetected } from './locationIntegrity';
@@ -80,33 +80,40 @@ export async function captureOnce(options: { maxAgeMs?: number; timeoutMs?: numb
   if (!(await ensurePermission())) return null;
   const budget = Math.max(4000, options.timeoutMs ?? 14000);
 
-  const candidates: Fix[] = [];
+  const requestedAt = Date.now();
+  const candidates: Array<{ fix: Fix; at: number }> = [];
+  const candidate = (position: Location.LocationObject | null, age: number, earliest = 0) => {
+    const fix = toFix(position);
+    if (!fix || !position || !freshPositionTimestamp(position.timestamp, Date.now(), age) || position.timestamp < earliest) return null;
+    return { fix, at: position.timestamp };
+  };
+  const currentEarliest = maxAge <= 0 ? requestedAt - 5000 : 0;
   const precisePosition = await withTimeout(Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.BestForNavigation }), budget);
-  const precise = toFix(precisePosition);
+  const precise = candidate(precisePosition, 30000, currentEarliest);
   if (lastLocationIssue === 'mocked') return null;
   if (precise) candidates.push(precise);
   const knownMaxAge = lastKnownMaxAge(maxAge);
-  if (knownMaxAge !== null && (!precise || (precise.accuracy ?? 999) > CACHE_ACCURACY_M)) {
+  if (knownMaxAge !== null && (!precise || (precise.fix.accuracy ?? 999) > CACHE_ACCURACY_M)) {
     // Respect the caller's freshness window; maxAgeMs: 0 explicitly requests a fresh fix.
     const knownPosition = await withTimeout(
       Location.getLastKnownPositionAsync({ maxAge: knownMaxAge, requiredAccuracy: MAX_ACCURACY_M }), 3000);
-    const known = toFix(knownPosition);
+    const known = candidate(knownPosition, knownMaxAge);
     if (lastLocationIssue === 'mocked') return null;
     if (known) candidates.push(known);
   }
   if (!candidates.length) {
     const mediumPosition = await withTimeout(
       Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }), Math.min(budget, 8000));
-    const medium = toFix(mediumPosition);
+    const medium = candidate(mediumPosition, 30000, currentEarliest);
     if (lastLocationIssue === 'mocked') return null;
     if (medium) candidates.push(medium);
   }
   if (!candidates.length) { clearLocationCache(); return null; }
 
-  const best = candidates.sort((a, b) => (a.accuracy ?? 999) - (b.accuracy ?? 999))[0];
-  if ((best.accuracy ?? 999) <= CACHE_ACCURACY_M) cacheFix(best);
+  const best = candidates.sort((a, b) => (a.fix.accuracy ?? 999) - (b.fix.accuracy ?? 999))[0];
+  if ((best.fix.accuracy ?? 999) <= CACHE_ACCURACY_M) cacheFix(best.fix, best.at);
   else clearLocationCache();
-  return best;
+  return best.fix;
 }
 
 export { clearLocationCache };

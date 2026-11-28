@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/db.js';
+import { DatabaseSync } from 'node:sqlite';
 
 /**
  * The repair script on a database whose `orders` table belongs to someone else.
@@ -94,4 +95,20 @@ test('and the repaired box takes a real order', () => {
     'with the guard that comes from the schema, not from a list someone updates');
   store.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('repair refuses to overwrite a pre-existing temporary table and rolls back every change', () => {
+ const {dir,file}=dirtyDatabase();
+ const original=boot(file).store;
+ original.run('CREATE TABLE order_lines__repaired (valuable TEXT)');
+ original.run("INSERT INTO order_lines__repaired VALUES ('احتفظ بالبيانات')");
+ original.close();
+ try {
+  assert.throws(()=>execFileSync('node',[SCRIPT,'--db',file],{encoding:'utf8',stdio:'pipe'}));
+  const raw=new DatabaseSync(file);
+  assert.equal(raw.prepare('SELECT valuable FROM order_lines__repaired').get().valuable,'احتفظ بالبيانات');
+  assert.ok(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='orders'").get());
+  assert.equal(raw.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='orders_legacy_rejected_batch'").get(),undefined);
+  raw.close();
+ } finally { rmSync(dir,{recursive:true,force:true}); }
 });

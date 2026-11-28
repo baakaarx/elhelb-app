@@ -187,16 +187,27 @@ export const myVisits = (date?: string) => get<{ visits: Visit[] }>(`/api/visits
  * job, on the dashboard.
  */
 export async function myCustomers(): Promise<{ customers: Customer[] }> {
-  const customers: Customer[] = [];
-  const limit = 500;
-  for (let offset = 0; offset <= 1_000_000; offset += limit) {
-    const page = await get<{ customers: Customer[]; hasMore?: boolean }>(`/api/customers?limit=${limit}&offset=${offset}`);
-    if (!Array.isArray(page?.customers)) throw new Error('تعذر قراءة قائمة العملاء كاملة.');
-    customers.push(...page.customers);
-    if (!page.hasMore) return { customers };
-    if (page.customers.length === 0) throw new Error('تعذر إكمال تحميل قائمة العملاء.');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const customers: Customer[] = [];
+      const limit = 500;
+      let revision: string | undefined;
+      for (let offset = 0; offset <= 1_000_000; offset += limit) {
+        const version = offset && revision !== undefined ? `&revision=${encodeURIComponent(revision)}` : '';
+        const page = await get<{ customers: Customer[]; hasMore?: boolean; revision?: string }>(`/api/customers?limit=${limit}&offset=${offset}${version}`);
+        if (!Array.isArray(page?.customers)) throw new Error('تعذر قراءة قائمة العملاء كاملة.');
+        if (!offset) revision = page.revision;
+        customers.push(...page.customers);
+        if (page.hasMore === undefined && page.customers.length === limit) throw new Error('تعذر التأكد من اكتمال العملاء؛ حدّث السيرفر.');
+        if (!page.hasMore) return { customers };
+        if (!page.customers.length) throw new Error('تعذر إكمال تحميل قائمة العملاء.');
+      }
+      throw new Error('قائمة العملاء أكبر من الحد المتاح للتحميل.');
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'CUSTOMERS_CHANGED' || attempt === 2) throw error;
+    }
   }
-  throw new Error('قائمة العملاء أكبر من الحد المتاح للتحميل.');
+  throw new Error('تعذر تحميل العملاء كاملة.');
 }
 /**
  * قائمة الأصناف — للقراءة في الميدان.

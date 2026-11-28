@@ -2,7 +2,7 @@ import * as TaskManager from 'expo-task-manager';
 import * as Location from 'expo-location';
 import { BACKGROUND_TASK, currentBattery, queueableFix, randomUUID } from './tracking';
 import { enqueueLocation, flushOutbox } from './reports';
-import { getActiveShift } from './storage';
+import { getActiveShift, getActiveUserId } from './storage';
 import { discardCachedFixForMockLocation } from './locationCache';
 import { announceMockLocation, isMockedLocation } from './locationIntegrity';
 import { getDeviceId } from './device';
@@ -15,8 +15,10 @@ const mockReportStates = new Map<string, { lastAttemptAt: number; sent: boolean 
 if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
   TaskManager.defineTask<{ locations: Location.LocationObject[] }>(BACKGROUND_TASK, async ({ data, error }) => {
     if (error || !data?.locations?.length) return;
+    const ownerId = await getActiveUserId();
     const shiftId = await getActiveShift();
-    if (!shiftId) return;
+    // Never infer ownership after awaiting a native operation: a new login may now be active.
+    if (!ownerId || !shiftId || await getActiveUserId() !== ownerId) return;
     // The foreground watcher reads the battery every few seconds; the headless task used to send
     // `null` with every fix, so a phone tracking all afternoon through this path reached the
     // manager as «البطارية —» and the low-battery warning never fired. One read per batch: the
@@ -58,9 +60,9 @@ if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
       // If storage is full, enqueueLocation records a warning. Still attempt to flush the
       // already-saved backlog below: otherwise the background task cannot free any space until
       // the engineer opens the app. Do not claim this or the rest of the batch was saved.
-      try { await enqueueLocation(point); } catch { break; }
+      try { await enqueueLocation(point, ownerId); } catch { break; }
     }
-    await flushOutbox();
+    await flushOutbox(ownerId);
     return;
   });
 }

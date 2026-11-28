@@ -164,7 +164,11 @@ try {
     if (!/^CREATE TABLE (?:IF NOT EXISTS )?`?\w+`?/i.test(fixed)) throw new Error(`تعريف «${item.table}» مش شكل اللي أتوقعه — وقّف السكربت وابعته.`);
     const before = rowsOf(item.table);
     const fresh = `${item.table}__repaired`;
-    db.exec(`DROP TABLE IF EXISTS ${fresh}`);
+    // A table from a prior/manual operation may already use this name. Never delete it:
+    // abort the transaction so both that data and the original tables remain untouched.
+    if (db.prepare('SELECT 1 FROM sqlite_master WHERE name=? COLLATE NOCASE').get(fresh)) {
+      throw new Error(`الاسم «${fresh}» موجود بالفعل؛ لم نغيّر أو نمسح بياناته. راجع نسخة القاعدة مع المسؤول.`);
+    }
     db.exec(fixed.replace(/^CREATE TABLE (?:IF NOT EXISTS )?`?\w+`?/i, `CREATE TABLE ${fresh}`));
     db.exec(`INSERT INTO ${fresh} SELECT * FROM ${item.table}`);
     if (rowsOf(item.table) !== before) throw new Error(`الصفوف اتغيرت وقت النسخ في «${item.table}».`);

@@ -403,3 +403,16 @@ test('customer pages return every matching customer without overlap', async () =
   assert.equal(second.body.hasMore, false);
   assert.equal(new Set([...first.body.customers, ...second.body.customers].map((x: any) => x.id)).size, 3);
 });
+
+test('customer pages detect changes before advancing and retain legacy access', async () => {
+ const tag=randomUUID().slice(0,8);
+ for(let i=0;i<3;i++) assert.equal((await book({name:`صفحات عملاء ${tag} ${i}`})).status,201);
+ const first=await client.get('/api/customers').query({q:tag,limit:2}).set(admin);
+ assert.match(first.body.revision,/^\d+$/);
+ const removed=first.body.customers[0].id;
+ assert.equal((await client.delete(`/api/customers/${removed}`).set(admin)).status,200);
+ const next=await client.get('/api/customers').query({q:tag,limit:2,offset:2,revision:first.body.revision}).set(admin);
+ assert.equal(next.status,409); assert.equal(next.body.code,'CUSTOMERS_CHANGED');
+ const legacy=await client.get('/api/customers').query({q:tag,limit:2,offset:0}).set(admin);
+ assert.equal(legacy.status,200); assert.equal(legacy.body.customers.length,2);
+});
