@@ -3236,8 +3236,6 @@ export function createApp(overrides: Partial<Config> = {}) {
     const parsed = newDailyReportSchema.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات التقرير اليومي: الاسم والتاريخ وزيارة واحدة على الأقل والتوقيع مطلوبة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
     const data = parsed.data;
-    try { validateReportDate(data.reportDate, config.timezone, config.retentionDays); }
-    catch (e) { res.status(422).json({ error: (e as Error).message }); return; }
     let duplicate = false;
     try { store.transaction(() => {
       const existing = dailyReportRow(store, data.id);
@@ -3246,6 +3244,9 @@ export function createApp(overrides: Partial<Config> = {}) {
           throw Object.assign(new Error('معرّف التقرير مستخدم لبيانات مختلفة.'), { statusCode: 409, code: 'DAILY_REPORT_ID_IN_USE', reportGate: true });
         duplicate = true; return;
       }
+      // A retry only confirms the already stored report. Date limits still apply to every new insert.
+      try { validateReportDate(data.reportDate, config.timezone, config.retentionDays); }
+      catch (error) { throw Object.assign(error as Error, { statusCode: 422, reportGate: true }); }
       const sameDay = store.get('SELECT id FROM daily_reports WHERE user_id=? AND report_date=?', res.locals.user.id, data.reportDate);
       if (sameDay) throw Object.assign(new Error('سبق إرسال تقرير لهذا اليوم. لو محتاج تعديله، كلّم مدير المتابعة.'), { statusCode: 409, code: 'DAILY_REPORT_EXISTS', reportId: sameDay.id, reportGate: true });
       const shift = store.get('SELECT id FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', res.locals.user.id);

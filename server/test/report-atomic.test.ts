@@ -63,3 +63,15 @@ test('report review and delete roll back with audit failures, including daily vi
   assert.equal(store.get('SELECT COUNT(*) AS n FROM audit_log WHERE action=? AND metadata LIKE ?',action,`%${id}%`)?.n,1);
  }
 });
+
+test('an already saved daily report can be confirmed after the retention window without creating an old report',async()=>{
+ const actor=await makeRep(), body={...daily(),reportDate:'2020-01-01'};
+ insertDailyReport(store,actor.id,null,newDailyReportSchema.parse(body),Date.now(),'Africa/Cairo');
+ const retry=await client.post('/api/daily-reports').set(actor.auth).send(body);
+ assert.equal(retry.status,200);assert.equal(retry.body.duplicate,true);assert.equal(retry.body.report.id,body.id);
+ const changed=await client.post('/api/daily-reports').set(actor.auth).send({...body,circumstances:'بيانات مختلفة'});
+ assert.equal(changed.status,409);assert.equal(changed.body.code,'DAILY_REPORT_ID_IN_USE');
+ const foreign=await client.post('/api/daily-reports').set(other.auth).send(body);assert.equal(foreign.status,409);assert.equal(foreign.body.report,undefined);
+ const fresh=await client.post('/api/daily-reports').set(actor.auth).send({...body,id:randomUUID()});assert.equal(fresh.status,422);
+ assert.equal(store.get('SELECT COUNT(*) AS n FROM daily_reports WHERE user_id=?',actor.id)?.n,1);
+});
