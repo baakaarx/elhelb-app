@@ -306,8 +306,8 @@ export function createApp(overrides: Partial<Config> = {}) {
   }));
   app.use('/api/sales-insights', adminOnly, createInsightsRouter(store,config.timezone));
   app.get('/api/work-priorities', adminOnly, (_req, res) => {
-    const waitingOrders = store.all(`SELECT o.id,c.name AS customerName,u.name AS repName,o.sent_at AS sentAt
-      FROM orders o JOIN customers c ON c.id=o.customer_id JOIN users u ON u.id=o.user_id
+    const waitingOrders = store.all(`SELECT o.id,c.name AS customerName,COALESCE(u.name,o.rep_name_snapshot) AS repName,o.sent_at AS sentAt
+      FROM orders o JOIN customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.user_id
       WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) ORDER BY o.sent_at,o.id LIMIT 10`);
     const orderCount = Number(store.get("SELECT COUNT(*) AS c FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)")?.c || 0);
     const unassignedCustomers = Number(store.get('SELECT COUNT(*) AS c FROM customers WHERE active=1 AND rep_id IS NULL')?.c || 0);
@@ -924,7 +924,8 @@ export function createApp(overrides: Partial<Config> = {}) {
           && Number(store.get("SELECT COUNT(*) AS c FROM users WHERE role='admin' AND active=1 AND access_scope='full'")?.c || 0) <= 1) { lastAdmin = true; return; }
       endShift(user.id);
       store.run('DELETE FROM sessions WHERE user_id=?', user.id);
-      // Every table that holds personal data references users(id) ON DELETE CASCADE.
+      // The company order and its author name remain; the account and field data are erased.
+      if (user.role === 'rep') store.run('UPDATE orders SET rep_name_snapshot=? WHERE user_id=?', user.name, user.id);
       store.run('DELETE FROM users WHERE id=?', user.id);
       // The audit trail outlives the account on purpose: it records that the deletion happened
       // without keeping anything that identifies the person beyond a short opaque prefix.
@@ -1015,11 +1016,9 @@ export function createApp(overrides: Partial<Config> = {}) {
    * The manager's erasure button: a test account left over from setup, or an engineer whose data
    * has to leave with the phone he no longer holds.
    *
-   * `confirm` is required so a stale page or a replayed request cannot do this on its own. Every
-   * table holding his field data references `users(id) ON DELETE CASCADE` (`server/src/db.ts`),
-   * so the one row takes shifts, fixes, visits, reports and justifications with it — the same set
-   * the phone's own right-to-erasure path removes, which is why there is no half-deleting variant
-   * here: «أوقف الحساب» (`active=0`) stays the option that keeps the register.
+   * `confirm` is required so a stale page or replay cannot do this on its own. Shifts, fixes,
+   * visits, reports and justifications are erased; company orders and their author name remain.
+   * «أوقف الحساب» (`active=0`) remains the option that also keeps field history.
    *
    * The audit row survives on purpose, and holds the account id and the counts, not his name or
    * address: that a deletion happened is a fact about the installation, not personal data.
@@ -1041,23 +1040,27 @@ export function createApp(overrides: Partial<Config> = {}) {
     const removed = {
       shifts: Number(store.get('SELECT COUNT(*) AS c FROM shifts WHERE user_id=?', user.id)?.c || 0),
       visits: Number(store.get('SELECT COUNT(*) AS c FROM visits WHERE user_id=?', user.id)?.c || 0),
-      orders: Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE user_id=?', user.id)?.c || 0),
+      orders: 0,
       reports: Number(store.get('SELECT COUNT(*) AS c FROM reports WHERE user_id=?', user.id)?.c || 0),
       dailyReports: Number(store.get('SELECT COUNT(*) AS c FROM daily_reports WHERE user_id=?', user.id)?.c || 0),
     };
+    const retained = { orders: 0 };
     store.transaction(() => {
+      // Count while holding the same write lock as the deletion.
+      retained.orders = Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE user_id=?', user.id)?.c || 0);
       // Stop the stopwatch before the row goes: a shift left open for a deleted account would keep
       // the cleanup sweeping an id nobody can sign in with any more.
       endShift(user.id);
       store.run('DELETE FROM sessions WHERE user_id=?', user.id);
+      store.run('UPDATE orders SET rep_name_snapshot=? WHERE user_id=?', user.name, user.id);
       store.run('DELETE FROM users WHERE id=?', user.id);
       store.run('INSERT INTO audit_log(user_id,action,created_at,metadata) VALUES (?,?,?,?)',
-        String(res.locals.user.id), 'rep.delete', Date.now(), JSON.stringify({ repId: user.id, ...removed }));
+        String(res.locals.user.id), 'rep.delete', Date.now(), JSON.stringify({ repId: user.id, ...removed, retainedOrders: retained.orders }));
     });
     io.in(`user:${user.id}`).disconnectSockets(true);
     invalidateDistanceForUser(String(user.id));
     invalidateKpis(); broadcast();
-    res.json({ ok: true, removed });
+    res.json({ ok: true, removed, retained });
   });
 
   app.get('/api/reps/:id/route', auth, (req, res) => {
@@ -2246,7 +2249,7 @@ export function createApp(overrides: Partial<Config> = {}) {
   /* The field sends quantities only. Prices belong to a sales invoice, never to the recommendation. */
   const ORDER_SELECT = `SELECT o.id, o.customer_id AS customerId, o.visit_id AS visitId, o.user_id AS userId,
       c.name AS customerName, c.phone AS customerPhone, c.active AS customerActive, c.price_tier_id AS customerTierId, t.name AS customerTierName,
-      u.name AS repName, u.color AS repColor,
+      COALESCE(u.name,o.rep_name_snapshot) AS repName, COALESCE(u.color,'#28745b') AS repColor,
       o.status, o.notes, o.recommendation, o.total, o.recorded_offline AS recordedOffline,
       EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AS sold,
       o.created_at AS createdAt, o.updated_at AS updatedAt, o.sent_at AS sentAt,
@@ -2254,7 +2257,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     FROM orders o
     JOIN customers c ON c.id=o.customer_id
     LEFT JOIN price_tiers t ON t.id=c.price_tier_id
-    JOIN users u ON u.id=o.user_id
+    LEFT JOIN users u ON u.id=o.user_id
     LEFT JOIN users pb ON pb.id=o.priced_by`;
   function orderLineRows(orderId: string, withPrices: boolean) {
     return store.all(`SELECT id, position, product_id AS productId, product_name AS productName,
@@ -2496,7 +2499,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     const orderSearch = foldSearch(String(req.query.q ?? ''));
     if (orderSearch.length > 120) { res.status(400).json({error:'عبارة البحث طويلة جدًا.'}); return; }
     if (orderSearch) {
-      where.push(`(instr(${searchColumn('c.name')},lower(?))>0 OR instr(${searchColumn('c.phone')},?)>0 OR instr(${searchColumn('u.name')},lower(?))>0 OR instr(lower(o.id),lower(?))>0 OR instr(${searchColumn('o.recommendation')},lower(?))>0 OR EXISTS(SELECT 1 FROM order_lines ol WHERE ol.order_id=o.id AND instr(${searchColumn('ol.product_name')},lower(?))>0))`);
+      where.push(`(instr(${searchColumn('c.name')},lower(?))>0 OR instr(${searchColumn('c.phone')},?)>0 OR instr(${searchColumn('COALESCE(u.name,o.rep_name_snapshot)')},lower(?))>0 OR instr(lower(o.id),lower(?))>0 OR instr(${searchColumn('o.recommendation')},lower(?))>0 OR EXISTS(SELECT 1 FROM order_lines ol WHERE ol.order_id=o.id AND instr(${searchColumn('ol.product_name')},lower(?))>0))`);
       params.push(...Array(6).fill(orderSearch));
     }
     const rawLimit = req.query.limit === undefined ? '100' : String(req.query.limit);

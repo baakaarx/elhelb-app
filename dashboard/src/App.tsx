@@ -627,13 +627,12 @@ function Stat({ label, value, hint, icon }: { label: string; value: string; hint
 function impactText(impact: RepImpact): string {
   const rows = [
     impact.visits ? `${formatNumber(impact.visits)} زيارة` : '',
-    impact.orders ? `${formatNumber(impact.orders)} طلبية${impact.pendingOrders ? ` (منها ${formatNumber(impact.pendingOrders)} مستنية فاتورة)` : ''}` : '',
     impact.reports ? `${formatNumber(impact.reports)} تقرير ميدان` : '',
     impact.dailyReports ? `${formatNumber(impact.dailyReports)} تقرير يومي` : '',
     impact.locations ? `${formatNumber(impact.locations)} نقطة موقع` : '',
     impact.shifts ? `${formatNumber(impact.shifts)} وردية` : '',
   ].filter(Boolean);
-  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات'}.${impact.trackingNow ? ' فيه وردية مفتوحة هتتقفل.' : ''}`;
+  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه وردية مفتوحة هتتقفل.' : ''} الطلبيات ${formatNumber(impact.orders)} هتفضل محفوظة باسم المهندس${impact.pendingOrders ? `، منها ${formatNumber(impact.pendingOrders)} مستنية فاتورة` : ''}.`;
 }
 
 function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; onChange: () => void | Promise<void>; timezone?: string; onAddWarehouseStaff: () => void }) {
@@ -734,7 +733,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
       setError('');
       setCreatedReps(current => current.filter(row => row.id !== rep.id));
       await onChange();
-      setCreatedRepMessage(`تم حذف حساب ${rep.name} وكل سجلاته الميدانية.`);
+      setCreatedRepMessage(`تم حذف حساب ${rep.name} وسجلاته الميدانية؛ الطلبيات باقية.`);
     } catch (e) { setError(e instanceof Error ? e.message : 'تعذر حذف الحساب.'); }
   }
   const deleteButton = (rep: Rep) => (

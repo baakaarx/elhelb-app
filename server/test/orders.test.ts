@@ -308,8 +308,13 @@ test('the deletion impact names orders before removing an engineer', async () =>
   assert.equal(impact.body.pendingOrders, 1);
   const deleted = await client.delete(`/api/reps/${rep.id}`).set(admin).send({ confirm: true });
   assert.equal(deleted.status, 200);
-  assert.equal(deleted.body.removed.orders, 1);
-  assert.equal(store.get('SELECT id FROM orders WHERE id=?', order.body.order.id), undefined);
+  assert.equal(deleted.body.removed.orders, 0);
+  assert.equal(deleted.body.retained.orders, 1);
+  const retained = store.get('SELECT user_id,rep_name_snapshot FROM orders WHERE id=?', order.body.order.id);
+  assert.equal(retained?.user_id, null);
+  assert.equal(retained?.rep_name_snapshot, rep.name);
+  const queue = await client.get('/api/orders?status=sent').set(admin);
+  assert.ok(queue.body.orders.some((item:any) => item.id === order.body.order.id && item.repName === rep.name));
 });
 
 test('order alert cursor advances once for a new sent order, including replay and draft cases', async () => {

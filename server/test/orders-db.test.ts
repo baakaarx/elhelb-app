@@ -66,7 +66,7 @@ function addLine(store: Store, orderId: string, productId: string, qty: number, 
 test('a fresh install gets the order, its lines, and the direction each link points', (t) => {
   const { store } = tempStore(t);
   assert.deepEqual(columns(store, 'orders'),
-    ['id', 'user_id', 'customer_id', 'visit_id', 'status', 'notes', 'recommendation', 'recorded_offline', 'total',
+    ['id', 'user_id', 'rep_name_snapshot', 'customer_id', 'visit_id', 'status', 'notes', 'recommendation', 'recorded_offline', 'total',
       'created_at', 'updated_at', 'sent_at', 'priced_at', 'priced_by'],
     'the columns the flow needs, and nothing the phone is allowed to fill in — there is no price column on the order');
   assert.deepEqual(columns(store, 'order_lines'),
@@ -77,7 +77,7 @@ test('a fresh install gets the order, its lines, and the direction each link poi
   // the parent, and SET NULL where the linked row is a fact that ages out (a visit) or a decision that
   // can be revoked (a buyer type).
   assert.deepEqual(foreignKeys(store, 'orders').sort(),
-    ['customer_id->customers:RESTRICT', 'priced_by->users:SET NULL', 'user_id->users:CASCADE', 'visit_id->visits:SET NULL'].sort());
+    ['customer_id->customers:RESTRICT', 'priced_by->users:SET NULL', 'user_id->users:SET NULL', 'visit_id->visits:SET NULL'].sort());
   assert.deepEqual(foreignKeys(store, 'order_lines').sort(),
     ['order_id->orders:CASCADE', 'product_id->products:RESTRICT', 'tier_id->price_tiers:SET NULL'].sort());
 
