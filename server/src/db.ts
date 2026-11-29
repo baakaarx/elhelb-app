@@ -235,6 +235,11 @@ export class Store {
         amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0), actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
         actor_name TEXT NOT NULL, request_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+      -- Prevent a delayed receipt request from arriving after its rejection was settled.
+      -- Permanent, like receipt identities; it contains no amount or customer details.
+      CREATE TABLE IF NOT EXISTS cancelled_receipts_v1 (
+        id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS office_receipts_v1_customer ON office_receipts_v1(customer_id,created_at);
       -- Corrections are append-only; their original sale or receipt remains intact.
       CREATE TABLE IF NOT EXISTS office_invoice_snapshots_v1 (
