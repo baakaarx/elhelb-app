@@ -156,6 +156,11 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
         }
         localStorage.removeItem(pendingKey);setPendingRaw(null);
       } catch(e) {
+        // A rejection of a retry does not settle an earlier request still in transit. Preserve
+        // the exact request across reloads and never tell the operator that it definitely failed.
+        if(raw !== null && e instanceof ApiError && e.status>=400 && e.status<500 && ![401,403,408,429].includes(e.status) && e.code!=='REQUEST_CONFLICT') {
+          throw new ApiError('لم نتأكد من نتيجة العملية السابقة رغم رفض محاولة التأكيد. قد تصل أو تكون اتحفظت؛ راجع المسؤول ولا تسجلها مرة أخرى أو تمسح بيانات المتصفح.',0,'RETRY_RESULT_UNCERTAIN');
+        }
         // Authentication or a lost response might follow an earlier successful commit.
         if(e instanceof ApiError && e.status>=400 && e.status<500 && e.status!==401 && e.status!==403 && e.status!==408 && e.status!==429 && !(e.status===409 && (!e.code || e.code==='REQUEST_CONFLICT'))) {
           localStorage.removeItem(pendingKey);setPendingRaw(null);
