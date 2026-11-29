@@ -211,6 +211,10 @@ export class Store {
         request_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS office_sales_v1_customer_time ON office_sales_v1(customer_id,created_at);
+      -- An invoice fenced after rejection must not be created by a delayed request.
+      CREATE TABLE IF NOT EXISTS cancelled_sales_v1 (
+        id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
       -- A stable invoice number is assigned once when a confirmed sale commits.
       CREATE TABLE IF NOT EXISTS office_invoice_numbers_v1 (
         number INTEGER PRIMARY KEY AUTOINCREMENT,

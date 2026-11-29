@@ -294,6 +294,22 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
   });
+  // Settle under the same SQLite write lock as invoice creation. An existing ID is only
+  // reported as recorded, not asserted to match the locally saved request.
+  router.post('/settle-rejection', (req,res) => {
+    const parsed=z.object({id:z.uuid()}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'معرّف الفاتورة غير صحيح.'});return;}
+    const requestId=parsed.data.id,actor=res.locals.user;
+    let state:'recorded'|'cancelled'='cancelled';
+    try {store.transaction(()=>{
+      if(store.get('SELECT 1 FROM office_sales_v1 WHERE id=?',requestId)){state='recorded';return;}
+      const guard=store.get('SELECT actor_id FROM cancelled_sales_v1 WHERE id=?',requestId);
+      if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
+      store.run('INSERT INTO cancelled_sales_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
+      store.audit(actor.id,'sales.sale_cancelled',{saleId:requestId});
+    });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
+    res.json({ok:true,state,requestId});
+  });
   router.post('/', (req,res) => {
     const parsed=bodySale.safeParse(req.body); if (!parsed.success) {res.status(400).json({error:'راجع العميل والمخزن والأصناف والمبالغ.'});return;}
     const data=parsed.data, request=JSON.stringify(data), actor=res.locals.user;
@@ -307,6 +323,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
         const locked=duplicate('office_sales_v1',data.id,request,actor.id);
         if (locked===1) {replay=true;return;}
         if (locked===-1) throw Error('REQUEST_CONFLICT');
+        if(store.get('SELECT 1 FROM cancelled_sales_v1 WHERE id=?',data.id))throw Error('REQUEST_CANCELLED');
         const customer=store.get('SELECT id,active,name,phone,governorate,district,village FROM customers WHERE id=?',data.customerId); if (!customer?.active) throw Error('CUSTOMER');
         const warehouse=store.get('SELECT id,name FROM warehouses WHERE id=? AND id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1)',data.warehouseId); if (!warehouse) throw Error('WAREHOUSE');
         if (!exact(data.paid,100)) throw Error('PRECISION');
@@ -384,7 +401,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
         if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=? AND user_id IS NOT NULL',now,data.orderId);
         store.audit(actor.id,'sales.confirm',{saleId:data.id,customerId:data.customerId,orderId:data.orderId??null});
       });
-    } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_CHANGED','ORDER_LINES','ORDER_SOLD','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }
+    } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الفاتورة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء فاتورة أخرى.',code:'REQUEST_CANCELLED'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_CHANGED','ORDER_LINES','ORDER_SOLD','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     if(data.orderId){try{onOrderSold(data.orderId);}catch(e){console.error('[sales] order notification failed',e);}}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
