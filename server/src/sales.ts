@@ -406,6 +406,23 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
   });
+  // Seal an unrecorded receipt ID under the same write lock as receipt creation. This is not a
+  // read-only status check: after a successful seal even a delayed old request must not commit.
+  // If any receipt already owns the ID, don't disclose or claim that it matches this request.
+  router.post('/receipts/settle-rejection', (req,res) => {
+    const parsed=z.object({id:z.uuid()}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'معرّف الدفعة غير صحيح.'});return;}
+    const requestId=parsed.data.id,actor=res.locals.user;
+    let state:'recorded'|'cancelled'='cancelled';
+    try {store.transaction(()=>{
+      if(store.get('SELECT 1 FROM office_receipts_v1 WHERE id=?',requestId)){state='recorded';return;}
+      const guard=store.get('SELECT actor_id FROM cancelled_receipts_v1 WHERE id=?',requestId);
+      if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
+      store.run('INSERT INTO cancelled_receipts_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
+      store.audit(actor.id,'sales.receipt_cancelled',{receiptId:requestId});
+    });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
+    res.json({ok:true,state,requestId});
+  });
   router.post('/receipts', (req,res) => {
     const parsed=bodyEntry.safeParse(req.body);if(!parsed.success){res.status(400).json({error:'اكتب مبلغ الدفعة بالجنيه والقرش.'});return;}
     const data=parsed.data, request=JSON.stringify(data), actor=res.locals.user, old=duplicate('office_receipts_v1',data.id,request,actor.id);
@@ -415,11 +432,12 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     try {store.transaction(()=>{
       const locked=duplicate('office_receipts_v1',data.id,request,actor.id);
       if(locked===1){replay=true;return;} if(locked===-1)throw Error('REQUEST_CONFLICT');
+      if(store.get('SELECT 1 FROM cancelled_receipts_v1 WHERE id=?',data.id))throw Error('REQUEST_CANCELLED');
       if(!store.get('SELECT 1 FROM customers WHERE id=?',data.customerId))throw Error('CUSTOMER');
       if(cents(data.amount)>balance(data.customerId))throw Error('PAYMENT');
       store.run('INSERT INTO office_receipts_v1 VALUES(?,?,?,?,?,?,?)',data.id,data.customerId,cents(data.amount),actor.id,actor.name,request,Date.now());
       store.audit(actor.id,'sales.receipt',{receiptId:data.id,customerId:data.customerId});
-    });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(['CUSTOMER','PAYMENT'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
+    });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الدفعة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء دفعة أخرى.',code:'REQUEST_CANCELLED'});return;}if(['CUSTOMER','PAYMENT'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
   });
