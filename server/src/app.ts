@@ -3137,11 +3137,12 @@ export function createApp(overrides: Partial<Config> = {}) {
     } catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });
   // ---- Reports: the second core feature of the rep app ----
-  // Within the same write transaction as insertion, check the existing delete audit history.
-  // This retains no report contents and also covers deletions made before this code was deployed.
+  // Check inside the insertion transaction. The guard outlives audit retention, and the audit
+  // fallback also catches a retained deletion written by an older process during a rollout.
   const deletedReport = (action: 'report.delete' | 'daily_report.delete', id: string) => !!store.get(`
-    SELECT 1 FROM audit_log WHERE action IN ('report.delete','daily_report.delete') AND action=?
-      AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.reportId') END=? LIMIT 1`, action, id);
+    SELECT 1 FROM report_deletion_guards WHERE action=? AND id_digest=report_id_digest(?)
+    UNION ALL SELECT 1 FROM audit_log WHERE action IN ('report.delete','daily_report.delete') AND action=?
+      AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.reportId') END=? LIMIT 1`, action, id, action, id);
   const deletedReportError = () => Object.assign(new Error('لا يمكن تأكيد التقرير: حُذف من سجل المكتب. البيانات ما زالت على الهاتف؛ راجع المكتب ولا تكررها.'),
     { statusCode: 409, code: 'REPORT_DELETED', reportGate: true });
   app.post('/api/reports', repOnly, (req, res) => {
@@ -3230,6 +3231,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     store.transaction(() => {
       const locked = reportRow(String(report.id));
       if (!locked) return;
+      store.run("INSERT OR IGNORE INTO report_deletion_guards(action,id_digest) VALUES ('report.delete',report_id_digest(?))", locked.id);
       store.run('DELETE FROM reports WHERE id=?', locked.id);
       store.audit(res.locals.user.id, 'report.delete', { reportId: locked.id, repId: locked.userId, type: locked.type });
       deleted = true;
@@ -3337,6 +3339,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     store.transaction(() => {
       const locked = dailyReportRow(store, report.id);
       if (!locked) return;
+      store.run("INSERT OR IGNORE INTO report_deletion_guards(action,id_digest) VALUES ('daily_report.delete',report_id_digest(?))", locked.id);
       store.run('DELETE FROM daily_reports WHERE id=?', locked.id);
       store.audit(res.locals.user.id, 'daily_report.delete', { reportId: locked.id, repId: locked.userId, reportDate: locked.reportDate });
       deleted = true;
