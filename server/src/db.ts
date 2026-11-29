@@ -230,6 +230,10 @@ export class Store {
         amount_piasters INTEGER NOT NULL CHECK(amount_piasters >= 0), actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
         actor_name TEXT NOT NULL, request_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+      -- A rejected opening may still arrive late; keep only the guard identity and office actor.
+      CREATE TABLE IF NOT EXISTS cancelled_openings_v1 (
+        id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS office_receipts_v1 (
         id TEXT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
         amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0), actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,

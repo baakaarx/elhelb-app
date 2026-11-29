@@ -389,6 +389,22 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     if(data.orderId){try{onOrderSold(data.orderId);}catch(e){console.error('[sales] order notification failed',e);}}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
   });
+  // A successful seal stops even an opening request that was delayed before reaching the server.
+  // A recorded ID is deliberately not asserted to match the caller's saved request.
+  router.post('/opening/settle-rejection', (req,res) => {
+    const parsed=z.object({id:z.uuid()}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'معرّف المديونية غير صحيح.'});return;}
+    const requestId=parsed.data.id,actor=res.locals.user;
+    let state:'recorded'|'cancelled'='cancelled';
+    try {store.transaction(()=>{
+      if(store.get('SELECT 1 FROM office_debts_v1 WHERE id=?',requestId)){state='recorded';return;}
+      const guard=store.get('SELECT actor_id FROM cancelled_openings_v1 WHERE id=?',requestId);
+      if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
+      store.run('INSERT INTO cancelled_openings_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
+      store.audit(actor.id,'sales.opening_cancelled',{openingId:requestId});
+    });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
+    res.json({ok:true,state,requestId});
+  });
   router.post('/opening', (req,res) => {
     const parsed=bodyEntry.safeParse(req.body);if(!parsed.success){res.status(400).json({error:'اكتب المديونية بالجنيه والقرش.'});return;}
     const data=parsed.data, request=JSON.stringify(data), actor=res.locals.user, old=duplicate('office_debts_v1',data.id,request,actor.id);
@@ -398,11 +414,12 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     try { store.transaction(()=>{
       const locked=duplicate('office_debts_v1',data.id,request,actor.id);
       if(locked===1){replay=true;return;} if(locked===-1)throw Error('REQUEST_CONFLICT');
+      if(store.get('SELECT 1 FROM cancelled_openings_v1 WHERE id=?',data.id))throw Error('REQUEST_CANCELLED');
       if(!store.get('SELECT 1 FROM customers WHERE id=? AND active=1',data.customerId))throw Error('CUSTOMER');
       if(store.get('SELECT 1 FROM office_debts_v1 WHERE customer_id=?',data.customerId))throw Error('OPENING');
       store.run('INSERT INTO office_debts_v1 VALUES(?,?,?,?,?,?,?)',data.id,data.customerId,cents(data.amount),actor.id,actor.name,request,Date.now());
       store.audit(actor.id,'sales.opening',{customerId:data.customerId});
-    }); } catch(e) {const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(['CUSTOMER','OPENING'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
+    }); } catch(e) {const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'المديونية دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء مديونية أخرى.',code:'REQUEST_CANCELLED'});return;}if(['CUSTOMER','OPENING'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
   });
