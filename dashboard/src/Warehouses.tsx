@@ -146,6 +146,11 @@ export default function Warehouses({userId}:{userId:string}) {
         if(e instanceof ApiError && e.code==='REQUEST_CONFLICT') {
           throw new ApiError('رقم الحركة مستخدم لبيانات مختلفة. العملية المعلقة ما زالت محفوظة؛ راجع المسؤول ولا تسجلها مرة أخرى.',409,'REQUEST_CONFLICT');
         }
+        // The retry may be rejected while an earlier request is still in transit. Do not erase
+        // the original request or present the retry's rejection as proof it was never saved.
+        if(existing !== null && e instanceof ApiError && e.status>=400 && e.status<500 && ![401,403,408,429].includes(e.status)) {
+          throw new ApiError('لم نتأكد من نتيجة الحركة السابقة رغم رفض محاولة التأكيد. قد تصل أو تكون اتحفظت؛ راجع المسؤول ولا تسجلها مرة أخرى أو تمسح بيانات المتصفح.',0,'RETRY_RESULT_UNCERTAIN');
+        }
         if(e instanceof ApiError && e.status>=400 && e.status<500 && ![401,403,408,429].includes(e.status)) {
           localStorage.removeItem(pendingKey);setPendingRaw(null);
           if(e.code==='PRODUCT_CHANGED'){refreshVersion.current++;setNeedsRefresh(true);}
