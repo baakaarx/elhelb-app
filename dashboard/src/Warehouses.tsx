@@ -25,8 +25,8 @@ export default function Warehouses({userId}:{userId:string}) {
   const sending=useRef(false);
   const refreshVersion=useRef(0);
   let pending:PendingMovement|null=null;
-  try { if(pendingRaw) { const parsed=JSON.parse(pendingRaw); if(!parsed?.body?.id || typeof parsed.description!=='string' || (parsed.path!==undefined && parsed.path!=='/api/warehouse/stock-items')) throw Error(); pending=parsed; } } catch { /* Fail closed on unreadable saved data. */ }
-  useEffect(()=>{const sync=(e:StorageEvent)=>{if(e.key===pendingKey){refreshVersion.current++;setPendingRaw(e.newValue);if(!e.newValue)setNeedsRefresh(true);}};window.addEventListener('storage',sync);return()=>window.removeEventListener('storage',sync);},[pendingKey]);
+  try { if(pendingRaw !== null) { const parsed=JSON.parse(pendingRaw); if(!parsed?.body?.id || typeof parsed.description!=='string' || (parsed.path!==undefined && parsed.path!=='/api/warehouse/stock-items')) throw Error(); pending=parsed; } } catch { /* Fail closed on unreadable saved data. */ }
+  useEffect(()=>{const sync=(e:StorageEvent)=>{if(e.key===pendingKey){refreshVersion.current++;setPendingRaw(e.newValue);if(e.newValue === null)setNeedsRefresh(true);}};window.addEventListener('storage',sync);return()=>window.removeEventListener('storage',sync);},[pendingKey]);
   useEffect(()=>{api<{timezone:string}>('/api/health').then(x=>setTimezone(x.timezone)).catch(()=>setTimezone(null));},[]);
   const [warehouses,setWarehouses] = useState<Warehouse[]>([]);
   const [legacyHistory,setLegacyHistory] = useState(false);
@@ -120,7 +120,7 @@ export default function Warehouses({userId}:{userId:string}) {
   }
   async function addProduct(event:FormEvent) {
     event.preventDefault();
-    if (!warehouseId || !stockReady || pendingRaw || needsRefresh) {setError('اختار المخزن وحدّث أرصدته قبل إضافة الصنف.');return;}
+    if (!warehouseId || !stockReady || pendingRaw !== null || needsRefresh) {setError('اختار المخزن وحدّث أرصدته قبل إضافة الصنف.');return;}
     if (!Number.isFinite(parseQty(initialQty)) || !hasInputPrecision(initialQty,3)) {setError('اكتب الرصيد الافتتاحي؛ الصفر مسموح وبحد أقصى ٣ أرقام عشرية.');return;}
     const operation:PendingMovement={path:'/api/warehouse/stock-items',body:{id:crypto.randomUUID(),warehouseId,product:{name:productName,category,unit,unitSize},qty:parseQty(initialQty)},description:`إضافة ${productName} · ${unit} ${unitSize} إلى ${warehouses.find(w=>w.id===warehouseId)?.name} برصيد ${initialQty}`};
     await finishMovement(operation);
@@ -132,7 +132,7 @@ export default function Warehouses({userId}:{userId:string}) {
     try { await navigator.locks.request(pendingKey,{ifAvailable:true},async lock=>{
       if(!lock) throw Error('في حركة تانية بتتحفظ على الجهاز. انتظر وحدّث الأرصدة.');
       const serialized=JSON.stringify(operation), existing=localStorage.getItem(pendingKey);
-      if(existing && existing!==serialized) {setPendingRaw(existing);throw Error('في حركة معلقة على الجهاز. لازم تتأكد منها الأول.');}
+      if(existing !== null && existing!==serialized) {setPendingRaw(existing);throw Error('في حركة معلقة على الجهاز. لازم تتأكد منها الأول.');}
       localStorage.setItem(pendingKey,serialized);setPendingRaw(serialized);
       try {
         const result = await post<unknown>(operation.path || '/api/warehouse/movements',operation.body);
@@ -162,7 +162,7 @@ export default function Warehouses({userId}:{userId:string}) {
   }
   async function submitMovement(event:FormEvent) {
     event.preventDefault();
-    if(pendingRaw || needsRefresh || !stockReady){setError('راجع الحركة المعلقة وحدّث الأرصدة قبل تسجيل حركة تانية.');return;}
+    if(pendingRaw !== null || needsRefresh || !stockReady){setError('راجع الحركة المعلقة وحدّث الأرصدة قبل تسجيل حركة تانية.');return;}
     if (!Number.isFinite(parseQty(qty)) || !hasInputPrecision(qty,3)) { setError('اكتب كمية صحيحة بحد أقصى ٣ أرقام بعد العلامة العشرية.'); return; }
     if (kind!=='opening' && parseQty(qty)===0) {setError('اكتب كمية أكبر من صفر للحركة؛ الصفر مسموح للرصيد الافتتاحي فقط.');return;}
     const selected = stock.find(p=>p.id===productId);
@@ -177,7 +177,7 @@ export default function Warehouses({userId}:{userId:string}) {
   return <section className="page">
     <header className="page-head"><div><h2>المخازن والأصناف</h2><p className="muted">اختار المخزن أولًا؛ كل صنف يظهر في المخزن اللي اتسجّل له رصيد فيه فقط. الفواتير المؤكدة تخصم تلقائيًا، مش محتاجة حركة صرف يدوية.</p></div></header>
     {!safeOperations && <p className="error" role="alert">حفظ الأرصدة غير متاح لأن المتصفح لا يوفر حماية العمليات على هذا الرابط. افتح اللوحة على نفس جهاز السيرفر عبر localhost، أو استخدم HTTPS ومتصفحًا حديثًا.</p>}
-    {pendingRaw && <div className="notice" role="alert"><strong>في حركة مخزون لم نتأكد من نتيجتها.</strong><p>{pending ? pending.description : 'تعذر قراءة الحركة المحفوظة على الجهاز؛ راجع المسؤول قبل تسجيل حركة أخرى.'}</p><p>قد تكون اتحفظت بالفعل. اضغط للتأكد بنفس رقم الحركة، حتى بعد تحديث الصفحة.</p>{pending && <button type="button" className="btn primary sm" disabled={busy} onClick={()=>void finishMovement(pending!)}>التأكد من الحركة المعلقة</button>}</div>}
+    {pendingRaw !== null && <div className="notice" role="alert"><strong>في حركة مخزون لم نتأكد من نتيجتها.</strong><p>{pending ? pending.description : 'تعذر قراءة الحركة المحفوظة على الجهاز؛ راجع المسؤول قبل تسجيل حركة أخرى.'}</p>{pending && <p>قد تكون اتحفظت بالفعل. اضغط للتأكد بنفس رقم الحركة، حتى بعد تحديث الصفحة.</p>}{pending && <button type="button" className="btn primary sm" disabled={busy} onClick={()=>void finishMovement(pending!)}>التأكد من الحركة المعلقة</button>}</div>}
     {needsRefresh && <p className="notice">لازم تعيد تحميل الأرصدة وتتأكد منها قبل تسجيل حركة جديدة.</p>}
     {legacyHistory && <p className="notice">فيه حركات مخزون قديمة محفوظة بشكل منفصل، ومش داخلة في الأرصدة هنا. راجع الجرد وسجّل الأرصدة الافتتاحية.</p>}
     {error && <p className="error" role="alert">{error}</p>}{message && <p className="ok-text" role="status">{message}</p>}
@@ -193,7 +193,7 @@ export default function Warehouses({userId}:{userId:string}) {
       <label className="field inline"><span>الوحدة</span><input required maxLength={40} value={unit} onChange={e=>setUnit(e.target.value)} placeholder="مثال: عبوة أو شيكارة" /></label>
       <label className="field inline"><span>حجم العبوة</span><input maxLength={60} value={unitSize} onChange={e=>setUnitSize(e.target.value)} placeholder="مثال: ١ لتر أو ١٠٠ جم" /></label>
       <label className="field inline"><span>الرصيد الافتتاحي للمخزن المحدد</span><input required inputMode="decimal" value={initialQty} onChange={e=>setInitialQty(e.target.value)} placeholder="مثال: 100" /></label>
-      <button className="btn primary sm" disabled={busy || !stockReady || !!pendingRaw || needsRefresh || !safeOperations || !!warehouses.find(w=>w.id===warehouseId)?.damaged}>إضافة صنف</button></form></div>
+      <button className="btn primary sm" disabled={busy || !stockReady || pendingRaw !== null || needsRefresh || !safeOperations || !!warehouses.find(w=>w.id===warehouseId)?.damaged}>إضافة صنف</button></form></div>
     {warehouseId && <>
       {editing && <form className="panel reveal-target" ref={editForm.ref} tabIndex={-1} onSubmit={e=>{e.preventDefault();void perform(async()=>{await patch(`/api/warehouse/products/${editing.id}`,{name:editName,category:editCategory,unit:editUnit,unitSize:editUnitSize});setEditing(null);setMessage('الصنف اتعدل.');try {await loadStock();} catch {setError('الصنف اتعدل، لكن القائمة ما اتحدّثتش. حدّث الصفحة قبل المحاولة مرة أخرى.');}});}}><h3>تعديل الصنف</h3><div className="work-form">
         <label className="field inline"><span>اسم الصنف</span><input required minLength={2} maxLength={120} value={editName} onChange={e=>setEditName(e.target.value)} /></label>
@@ -202,7 +202,7 @@ export default function Warehouses({userId}:{userId:string}) {
         <label className="field inline"><span>حجم العبوة</span><input maxLength={60} value={editUnitSize} onChange={e=>setEditUnitSize(e.target.value)} /></label>
         <button className="btn primary sm" disabled={busy}>حفظ التعديل</button><button type="button" className="btn ghost sm" onClick={()=>setEditing(null)}>إلغاء</button>
       </div><p className="muted small">تعديل اسم أو حالة الصنف ينعكس على كل المخازن. الوحدة والعبوة ما تتغيرش بعد تسجيل رصيد للصنف.</p></form>}
-      <div className="panel"><h3>تسجيل حركة</h3><p className="muted small">لإضافة صنف موجود لهذا المخزن اختار رصيد افتتاحي. الزيادة للمخزن من «إضافة»؛ صرف الفواتير تلقائي.</p><form className="work-form" onSubmit={submitMovement}><fieldset disabled={busy || !!pendingRaw || needsRefresh || !stockReady || !safeOperations || !!warehouses.find(w=>w.id===warehouseId)?.damaged} className="work-form warehouse-movement-fields">
+      <div className="panel"><h3>تسجيل حركة</h3><p className="muted small">لإضافة صنف موجود لهذا المخزن اختار رصيد افتتاحي. الزيادة للمخزن من «إضافة»؛ صرف الفواتير تلقائي.</p><form className="work-form" onSubmit={submitMovement}><fieldset disabled={busy || pendingRaw !== null || needsRefresh || !stockReady || !safeOperations || !!warehouses.find(w=>w.id===warehouseId)?.damaged} className="work-form warehouse-movement-fields">
         <label className="field inline"><span>نوع الحركة</span><select value={kind} onChange={e=>{setKind(e.target.value as Movement['kind']);setProductId('');}}>{Object.entries(labels).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>
         <label className="field inline"><span>الصنف</span><select required value={productId} onChange={e=>{setProductId(e.target.value);}}><option value="">اختار الصنف</option>{stock.filter(p=>kind==='opening' ? p.qty===null && p.active : p.qty!==null && p.active).map(p=><option key={p.id} value={p.id}>{p.name}{p.active ? '' : ' (موقوف)'} · {p.unit}{p.unitSize ? ` ${p.unitSize}` : ''}</option>)}</select></label>
         {kind === 'transfer' && <label className="field inline"><span>إلى مخزن</span><select required value={destination} onChange={e=>{setDestination(e.target.value);}}><option value="">اختار المخزن</option>{warehouses.filter(w=>w.id!==warehouseId&&!w.damaged).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>}
