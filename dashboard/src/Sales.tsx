@@ -157,20 +157,26 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
         localStorage.removeItem(pendingKey);setPendingRaw(null);
       } catch(e) {
         // A first 4xx may come from a proxy that still forwards the original request. Release
-        // receipts and opening balances only after the server atomically fences the matching ID.
-        // A fence whose reply was lost can be confirmed again on an explicit retry.
+        // invoices, receipts and opening balances only after fencing the matching ID. A fence
+        // whose reply was lost can be confirmed again on an explicit retry.
         const rejection=e instanceof ApiError && e.status>=400 && e.status<500 && ![401,403,408,429].includes(e.status) && e.code!=='REQUEST_CONFLICT';
-        if((operation.kind==='receipt' || operation.kind==='opening') && rejection && (raw===null || (e instanceof ApiError && e.code==='REQUEST_CANCELLED'))) {
-          const isReceipt=operation.kind==='receipt';
+        if((operation.kind==='sale' || operation.kind==='receipt' || operation.kind==='opening') && rejection && (raw===null || (e instanceof ApiError && e.code==='REQUEST_CANCELLED'))) {
+          const kind=operation.kind;
           let sealed=false;
           try {
             const id=(operation.body as {id:string}).id;
-            const confirmation=await postSaved<{ok?:unknown;state?:unknown;requestId?:unknown}>(isReceipt?'/api/sales/receipts/settle-rejection':'/api/sales/opening/settle-rejection',{id});
+            const path=kind==='sale'?'/api/sales/settle-rejection':kind==='receipt'?'/api/sales/receipts/settle-rejection':'/api/sales/opening/settle-rejection';
+            const confirmation=await postSaved<{ok?:unknown;state?:unknown;requestId?:unknown}>(path,{id});
             sealed=confirmation?.ok===true && confirmation.state==='cancelled' && confirmation.requestId===id;
           } catch { /* no proof: preserve the request */ }
           if(!sealed) throw new ApiError('لم نتأكد من نتيجة العملية. قد تكون اتحفظت أو تصل متأخرة؛ راجع المسؤول ولا تسجلها مرة أخرى أو تمسح بيانات المتصفح.',0,'RETRY_RESULT_UNCERTAIN');
-          localStorage.removeItem(pendingKey);setPendingRaw(null);if(isReceipt)receiptRequest.current='';else openingRequest.current='';
-          if(raw!==null){setNeedsRefresh(true);throw new ApiError(isReceipt?'اتأكدنا إن الدفعة اتوقفت قبل الحفظ. حدّث الأرقام قبل تسجيل دفعة أخرى.':'اتأكدنا إن المديونية القديمة اتوقفت قبل الحفظ. حدّث الأرقام قبل تسجيل مديونية أخرى.',409,isReceipt?'RECEIPT_SAFELY_CANCELLED':'OPENING_SAFELY_CANCELLED');}
+          localStorage.removeItem(pendingKey);setPendingRaw(null);
+          if(kind==='sale')saleRequest.current='';else if(kind==='receipt')receiptRequest.current='';else openingRequest.current='';
+          if(raw!==null){
+            setNeedsRefresh(true);
+            const message=kind==='sale'?'اتأكدنا إن الفاتورة اتوقفت قبل الحفظ. حدّث الأرقام قبل تسجيل فاتورة أخرى.':kind==='receipt'?'اتأكدنا إن الدفعة اتوقفت قبل الحفظ. حدّث الأرقام قبل تسجيل دفعة أخرى.':'اتأكدنا إن المديونية القديمة اتوقفت قبل الحفظ. حدّث الأرقام قبل تسجيل مديونية أخرى.';
+            throw new ApiError(message,409,kind==='sale'?'SALE_SAFELY_CANCELLED':kind==='receipt'?'RECEIPT_SAFELY_CANCELLED':'OPENING_SAFELY_CANCELLED');
+          }
           throw e;
         }
         // A rejection of a retry does not settle an earlier request still in transit. Preserve
