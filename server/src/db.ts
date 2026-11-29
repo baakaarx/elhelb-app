@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -40,6 +40,8 @@ export class Store {
     this.db = new DatabaseSync(path);
     // Register per connection so stored values and search terms use the same Unicode rules.
     this.db.function('fold_search', { deterministic: true }, value => foldSearch(String(value ?? '')));
+    // Keep only a one-way fingerprint of a deleted report ID, never the report contents or owner.
+    this.db.function('report_id_digest', { deterministic: true }, value => createHash('sha256').update(String(value)).digest('hex'));
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
@@ -81,11 +83,16 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS audit_log_time ON audit_log(created_at);
       CREATE INDEX IF NOT EXISTS audit_order_notice ON audit_log(id) WHERE action='order.notification';
-      -- Existing delete audit records are the bounded-retention tombstones for report replay.
-      -- Guard JSON: a manually imported legacy audit row may not contain valid JSON.
+      -- Guard malformed imported audit JSON while migrating retained legacy deletions.
       CREATE INDEX IF NOT EXISTS audit_deleted_report_id ON audit_log(action,
         CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.reportId') END)
         WHERE action IN ('report.delete', 'daily_report.delete');
+      -- Minimal permanent replay guards, independent of the audit and report retention windows.
+      CREATE TABLE IF NOT EXISTS report_deletion_guards (
+        action TEXT NOT NULL CHECK(action IN ('report.delete','daily_report.delete')),
+        id_digest TEXT NOT NULL,
+        PRIMARY KEY(action, id_digest)
+      );
       CREATE TABLE IF NOT EXISTS reports (
         id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         shift_id TEXT REFERENCES shifts(id) ON DELETE SET NULL,
@@ -616,6 +623,15 @@ export class Store {
         this.run("INSERT INTO inventory_migrations(name) VALUES ('copy_v1_movements')");
       });
     }
+    // Backfill still-retained office deletions before any cleanup can remove their audit rows.
+    // Repeat safely at startup, including after a previous interrupted startup. JSON is guarded
+    // because old/imported audit metadata may be malformed or not contain a string report ID.
+    this.transaction(() => {
+      this.db.exec(`INSERT OR IGNORE INTO report_deletion_guards(action,id_digest)
+        SELECT action, report_id_digest(CASE WHEN json_valid(metadata) THEN json_extract(metadata,'$.reportId') END)
+        FROM audit_log WHERE action IN ('report.delete','daily_report.delete')
+          AND CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.reportId') END='text'`);
+    });
     // Assign pre-existing test/legacy sales in their recorded order, atomically and only once.
     // BEGIN IMMEDIATE also serializes startup with another process writing confirmed sales.
     this.transaction(() => {

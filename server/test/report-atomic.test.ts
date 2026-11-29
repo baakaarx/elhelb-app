@@ -59,6 +59,13 @@ test('report review and delete roll back with audit failures, including daily vi
   {action:'daily_report.delete',send:()=>client.delete(`/api/daily-reports/${d.id}`).set(admin),check:()=>{assert.ok(store.get('SELECT id FROM daily_reports WHERE id=?',d.id));assert.ok(store.get('SELECT id FROM daily_report_visits WHERE report_id=?',d.id));}},
  ];
  for(const c of cases){store.db.exec(`CREATE TRIGGER fail_report_edit_audit BEFORE INSERT ON audit_log WHEN NEW.action='${c.action}' BEGIN SELECT RAISE(ABORT,'audit failure'); END`);try{assert.equal((await c.send()).status,500);c.check();}finally{store.db.exec('DROP TRIGGER fail_report_edit_audit');}}
+ assert.equal(store.get('SELECT COUNT(*) AS n FROM report_deletion_guards WHERE id_digest IN (report_id_digest(?),report_id_digest(?))',q.id,d.id)?.n,0);
+ // A failure to write the permanent guard must also roll back the deletion and audit.
+ for(const [path,id,table] of [['reports',q.id,'reports'],['daily-reports',d.id,'daily_reports']] as const){
+  store.db.exec("CREATE TRIGGER fail_report_guard BEFORE INSERT ON report_deletion_guards BEGIN SELECT RAISE(ABORT,'guard failure'); END");
+  try{assert.equal((await client.delete(`/api/${path}/${id}`).set(admin)).status,500);assert.ok(store.get(`SELECT id FROM ${table} WHERE id=?`,id));}
+  finally{store.db.exec('DROP TRIGGER fail_report_guard');}
+ }
  for(const [path,id,action] of [['reports',q.id,'report.review'],['daily-reports',d.id,'daily_report.review']]){
   assert.equal((await client.patch(`/api/${path}/${id}`).set(admin).send({status:'reviewed'})).status,200);
   assert.equal((await client.patch(`/api/${path}/${id}`).set(admin).send({status:'reviewed'})).status,200);
@@ -94,6 +101,32 @@ test('deleted reports do not reappear when a saved phone request is replayed',as
  // The office can remove an incorrect report and the engineer can still submit a new one.
  assert.equal((await client.post('/api/reports').set(actor.auth).send(quick())).status,201);
  assert.equal((await client.post('/api/daily-reports').set(actor.auth).send(daily())).status,201);
+});
+
+test('office-deleted reports stay deleted after audit retention removes the delete records',async()=>{
+ const actor=await makeRep(),q=quick(),d=daily();
+ for(const [path,body,action] of [['reports',q,'report.delete'],['daily-reports',d,'daily_report.delete']] as const){
+  assert.equal((await client.post(`/api/${path}`).set(actor.auth).send(body)).status,201);
+  assert.equal((await client.delete(`/api/${path}/${body.id}`).set(admin)).status,200);
+  store.run("UPDATE audit_log SET created_at=1 WHERE action=? AND json_valid(metadata) AND json_extract(metadata,'$.reportId')=?",action,body.id);
+ }
+ store.cleanup(365);
+ for(const [path,body,action,table] of [['reports',q,'report.delete','reports'],['daily-reports',d,'daily_report.delete','daily_reports']] as const){
+  assert.equal(store.get("SELECT id FROM audit_log WHERE action=? AND json_valid(metadata) AND json_extract(metadata,'$.reportId')=?",action,body.id),undefined);
+  const replies=await Promise.all(Array.from({length:5},()=>client.post(`/api/${path}`).set(actor.auth).send(body)));
+  assert.ok(replies.every(r=>r.status===409 && r.body.code==='REPORT_DELETED'));
+  assert.equal(store.get(`SELECT id FROM ${table} WHERE id=?`,body.id),undefined);
+ }
+ assert.equal((await client.post('/api/reports').set(actor.auth).send(quick())).status,201);
+ assert.equal((await client.post('/api/daily-reports').set(actor.auth).send(daily())).status,201);
+});
+
+test('a deletion guard blocks only its own report type',async()=>{
+ const actor=await makeRep(), id=randomUUID(),q=quick(id),d=daily(id);
+ assert.equal((await client.post('/api/reports').set(actor.auth).send(q)).status,201);
+ assert.equal((await client.delete(`/api/reports/${id}`).set(admin)).status,200);
+ assert.equal((await client.post('/api/daily-reports').set(actor.auth).send(d)).status,201);
+ assert.equal((await client.post('/api/reports').set(actor.auth).send(q)).body.code,'REPORT_DELETED');
 });
 
 test('five concurrent replays of a deleted report never recreate it',async()=>{
