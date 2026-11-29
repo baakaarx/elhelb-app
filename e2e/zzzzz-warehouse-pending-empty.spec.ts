@@ -1,8 +1,11 @@
 import { test, expect } from '@playwright/test';
-import { signInAsManager } from './helpers';
+import { submitLogin } from './helpers';
+import { E2E_ADMIN } from './fixtures';
 
 test('حركة مخزن غير مقروءة حتى لو نصها فاضي تمنع الكتابة وتحافظ على السجل',async({page,context})=>{
- await signInAsManager(page);
+ // Earlier session tests can revoke the shared setup token.
+ await page.goto('/');await submitLogin(page,E2E_ADMIN.email,E2E_ADMIN.password);
+ await expect(page.getByRole('button',{name:'خروج'})).toBeVisible();
  const token=await page.evaluate(()=>localStorage.getItem('mandoub.token'));
  const headers={'X-Mandoub-Token':token!,'X-Mandoub-Client':'admin'};
  const user=(await (await page.request.get('/api/auth/me',{headers})).json()).user;
