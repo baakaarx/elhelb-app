@@ -34,7 +34,7 @@ npm ci
 npm run build:apk -- http://55.0.55.70:3000
 ```
 
-السكربت (`scripts/build-apk.mjs`) بيعمل كل حاجة: يكتب `mobile\.env` → يتأكد من Java وAndroid SDK
+السكربت (`scripts/build-apk.mjs`) بيمرر عنوان API لعملية البناء بدون تعديل `mobile\.env` → يتأكد من Java وAndroid SDK
 (وبيلاقيهم تلقائيًا في مسار Android Studio) → `expo prebuild` أول مرة → `gradlew assembleRelease`
 → ينسخ الناتج ويطبع مساره:
 
@@ -87,8 +87,8 @@ npm run build:apk                                            # يستخدم ال
   $env:ANDROID_HOME="$env:LOCALAPPDATA\Android\Sdk"
   ```
 
-> لو غيّرت `EXPO_PUBLIC_API_URL` بعد ما ولّدت `mobile\android`، لازم `prebuild --clean` أو استخدم
-> السكربت — العنوان بيتحرق جوّه المشروع وقت التوليد.
+> لو غيّرت عنوان `EXPO_PUBLIC_API_URL` بعد توليد `mobile\android`، خصوصًا عند تغيير HTTP إلى HTTPS أو العكس،
+> أعِد توليد المشروع بـ `--clean` بعد حفظ أي تعديلات native مهمة؛ السكربت يعيد استخدام `mobile\android` من غيره.
 
 ---
 

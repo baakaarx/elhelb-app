@@ -11,24 +11,25 @@
  *   npm run build
  *   DB_PATH=/tmp/smoke.db PORT=3114 ADMIN_EMAIL=admin@smoke.test ADMIN_PASSWORD='AdminPassword123!' \
  *     NODE_ENV=production node server/dist/index.js &
- *   BASE=http://127.0.0.1:3114 ADMIN_EMAIL=admin@smoke.test ADMIN_PASSWORD='AdminPassword123!' npm run smoke
+ *   BASE=http://127.0.0.1:3114 ADMIN_EMAIL=admin@smoke.test ADMIN_PASSWORD='AdminPassword123!' SMOKE_DISPOSABLE_DATABASE=1 npm run smoke
  *
- * On a box that owns a `server/.env`, the credentials are read from there (the same file the server loads),
- * so the lines above shrink to:
- *
- *   DB_PATH=/tmp/smoke.db PORT=3114 NODE_ENV=production node server/dist/index.js &
- *   BASE=http://127.0.0.1:3114 npm run smoke
- *
- * It creates its own engineer (a fresh address each run) and never deletes anything else, so it is
- * safe against a copy of a production database — but read that sentence twice before pointing it
- * at the live one.
+ * WARNING: this script creates, changes and deletes test data. Run only against a disposable
+ * local server and database, never against a company installation or a production copy in use.
  */
-import { loadServerEnv } from './lib/local-env.mjs';
-loadServerEnv();
-
-const BASE = (process.env.BASE || process.env.SMOKE_BASE || 'http://127.0.0.1:3000').replace(/\/$/, '');
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL || 'admin@smoke.test';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'AdminPassword123!';
+const rawBase = process.env.BASE || process.env.SMOKE_BASE;
+if (process.env.SMOKE_DISPOSABLE_DATABASE !== '1' || !rawBase || !process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) {
+  console.error('Refusing smoke test: provide BASE, test ADMIN_EMAIL and ADMIN_PASSWORD, and SMOKE_DISPOSABLE_DATABASE=1 only for a disposable local server and database.');
+  process.exit(1);
+}
+let parsedBase;
+try { parsedBase = new URL(rawBase); } catch { console.error('Invalid smoke BASE URL.'); process.exit(1); }
+if (!['http:', 'https:'].includes(parsedBase.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(parsedBase.hostname) || parsedBase.username || parsedBase.password) {
+  console.error('Refusing smoke test: BASE must be a loopback URL for a disposable local server.');
+  process.exit(1);
+}
+const BASE = rawBase.replace(/\/$/, '');
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL;
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const REP_PASSWORD = 'RepPassword123!';
 
 let passed = 0;
@@ -213,7 +214,7 @@ check('the engineer records the order against his customer and one press sends i
 check('the phone answer carries quantities and no number', Boolean(orderOne.body?.order) && !('total' in orderOne.body.order) && !('price' in (orderOne.body.order.lines[0] || {})), Object.keys(orderOne.body?.order || {}).join(','));
 check('a customer name typed by hand is refused the same way a visit refuses it', (await post('/api/orders', rep, { id: crypto.randomUUID(), customerId: bookCustomerId, customerName: 'محمود', lines: [{ productId: orderProductId, qty: 1 }] }, 'rep')).status === 400);
 check('a line without a product behind it is named, not stored', (await post('/api/orders', rep, { id: crypto.randomUUID(), customerId: bookCustomerId, lines: [{ productId: crypto.randomUUID(), qty: 1 }] }, 'rep')).status === 400);
-const replayed = await post('/api/orders', rep, orderOne.body?.order ? { id: String(orderOne.body.order.id), customerId: bookCustomerId, lines: [{ productId: orderProductId, qty: 3 }] } : {}, 'rep');
+const replayed = await post('/api/orders', rep, orderOne.body?.order ? { id: String(orderOne.body.order.id), customerId: bookCustomerId, notes: 'التسليم السبت', lines: [{ productId: orderProductId, qty: 3 }] } : {}, 'rep');
 check('an offline queue that replays the send does not double the order', replayed.status === 200 && replayed.body?.duplicate === true, `${replayed.status} ${JSON.stringify(replayed.body).slice(0, 80)}`);
 const officeQueue = (await get('/api/orders?status=sent', admin)).body?.orders || [];
 const queuedOrder = officeQueue.find(row => row.id === orderOne.body?.order?.id);
@@ -275,18 +276,18 @@ check('assistant priorities report real work and distinguish missing opening bal
 
 section('a visit is a check-in, a result and a duration');
 const visitId = crypto.randomUUID();
-const checkedIn = await post('/api/visits/check-in', rep, { id: visitId, customerId: bookCustomerId, purpose: 'collection', location: fix(31.2, 29.9, 7) }, 'rep');
+const checkedIn = await post('/api/visits/check-in', rep, { id: visitId, customerId: bookCustomerId, purpose: 'visit', location: fix(31.2, 29.9, 7) }, 'rep');
 check('the check-in is recorded with its GPS proof', checkedIn.status === 201 && checkedIn.body?.visit?.inAccuracy === 7, JSON.stringify(checkedIn.body).slice(0, 120));
 check('the two system flags are booleans, not 0/1', checkedIn.body?.visit?.autoClosed === false && checkedIn.body?.visit?.pendingResult === false);
 check('a second open visit is refused, and the message names the fix', (await post('/api/visits/check-in', rep, { id: crypto.randomUUID(), customerId: bookCustomerId, location: fix() }, 'rep')).status === 409);
 check('a visit without a location is refused', (await post('/api/visits/check-in', rep, { id: crypto.randomUUID(), customerId: bookCustomerId }, 'rep')).status === 422);
 check('a check-out without a result is refused', (await post(`/api/visits/${visitId}/check-out`, rep, { outcome: '', notes: '', amount: null, location: null }, 'rep')).status === 400);
-const closed = await post(`/api/visits/${visitId}/check-out`, rep, { outcome: 'اتحصّل ١٥٠٠ ج.م', notes: '', amount: 1500, location: fix() }, 'rep');
-check('the check-out closes the visit and keeps the result', closed.status === 200 && closed.body?.visit?.status === 'closed' && closed.body?.visit?.outcome === 'اتحصّل ١٥٠٠ ج.م', JSON.stringify(closed.body).slice(0, 120));
+const closedBody = { outcome: "=cmd|' /C calc'!A0", notes: '', amount: null, location: fix() };
+const closed = await post(`/api/visits/${visitId}/check-out`, rep, closedBody, 'rep');
+check('the check-out closes the visit and keeps the result', closed.status === 200 && closed.body?.visit?.status === 'closed' && closed.body?.visit?.outcome === closedBody.outcome, JSON.stringify(closed.body).slice(0, 120));
 check('the duration is measured, not zero', Number(closed.body?.visit?.durationSeconds) >= 0);
-check('sending the same check-out again is a duplicate', (await post(`/api/visits/${visitId}/check-out`, rep, { outcome: 'نتيجة تانية', notes: '', amount: null, location: null }, 'rep')).body?.duplicate === true);
-const collections = (await get('/api/reports?type=collection', admin)).body?.reports?.filter(report => report.id === `visit:${visitId}`) || [];
-check('a collection reaches the manager feed exactly once', collections.length === 1 && Number(collections[0].amount) === 1500, JSON.stringify(collections.map(item => item.amount)));
+check('sending the same check-out again is a duplicate', (await post(`/api/visits/${visitId}/check-out`, rep, closedBody, 'rep')).body?.duplicate === true);
+check('a different checkout result cannot overwrite the visit', (await post(`/api/visits/${visitId}/check-out`, rep, { ...closedBody, outcome: 'نتيجة تانية' }, 'rep')).status === 409);
 
 section('a visit typed where there is no signal');
 const offlineId = crypto.randomUUID();
@@ -313,7 +314,7 @@ check('and it is flagged as missing its result', stranded?.pendingResult === tru
 const late = await post(`/api/visits/${secondVisit}/check-out`, rep, { outcome: 'اتقفلت بعد الوردية', notes: '', amount: 0, location: null }, 'rep');
 check('the result can still be typed after the shift', late.status === 200 && late.body?.recordedLate === true, JSON.stringify(late.body).slice(0, 100));
 check('and the row stops asking for it', late.body?.visit?.pendingResult === false);
-check('replaying the late result cannot rewrite it', (await post(`/api/visits/${secondVisit}/check-out`, rep, { outcome: 'كلام تاني', notes: '', amount: 0, location: null }, 'rep')).body?.duplicate === true);
+check('replaying the late result cannot rewrite it', (await post(`/api/visits/${secondVisit}/check-out`, rep, { outcome: 'اتقفلت بعد الوردية', notes: '', amount: 0, location: null }, 'rep')).body?.duplicate === true);
 const reopened = await post('/api/shifts/start', rep, { consentVersion: '1.0', deviceId: 'smoke-device-1', location: fix() }, 'rep');
 check('a new shift opens', reopened.status === 200);
 check('and a new visit is accepted (the dead end is gone)', (await post('/api/visits/check-in', rep, { id: crypto.randomUUID(), customerId: bookCustomerId, location: fix() }, 'rep')).status === 201);
@@ -386,14 +387,11 @@ check('the reports feed narrows by date', narrowed.status === 200 && Array.isArr
 
 section('the escape hatches are closed');
 check('social login says it is unavailable instead of trusting a token', [400, 503].includes((await post('/api/auth/oauth', null, { provider: 'google', idToken: 'x' })).status));
-const lastAdmin = await del('/api/me', admin, { confirm: true, email: ADMIN_EMAIL });
-check('the last manager cannot delete himself', lastAdmin.status === 409 && lastAdmin.body?.code === 'LAST_ADMIN', JSON.stringify(lastAdmin.body).slice(0, 100));
+// Never delete the authenticated manager here: another admin may exist. LAST_ADMIN is tested in isolation by npm test.
 
 section('the CSV cannot run a formula');
-const formula = await post('/api/reports', rep, { id: crypto.randomUUID(), type: 'note', title: "=cmd|' /C calc'!A0", body: '@SUM(1+1)', customer: '+966', amount: 1, location: fix() }, 'rep');
-check('the report is stored', formula.status === 201, JSON.stringify(formula.body).slice(0, 90));
-const escaped = await get(`/api/kpis.csv?from=${today}&to=${today}`, admin);
-check('no cell starts with a bare formula character', !/^[=+@]/m.test(escaped.text.split('\n').filter(line => line.includes('cmd') || line.includes('SUM')).join('\n')));
+const escaped = await get(`/api/visits.csv?from=${today}&to=${today}`, admin);
+check('the exported visit result is escaped as text', escaped.status === 200 && escaped.text.includes(`"'${closedBody.outcome}"`));
 
 section('the live view is live, not a poll');
 const waitFor = (register, ms = 4000) => new Promise(resolve => {

@@ -1,9 +1,5 @@
-// Every browser run starts from an empty account: the suite creates its own team through the
-// public API. Removing the file here (once, before Playwright loads anything) keeps the reset
-// out of the config module, which Playwright can evaluate more than once per run.
-import { rmSync } from 'node:fs';
-import { resolve } from 'node:path';
-
-const dbPath = resolve(process.env.E2E_DB_PATH || 'server/data/e2e.db');
-for (const suffix of ['', '-wal', '-shm']) rmSync(`${dbPath}${suffix}`, { force: true });
-console.log(`e2e database reset: ${dbPath}`);
+// This command formerly deleted an arbitrary E2E_DB_PATH, including a real SQLite database.
+// Do not keep a compatibility mode that could repeat the loss. The test runner now creates
+// and removes its own fresh temporary directory instead.
+console.error('Database reset is disabled. Run npm run test:e2e to use a fresh disposable database.');
+process.exitCode = 1;

@@ -1,10 +1,17 @@
 import { defineConfig } from '@playwright/test';
-import { resolve } from 'node:path';
+import { resolve, dirname, basename } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { E2E_ADMIN, E2E_DB_PATH } from './e2e/fixtures';
 
-// A separate, disposable database: the suite never touches the operator's own data file.
-// `scripts/reset-e2e-db.mjs` clears it once per run, before this file is loaded.
+// Only the runner's freshly allocated temporary directory may be used, not a user's DB_PATH.
 const dbPath = resolve(E2E_DB_PATH);
+const workDir = process.env.E2E_WORK_DIR ? resolve(process.env.E2E_WORK_DIR) : '';
+if (!workDir || !existsSync(workDir) || realpathSync(workDir) !== workDir || dirname(workDir) !== realpathSync(tmpdir())
+    || !basename(workDir).startsWith('elhelp-playwright-') || dbPath !== resolve(workDir, 'e2e.db')
+    || !existsSync(resolve(workDir, '.elhelp-e2e'))) {
+  throw new Error('Run npm run test:e2e: Playwright requires a fresh disposable database created by the runner.');
+}
 process.env.E2E_DB_PATH = dbPath;
 
 export default defineConfig({

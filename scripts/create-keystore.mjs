@@ -28,6 +28,7 @@ const flag = name => {
 
 const alias = flag('--alias') || process.env.KEY_ALIAS || 'elhelp';
 const password = process.env.KEYSTORE_PASSWORD || flag('--store-password');
+if (flag('--store-password')) console.warn('Warning: --store-password exposes the secret in shell history and process arguments; use KEYSTORE_PASSWORD instead.');
 const keyPassword = process.env.KEY_PASSWORD || password;
 const commonName = flag('--cn') || process.env.KEY_CN || 'Elhelb Group';
 const force = args.includes('--force');
@@ -50,9 +51,9 @@ const created = spawnSync(keytool, [
   '-keystore', keystore,
   '-alias', alias,
   '-keyalg', 'RSA', '-keysize', '2048', '-validity', '10000',
-  '-storepass', password, '-keypass', keyPassword,
+  '-storepass:env', 'ELHELP_KEYSTORE_PASSWORD', '-keypass:env', 'ELHELP_KEY_PASSWORD',
   '-dname', `CN=${commonName}, O=${commonName}, C=EG`,
-], { stdio: 'inherit' });
+], { stdio: 'inherit', env: { ...process.env, ELHELP_KEYSTORE_PASSWORD: password, ELHELP_KEY_PASSWORD: keyPassword } });
 if (created.status !== 0) fail('keytool failed.', 'Check the message above; usually the password is too short.');
 
 // The build plugin (mobile/plugins/withReleaseSigning.js) reads exactly these keys.
@@ -66,7 +67,8 @@ writeFileSync(propertiesFile, [
 ].join('\n'), 'utf8');
 
 step('Fingerprint');
-spawnSync(keytool, ['-list', '-v', '-keystore', keystore, '-alias', alias, '-storepass', password], { stdio: 'inherit' });
+spawnSync(keytool, ['-list', '-v', '-keystore', keystore, '-alias', alias, '-storepass:env', 'ELHELP_KEYSTORE_PASSWORD'],
+  { stdio: 'inherit', env: { ...process.env, ELHELP_KEYSTORE_PASSWORD: password } });
 
 console.log('\n\u2714 Ready');
 console.log(`  keystore:   ${keystore}`);
