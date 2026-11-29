@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import vm from 'node:vm';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
+
+const mocks:Record<string,string> = {
+  'expo-constants':'export default {expoConfig:{extra:{apiUrl:"https://test.invalid"}}};',
+  'react-native':'export const Platform={OS:"web"};',
+  './storage':'export const getToken=async()=>globalThis.__token;export const setToken=async v=>{globalThis.__token=v};export const clearTokenIfMatches=async v=>{if(globalThis.__token===v)globalThis.__token=null};',
+  './readDeadline':readFileSync(fileURLToPath(new URL('../../mobile/src/readDeadline.ts',import.meta.url)),'utf8').replace('30_000','15'),
+};
+const bundle=await build({entryPoints:[fileURLToPath(new URL('../../mobile/src/api.ts',import.meta.url))],bundle:true,platform:'node',format:'cjs',write:false,plugins:[{name:'mocks',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:a.path==='./readDeadline'?'ts':'js'}));}}]});
+function load(fetch:typeof globalThis.fetch){
+  const c:any={module:{exports:{}},exports:{},__token:'saved-token',fetch,setTimeout,clearTimeout,AbortController};c.globalThis=c;
+  vm.runInNewContext(bundle.outputFiles[0].text,c);return c;
+}
+
+test('a late 401 after a read timeout cannot invalidate the saved session',async()=>{
+  let release!:(r:Response)=>void;
+  const c=load(async()=>new Promise<Response>(resolve=>{release=resolve;}));
+  await assert.rejects(c.module.exports.get('/api/example'),(e:any)=>e.status===0);
+  release(new Response('{"error":"expired"}',{status:401,headers:{'content-type':'application/json'}}));
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(c.__token,'saved-token');
+});
+
+test('a slow write is not aborted or automatically retried by the read deadline',async()=>{
+  let calls=0;
+  const c=load(async()=>{calls++;await new Promise(resolve=>setTimeout(resolve,30));return new Response('{"ok":true}',{status:200,headers:{'content-type':'application/json'}});});
+  const result=await c.module.exports.post('/api/orders',{id:'same-id'});
+  assert.equal(result.ok,true);assert.equal(calls,1);
+});
+
+test('a read with headers but a stalled body still times out',async()=>{
+  const c=load(async()=>({ok:true,status:200,headers:new Headers({'content-type':'application/json'}),json:()=>new Promise(()=>{})} as unknown as Response));
+  await assert.rejects(c.module.exports.get('/api/example'),(e:any)=>e.status===0);
+});

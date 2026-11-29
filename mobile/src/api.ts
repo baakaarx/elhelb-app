@@ -4,6 +4,7 @@ import { getToken, setToken, clearTokenIfMatches } from './storage';
 import { isConfirmedOrderResponse } from './orderDelivery';
 import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedReport } from './actionConfirmation';
 import { networkMessage } from './networkMessage';
+import { readWithDeadline } from './readDeadline';
 import type { Customer, DailyReportInput, GeoPoint, OrderInput, OrderView, Product, ReportInput, RepSummary, RouteResponse, Shift, ShiftResponse, User, Visit, VisitInput } from './types';
 
 export class ApiError extends Error {
@@ -62,14 +63,21 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
   const headers: Record<string, string> = { Accept: 'application/json', 'X-Mandoub-Client': 'rep', ...(init.headers as Record<string, string> | undefined) };
   if (token) headers['X-Mandoub-Token'] = token;
   if (init.body) headers['Content-Type'] = 'application/json';
-  let res: Response;
+  // Bound reads including their response body. Writes remain unchanged: timing one out needs
+  // endpoint-specific handling of a possibly committed action and its idempotency key.
+  let res: Response, body: any;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+    const read = async (signal?: AbortSignal) => {
+      const response = await fetch(`${API_BASE}${path}`, { ...init, headers, ...(signal ? { signal } : {}) });
+      const isJson = (response.headers.get('content-type') || '').includes('application/json');
+      return { response, body: isJson ? await response.json().catch(() => null) : null };
+    };
+    const method = (init.method || 'GET').toUpperCase();
+    const result = method === 'GET' || method === 'HEAD' ? await readWithDeadline(signal => read(signal)) : await read();
+    res = result.response; body = result.body;
   } catch {
     throw new ApiError(networkMessage(path, init.method), 0);
   }
-  const isJson = (res.headers.get('content-type') || '').includes('application/json');
-  const body = isJson ? await res.json().catch(() => null) : null;
   if (!res.ok) {
     if (res.status === 401 && !loginRequest) {
       // A response from an earlier login must not invalidate the current token. Treat it as

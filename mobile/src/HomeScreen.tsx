@@ -207,7 +207,7 @@ function ConsentSheet({ visible, onClose, onStart, busy, error, retentionDays, m
   useEffect(() => { if (visible) { setAgreed(false); setBackground(true); } }, [visible]);
   return (
     <ConsentSheetShell mode={mode} visible={visible} onClose={onClose} agreed={mode === 'resume' || agreed} setAgreed={setAgreed}
-      background={background} setBackground={setBackground} onStart={() => onStart(background)} busy={busy} error={error}
+      background={background} setBackground={setBackground} onStart={() => onStart(Platform.OS === 'web' ? false : background)} busy={busy} error={error}
       retentionDays={retentionDays} />
   );
 }
