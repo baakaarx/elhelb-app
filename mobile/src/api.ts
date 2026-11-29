@@ -169,12 +169,13 @@ export async function oauthLogin(provider: 'google' | 'apple', idToken: string, 
 export const pushLocations = (points: GeoPoint[], expectedToken?: string) =>
   request<{ accepted: number; duplicates: number }>('/api/locations', { method: 'POST', body: JSON.stringify({ points }) }, expectedToken, { safeWriteDeadline: true });
 export async function sendReport(report: ReportInput, expectedToken?: string) {
-  const result = await post<{ report: { id: string }; duplicate: boolean }>('/api/reports', report, expectedToken);
+  // Only used by the durable report outbox, which saved this report before sending.
+  const result = await request<{ report: { id: string }; duplicate: boolean }>('/api/reports', { method: 'POST', body: JSON.stringify(report) }, expectedToken, { safeWriteDeadline: true });
   if (!confirmedReport(report, result)) throw new ApiError('تعذر التأكد من التقرير المحفوظ. لا تكرره، وراجع المكتب.', 503, 'ACTION_CONFIRMATION_UNCERTAIN');
   return result;
 }
 export async function sendDailyReport(report: DailyReportInput, expectedToken?: string) {
-  const result = await post<{ report: { id: string }; duplicate: boolean }>('/api/daily-reports', report, expectedToken);
+  const result = await request<{ report: { id: string }; duplicate: boolean }>('/api/daily-reports', { method: 'POST', body: JSON.stringify(report) }, expectedToken, { safeWriteDeadline: true });
   if (!confirmedDailyReport(report, result)) throw new ApiError('تعذر التأكد من التقرير اليومي المحفوظ. لا تكرره، وراجع المكتب.', 503, 'ACTION_CONFIRMATION_UNCERTAIN');
   return result;
 }

@@ -62,3 +62,19 @@ test('a GPS batch times out without invalidating the session on a late response'
   release(new Response('{"error":"expired"}',{status:401,headers:{'content-type':'application/json'}}));
   await new Promise(resolve=>setTimeout(resolve,10));assert.equal(c.__token,'saved-token');
 });
+
+for (const [method, input] of [
+  ['sendReport', {id:'same-report',type:'note',title:'تقرير',body:'',customer:'',amount:null,location:null}],
+  ['sendDailyReport', {id:'same-daily',version:1,reportDate:'2026-01-01'}],
+] as const) {
+  test(`${method} times out without retrying and cannot clear a session on a late 401`,async()=>{
+    let release!:(r:Response)=>void;let calls=0;let sent:any;
+    const c=load(async (_url, init)=>{calls++;sent=JSON.parse(String(init?.body));return new Promise<Response>(resolve=>{release=resolve;});});
+    const waiting=c.module.exports[method](input).then(()=>null,(e:unknown)=>e);
+    const result=await Promise.race([waiting,new Promise(resolve=>setTimeout(()=>resolve('not bounded'),100))]);
+    if(result==='not bounded'){release(new Response('{"ok":true}',{headers:{'content-type':'application/json'}}));await waiting;assert.fail('write did not time out');}
+    assert.equal(result.status,0);assert.match(result.message,/قد تكون العملية وصلت/);assert.equal(calls,1);assert.equal(sent.id,input.id);
+    release(new Response('{"error":"expired"}',{status:401,headers:{'content-type':'application/json'}}));
+    await new Promise(resolve=>setTimeout(resolve,10));assert.equal(c.__token,'saved-token');
+  });
+}
