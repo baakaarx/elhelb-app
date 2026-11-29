@@ -5,6 +5,7 @@ import { replayOutboxActions } from './outboxReplay';
 import { outboxOwnership } from './outboxOwnership';
 import { createOutboxRunner } from './outboxRunner';
 import { deliverOrderSafely, type OrderDelivery } from './orderDelivery';
+import { deliverReportSafely, type ReportDelivery } from './reportDelivery';
 import { getActiveUserId, getOutboxOwner, getGpsSaveWarning, setGpsSaveWarning, setActiveUserId } from './storage';
 import type { DailyReportInput, GeoPoint, OutboxItem, ReportInput, VisitInput } from './types';
 
@@ -107,7 +108,22 @@ export interface FlushResult {
   blockedByOwner?: boolean;
 }
 
-const runOutbox = createOutboxRunner<FlushResult | OrderDelivery>();
+const runOutbox = createOutboxRunner<FlushResult | OrderDelivery | ReportDelivery>();
+
+/** Serialize initial report sends with replay; ownership is verified before any upload. */
+export function sendReportWithOutbox(report: ReportInput | DailyReportInput, kind: 'report' | 'daily-report', userId: string): Promise<ReportDelivery> {
+  return runOutbox(`report:${report.id}`, async () => {
+    const queue = await outbox();
+    return deliverReportSafely(report, {
+      save: value => addOutboxItem(kind, value, userId),
+      send: async value => {
+        const token = await verifiedOwnerToken(userId);
+        return kind === 'report' ? sendReport(value as ReportInput, token) : sendDailyReport(value as DailyReportInput, token);
+      },
+      remove: id => queue.remove(id),
+    });
+  }) as Promise<ReportDelivery>;
+}
 
 /** Serialize the initial attempt with replays so they cannot remove each other's queued record. */
 export function sendOrderWithOutbox(order: import('./types').OrderInput, userId?: string): Promise<OrderDelivery> {

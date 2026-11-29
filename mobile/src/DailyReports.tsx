@@ -3,10 +3,8 @@ import { clockPeriod, normalizeDigits, parseClockInput, parseNumberText, type Da
 import { reportDateValid, hasIncompleteVisit } from './dailyReportValidation';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { sendDailyReport } from './api';
 import { captureOnce, locationIssueMessage } from './location';
-import { enqueueDailyReport, flushOutbox } from './reports';
-import { shouldQueue } from './retry';
+import { sendReportWithOutbox, flushOutbox } from './reports';
 import { randomUUID } from './tracking';
 import { colors, fonts, radius, space } from './theme';
 import { Body, Button, Card, Field, Pill, Row, SectionTitle } from './ui';
@@ -82,24 +80,21 @@ export default function DailyReports({ user, onDone, timezone = 'Africa/Cairo' }
       signedName: signedName.trim(), confirmed: true, location: fix,
     };
     try {
-      await sendDailyReport(payload);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
-      setMessage('تم إرسال التقرير اليومي للمدير ✅');
+      const delivery = await sendReportWithOutbox(payload, 'daily-report', user.id);
+      // Clear only after persistence succeeds; the saved copy keeps the same ID for replay.
       setVisits([emptyVisit()]); setLeftAt(''); setReturnedAt(''); setLeftPeriod('AM'); setReturnedPeriod('PM'); setSignedName(''); setConfirmed(false); setFix(null);
-      onDone?.();
+      if (delivery.status === 'sent') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+        setMessage('تم إرسال التقرير اليومي للمدير ✅');
+        onDone?.();
+      } else {
+        const result = await flushOutbox(user.id).catch(() => null);
+        setMessage(result?.notice || (result && result.pending === 0
+          ? 'تمت مزامنة التقرير اليومي مع السيرفر.'
+          : 'التقرير اليومي محفوظ على الهاتف، ولم نتأكد من وصوله بعد. سيحاول التطبيق مزامنته أثناء فتحه؛ لا ترسله مرة أخرى.'));
+      }
     } catch (e) {
-      if (shouldQueue(e)) {
-        try {
-          await enqueueDailyReport(payload, user.id);
-          const result = await flushOutbox(user.id).catch(() => null);
-          setMessage(result?.notice || (result && result.pending === 0
-            ? 'تمت مزامنة التقرير اليومي مع السيرفر.'
-            : 'التقرير اليومي محفوظ على الهاتف، ولم نتأكد من وصوله بعد. سيحاول التطبيق مزامنته أثناء فتحه؛ لا ترسله مرة أخرى.'));
-          setConfirmed(false);
-        } catch (queueError) {
-          setError(`${queueError instanceof Error ? queueError.message : 'تعذر حفظ التقرير على الهاتف.'} قد يكون التقرير وصل للسيرفر قبل انقطاع الاتصال؛ راجع المكتب قبل إرساله مرة أخرى.`);
-        }
-      } else setError((e as Error).message);
+      setError(e instanceof Error ? e.message : 'تعذر حفظ التقرير اليومي أو إرساله.');
     } finally { setBusy(false); }
   }
 

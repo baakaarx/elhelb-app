@@ -686,6 +686,9 @@ test('the privacy policy is public and states the live retention window', async 
   // The page is generated from the running configuration, so the numbers cannot drift.
   assert.match(res.text, /30<\/b> يومًا/);
   assert.match(res.text, /privacy@mandoub\.test/);
+  assert.match(res.text, /الضغط وحده لا يشفّر النسخ/);
+  assert.doesNotMatch(res.text, /نسخ احتياطية مشفّرة/);
+  assert.match(res.text, /HTTP غير مشفّر/);
   assert.match(res.text, /حذف الحساب/);
 });
 

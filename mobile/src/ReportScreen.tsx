@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { get, sendReport } from './api';
+import { get } from './api';
 import { captureOnce, locationIssueMessage, type Fix } from './location';
-import { enqueueReport, flushOutbox } from './reports';
-import { shouldQueue } from './retry';
+import { sendReportWithOutbox, flushOutbox } from './reports';
 import { randomUUID } from './tracking';
 import { colors, fonts, radius, space } from './theme';
 import { Body, Button, Card, Empty, Field, Pill, Row, SectionTitle } from './ui';
@@ -55,25 +54,21 @@ export default function ReportScreen({ ownerId, onPending, refreshKey = 0 }: { o
       location: fix ? { lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy } : null,
     };
     try {
-      await sendReport(payload);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
-      setMessage('تم إرسال التقرير للمدير.');
+      const delivery = await sendReportWithOutbox(payload, 'report', ownerId);
       setTitle(''); setBody(''); setCustomer('');
-      await loadRecent();
+      if (delivery.status === 'sent') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => undefined);
+        setMessage('تم إرسال التقرير للمدير.');
+        await loadRecent();
+      } else {
+        const result = await flushOutbox(ownerId).catch(() => null);
+        if (result) onPending?.(result.pending);
+        setMessage(result?.notice || (result && result.pending === 0
+          ? 'تمت مزامنة التقرير مع السيرفر.'
+          : 'التقرير محفوظ على الهاتف، ولم نتأكد من وصوله بعد. سيحاول التطبيق مزامنته أثناء فتحه؛ لا ترسله مرة أخرى.'));
+      }
     } catch (e) {
-      if (shouldQueue(e)) {
-        try {
-          await enqueueReport(payload, ownerId);
-          const result = await flushOutbox(ownerId).catch(() => null);
-          if (result) onPending?.(result.pending);
-          setMessage(result?.notice || (result && result.pending === 0
-            ? 'تمت مزامنة التقرير مع السيرفر.'
-            : 'التقرير محفوظ على الهاتف، ولم نتأكد من وصوله بعد. سيحاول التطبيق مزامنته أثناء فتحه؛ لا ترسله مرة أخرى.'));
-          setTitle(''); setBody(''); setCustomer('');
-        } catch (queueError) {
-          setError(`${queueError instanceof Error ? queueError.message : 'تعذر حفظ التقرير على الهاتف.'} قد يكون التقرير وصل للسيرفر قبل انقطاع الاتصال؛ راجع المكتب قبل إرساله مرة أخرى.`);
-        }
-      } else setError((e as Error).message);
+      setError(e instanceof Error ? e.message : 'تعذر حفظ التقرير أو إرساله.');
     } finally { setBusy(false); }
   }
 

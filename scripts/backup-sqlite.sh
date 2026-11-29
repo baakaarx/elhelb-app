@@ -14,12 +14,13 @@
 #   sudo cp scripts/backup-sqlite.sh /usr/local/bin/elhelp-backup && sudo chmod +x /usr/local/bin/elhelp-backup
 #   sudo crontab -e   # 30 2 * * * DB_PATH=/var/lib/elhelp/mandoub.db /usr/local/bin/elhelp-backup
 set -euo pipefail
+# The snapshot contains private data even before compression and verification.
+umask 077
 
 DB_PATH="${DB_PATH:-/var/lib/elhelp/mandoub.db}"
 BACKUP_DIR="${BACKUP_DIR:-/var/lib/elhelp/backups}"
 KEEP_DAYS="${KEEP_DAYS:-14}"
 STAMP="$(date +%Y-%m-%d_%H%M)"
-TARGET="$BACKUP_DIR/mandoub-$STAMP.db"
 
 if [ ! -f "$DB_PATH" ]; then
   echo "backup failed: no database at $DB_PATH" >&2
@@ -27,6 +28,12 @@ if [ ! -f "$DB_PATH" ]; then
 fi
 
 mkdir -p "$BACKUP_DIR"
+# Keep incomplete snapshots private and remove them on ordinary failure or termination.
+WORK_DIR="$(mktemp -d "$BACKUP_DIR/.mandoub-$STAMP.XXXXXX")"
+trap 'rm -rf -- "$WORK_DIR"' EXIT
+trap 'exit 1' HUP INT TERM
+TARGET="$WORK_DIR/snapshot.db"
+ARCHIVE="$BACKUP_DIR/mandoub-$STAMP-${WORK_DIR##*.}.db.gz"
 
 # Quoted heredoc: nothing here is expanded or re-quoted by the shell.
 DB_PATH="$DB_PATH" TARGET="$TARGET" node --input-type=module - <<'NODE'
@@ -59,7 +66,9 @@ try {
 }
 NODE
 
-chmod 600 "$TARGET"
-gzip -f "$TARGET"
+gzip "$TARGET"
+gzip -t "$TARGET.gz"
+# Atomic publication without overwriting a prior good backup, even on a name collision.
+ln "$TARGET.gz" "$ARCHIVE"
 find "$BACKUP_DIR" -name 'mandoub-*.db.gz' -mtime +"$KEEP_DAYS" -delete
-echo "backup written: $TARGET.gz ($(du -h "$TARGET.gz" | cut -f1))"
+echo "backup written: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"

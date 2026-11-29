@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, mkdirSync, chmodSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +38,7 @@ test('the nightly backup produces a file that opens and holds the data', () => {
 
     const files = readdirSync(backups).filter(name => name.endsWith('.db.gz'));
     assert.equal(files.length, 1, `expected one backup, found: ${files.join(', ') || 'none'}`);
+    assert.equal(statSync(join(backups, files[0])).mode & 0o777, 0o600);
 
     const copy = join(dir, 'restored.db');
     const restored = gunzipSync(readFileSync(join(backups, files[0])));
@@ -51,5 +52,34 @@ test('the nightly backup produces a file that opens and holds the data', () => {
       assert.equal((db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c, 1);
       assert.equal((db.prepare('SELECT COUNT(*) AS c FROM locations').get() as { c: number }).c, 1);
     } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('repeated backups never overwrite a previous archive', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mandoub-backup-repeat-'));
+  try {
+    const dbPath = join(dir, 'live.db'), backups = join(dir, 'backups');
+    const store = new Store(dbPath);
+    store.run("INSERT INTO users(id,name,email,password_hash,role,created_at) VALUES ('u-1','مهندس','repeat@test','x:y','rep',?)", Date.now());
+    store.close();
+    const script = fileURLToPath(new URL('../../scripts/backup-sqlite.sh', import.meta.url));
+    const bin = join(dir, 'bin'); mkdirSync(bin);
+    writeFileSync(join(bin, 'date'), '#!/bin/sh\necho 2026-01-01_0200\n'); chmodSync(join(bin, 'date'), 0o755);
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, DB_PATH: dbPath, BACKUP_DIR: backups, KEEP_DAYS: '14' };
+    execFileSync('bash', [script], { env, stdio: 'pipe' });
+    execFileSync('bash', [script], { env, stdio: 'pipe' });
+    const files = readdirSync(backups).filter(name => name.endsWith('.db.gz'));
+    assert.equal(files.length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a failed integrity or content check leaves no unverified database file behind', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mandoub-backup-fail-'));
+  try {
+    const dbPath = join(dir, 'empty.db'), backups = join(dir, 'backups');
+    const store = new Store(dbPath); store.close();
+    const script = fileURLToPath(new URL('../../scripts/backup-sqlite.sh', import.meta.url));
+    assert.throws(() => execFileSync('bash', [script], { env: { ...process.env, DB_PATH: dbPath, BACKUP_DIR: backups }, stdio: 'pipe' }));
+    assert.deepEqual(readdirSync(backups), []);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
