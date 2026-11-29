@@ -1,3 +1,5 @@
+import { dashboardReadWithDeadline, ReadTimeoutError } from './readDeadline';
+
 const TOKEN_KEY = 'mandoub.token';
 export const API_AUTH_REQUIRED_EVENT = 'mandoub:auth-required';
 export const API_SESSION_CHANGED_EVENT = 'mandoub:session-changed';
@@ -53,10 +55,12 @@ async function apiResponse(path: string, init: RequestInit = {}, fallbackMessage
       ? 'تعذر الاتصال بالسيرفر. ممكن يكون الطلب اتحفظ؛ راجع النتيجة قبل ما تكرره.'
       : 'تعذر الاتصال بالسيرفر. راجع الإنترنت وحاول تاني.', 0, 'NETWORK_ERROR');
   }
+  if (init.signal?.aborted) throw new DOMException('Request cancelled', 'AbortError');
   if (!entry && !stillCurrent()) throw stale();
   const isJson = (res.headers.get('content-type') || '').includes('application/json');
   if (!res.ok) {
     const body = isJson ? await res.json().catch(() => null) : null;
+    if (init.signal?.aborted) throw new DOMException('Request cancelled', 'AbortError');
     if (!entry && !stillCurrent()) throw stale();
     const code = typeof body?.code === 'string' ? body.code : undefined;
     const invalidSession = res.status === 401 || code === 'CLIENT_ROLE_MISMATCH';
@@ -71,11 +75,20 @@ async function apiResponse(path: string, init: RequestInit = {}, fallbackMessage
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const generation = sessionGeneration, token = getToken();
-  const res = await apiResponse(path, init);
-  const isJson = (res.headers.get('content-type') || '').includes('application/json');
-  const result = await (isJson ? res.json() : res.text());
-  if (!authEntry(path) && (generation !== sessionGeneration || token !== getToken())) throw stale();
-  return result as T;
+  const execute = async (signal?: AbortSignal) => {
+    const res = await apiResponse(path, signal ? { ...init, signal } : init);
+    const isJson = (res.headers.get('content-type') || '').includes('application/json');
+    const result = await (isJson ? res.json() : res.text());
+    if (!authEntry(path) && (generation !== sessionGeneration || token !== getToken())) throw stale();
+    return result as T;
+  };
+  const method = (init.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') return execute();
+  try { return await dashboardReadWithDeadline(signal => execute(signal), init.signal); }
+  catch (error) {
+    if (error instanceof ReadTimeoutError) throw new ApiError('انتهت مهلة تحميل البيانات. راجع الاتصال وحاول تاني.', 0, 'READ_TIMEOUT');
+    throw error;
+  }
 }
 
 /** Authenticated file download that shares the same 401/session handling as JSON requests. */
