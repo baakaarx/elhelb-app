@@ -1,10 +1,12 @@
-import { api, apiBlob, post, setToken, getToken } from './api';
+import { api, apiBlob, post, setToken, getToken, getSessionGeneration, clearBoundSession, ApiError } from './api';
 import type { User } from './types';
 
 /** `code` is the six-digit second factor, sent only on the second attempt. */
 export async function login(email: string, password: string, code?: string) {
+  const generation = getSessionGeneration(), token = getToken();
   const res = await post<{ token: string; expiresAt: number; user: User }>('/api/auth/login',
     code ? { email, password, code } : { email, password });
+  if (generation !== getSessionGeneration() || token !== getToken()) throw new ApiError('رد الدخول يخص جلسة سابقة؛ حاول مرة أخرى.', 0, 'STALE_SESSION_RESPONSE');
   setToken(res.token);
   return res.user;
 }
@@ -13,8 +15,12 @@ export async function me(): Promise<User | null> {
   try { return (await api<{ user: User }>('/api/auth/me')).user; }
   catch { return null; }
 }
-export async function logout() {
-  try { await post('/api/auth/logout', {}); } finally { setToken(null); }
+export async function logout(): Promise<boolean> {
+  const token = getToken(), generation = getSessionGeneration();
+  try { await post('/api/auth/logout', {}); } catch { /* local logout still works offline */ }
+  if (generation !== getSessionGeneration() || token !== getToken()) return false;
+  clearBoundSession();
+  return true;
 }
 export async function downloadDailyReportPdf(id: string, fileName: string) {
   const blob = await apiBlob(`/api/daily-reports/${id}/pdf`, {}, 'تعذر تنزيل التقرير. حاول مرة أخرى.');

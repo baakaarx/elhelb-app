@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { clockPeriod, normalizeDigits, parseClockInput, parseNumberText, type DayPeriod } from './format';
+import { reportDateValid, hasIncompleteVisit } from './dailyReportValidation';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { sendDailyReport } from './api';
@@ -20,9 +21,14 @@ const emptyVisit = (): DailyVisitInput => ({
  * installation's own timezone. Using a hard-coded zone here meant an engineer whose shift ran
  * past midnight could pick a date the server called "future" and have the whole report refused.
  */
-const todayIn = (timezone: string) => new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(Date.now());
-const dayName = (date: string, timezone: string) =>
-  new Intl.DateTimeFormat('ar-EG', { weekday: 'long', timeZone: timezone }).format(new Date(`${date}T12:00:00Z`));
+const todayIn = (timezone: string) => {
+  const parts = new Intl.DateTimeFormat('en-US', {timeZone: timezone, year:'numeric', month:'2-digit', day:'2-digit'}).formatToParts(Date.now());
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === type)?.value;
+  return `${part('year')}-${part('month')}-${part('day')}`;
+};
+// reportDate is already a calendar date, not a timestamp to convert through a timezone.
+const dayName = (date: string) =>
+  new Intl.DateTimeFormat('ar-EG', { weekday: 'long', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`));
 /** The server refuses a report with more than thirty visits; the form refuses it first. */
 const MAX_VISITS = 30;
 
@@ -42,7 +48,7 @@ export default function DailyReports({ user, onDone, timezone = 'Africa/Cairo' }
   const [busy, setBusy] = useState(false);
   const [openVisit, setOpenVisit] = useState(0);
   const dateValid = useMemo(
-    () => /^\d{4}-\d{2}-\d{2}$/.test(normalizeDigits(reportDate)) && normalizeDigits(reportDate) <= todayIn(timezone),
+    () => reportDateValid(reportDate, todayIn(timezone)),
     [reportDate, timezone],
   );
   const filled = visits.filter(v => v.customerName.trim().length >= 2).length;
@@ -54,6 +60,7 @@ export default function DailyReports({ user, onDone, timezone = 'Africa/Cairo' }
     if (engineerName.trim().length < 2) return 'اكتب اسم المهندس.';
     if (!dateValid) return 'التاريخ غير صحيح أو في المستقبل.';
     if (parseClockInput(leftAt, leftPeriod) === null || parseClockInput(returnedAt, returnedPeriod) === null) return 'اكتب الوقت بصيغة صحيحة مثل 08:30 أو 05:00.';
+    if (hasIncompleteVisit(visits)) return 'في زيارة فيها بيانات بدون اسم عميل صحيح؛ أكمل الاسم أو امسح بيانات الزيارة قبل الإرسال.';
     if (!filled) return 'أضف زيارة واحدة على الأقل مع اسم العميل / المزرعة.';
     if (visits.length > MAX_VISITS) return `التقرير بياخد ${MAX_VISITS} زيارة كحد أقصى — قسّم الباقي على تقرير تاني.`;
     if (signedName.trim().length < 2) return 'اكتب اسمك في خانة التوقيع.';
@@ -106,7 +113,7 @@ export default function DailyReports({ user, onDone, timezone = 'Africa/Cairo' }
       <Card>
         <Row style={{ justifyContent: 'space-between' }}>
           <Pill label={`${filled} زيارة جاهزة`} tone={filled ? 'mint' : 'warn'} />
-          <Text style={styles.datePreview}>{dateValid ? dayName(normalizeDigits(reportDate), timezone) : 'تاريخ غير صحيح'}</Text>
+          <Text style={styles.datePreview}>{dateValid ? dayName(normalizeDigits(reportDate)) : 'تاريخ غير صحيح'}</Text>
         </Row>
         <Field label="اسم المهندس" value={engineerName} onChangeText={setEngineerName} />
         <Field label="التاريخ (YYYY-MM-DD)" value={reportDate} onChangeText={setReportDate} keyboardType="numbers-and-punctuation" style={styles.ltr} />

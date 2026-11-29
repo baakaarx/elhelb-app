@@ -61,3 +61,12 @@ test('confirmation requires the matching order and quantities, not just HTTP 200
   assert.equal(isConfirmedOrderResponse(order, { ...response, order: { ...response.order, status: 'draft' } }), false);
   assert.equal(isConfirmedOrderResponse(order, { ...response, order: { ...response.order, lines: [{ productId: 'product-1', qty: 4, notes: '' }] } }), false);
 });
+
+test('confirmation checks the linked visit before removing a saved order',()=>{
+ const linked={...order,visitId:'visit-1'};
+ assert.equal(isConfirmedOrderResponse(linked,{...response,order:{...response.order,visitId:'visit-1'}}),true);
+ assert.equal(isConfirmedOrderResponse(linked,{...response,order:{...response.order,visitId:'another-visit'}}),false);
+ assert.equal(isConfirmedOrderResponse(linked,response),false);
+ assert.equal(isConfirmedOrderResponse(order,{...response,order:{...response.order,visitId:'visit-1'}}),false);
+ assert.equal(isConfirmedOrderResponse(order,{...response,order:{...response.order,visitId:null}}),true);
+});

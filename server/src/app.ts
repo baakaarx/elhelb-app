@@ -2266,14 +2266,13 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!row) return undefined;
     const withPrices = audience === 'office';
     const shaped: Record<string, any> = {
-      id: row.id, customerId: row.customerId, status: row.status, sold:Boolean(row.sold), notes: row.notes,
+      id: row.id, customerId: row.customerId, visitId: row.visitId ?? null, status: row.status, sold:Boolean(row.sold), notes: row.notes,
       recommendation: row.recommendation,
       customerName: row.customerName, recordedOffline: Boolean(row.recordedOffline),
       createdAt: row.createdAt, sentAt: row.sentAt ?? null,
       lines: orderLineRows(id, false),
     };
     if (withPrices) {
-      shaped.visitId = row.visitId ?? null;
       shaped.customerPhone = row.customerPhone;
       shaped.customerActive = Boolean(row.customerActive);
       shaped.customerTierId = row.customerTierId ?? null;

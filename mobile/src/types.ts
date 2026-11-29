@@ -185,6 +185,7 @@ export interface OrderInput {
 /** اللي بيرجع للتليفون: أصناف وكميات وحالة بس — مفيش سعر ولا إجمالي على شاشة المندوب. */
 export interface OrderView {
   id: string;
+  visitId?: string | null;
   sold: boolean;
   status: 'draft' | 'sent' | 'priced';
   notes: string;
