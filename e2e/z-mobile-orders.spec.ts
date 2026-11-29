@@ -41,6 +41,6 @@ test('المندوب يسجل طلبية من التطبيق من غير تقا�
   await expect(managerTab.locator('em.badge')).toHaveText(new Intl.NumberFormat('ar-EG').format(initialBadge + 1));
   await expect(manager.locator('.order-card').filter({ hasText: 'مزرعة النور' })).toBeVisible();
   await page.getByRole('tab', { name: 'حسابي' }).click();
-  await expect(page.getByText(/الطلبيات تفضل محفوظة لحد حذف الحساب/)).toBeVisible();
+  await expect(page.getByText(/الطلبيات التي وصلت للسيرفر واسم المهندس المسجل عليها تفضل محفوظة حتى بعد حذف الحساب/)).toBeVisible();
   await manager.close();
 });

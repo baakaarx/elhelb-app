@@ -69,8 +69,8 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     const warehouses=store.all('SELECT id,name FROM warehouses WHERE id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1) ORDER BY name COLLATE NOCASE,id');
     const reps=store.all("SELECT id,name,region FROM users WHERE role='rep' AND active=1 ORDER BY name COLLATE NOCASE,id");
     const prices=store.all('SELECT product_id AS productId,tier_id AS tierId,price FROM product_prices');
-    const orders=store.all(`SELECT o.id,o.customer_id AS customerId,c.name AS customerName,o.status,o.notes,o.recommendation,o.total,o.sent_at AS sentAt,o.priced_at AS pricedAt,u.name AS repName
-      FROM orders o JOIN customers c ON c.id=o.customer_id JOIN users u ON u.id=o.user_id WHERE o.status IN ('sent','priced') AND c.active=1
+    const orders=store.all(`SELECT o.id,o.customer_id AS customerId,c.name AS customerName,o.status,o.notes,o.recommendation,o.total,o.sent_at AS sentAt,o.priced_at AS pricedAt,COALESCE(u.name,o.rep_name_snapshot) AS repName
+      FROM orders o JOIN customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.user_id WHERE o.status IN ('sent','priced') AND c.active=1
       AND NOT EXISTS (SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) ORDER BY o.sent_at,o.id`);
     const pendingOrders=orders.map(order=>({...order,lines:store.all('SELECT product_id AS productId,product_name AS name,unit,unit_size AS unitSize,qty,price,notes FROM order_lines WHERE order_id=? ORDER BY position',order.id)}));
     const tiers=store.all('SELECT id,name,active FROM price_tiers ORDER BY position,name COLLATE NOCASE');
@@ -312,13 +312,13 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
         if (!exact(data.paid,100)) throw Error('PRECISION');
         let lines: {productId:string;qty:number;price:number;name:string;unit:string;unitSize:string}[]=[];
         let pricedOrderTotal: number | undefined;
-        let saleRep: {id:string;name:string} | null=null;
+        let saleRep: {id:string|null;name:string} | null=null;
         if (data.orderId) {
           if(data.repId) throw Error('ORDER');
-          const order=store.get("SELECT o.id,o.status,o.customer_id,o.total,o.user_id,o.recommendation,u.name AS rep_name FROM orders o JOIN users u ON u.id=o.user_id WHERE o.id=? AND o.status IN ('sent','priced')",data.orderId);
+          const order=store.get("SELECT o.id,o.status,o.customer_id,o.total,o.user_id,o.recommendation,COALESCE(u.name,o.rep_name_snapshot) AS rep_name FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.id=? AND o.status IN ('sent','priced')",data.orderId);
           if(!order || order.customer_id!==data.customerId) throw Error('ORDER');
           if(store.get('SELECT id FROM office_sales_v1 WHERE order_id=?',data.orderId)) throw Error('ORDER_SOLD');
-          saleRep={id:String(order.user_id),name:String(order.rep_name)};
+          saleRep={id:order.user_id === null ? null : String(order.user_id),name:String(order.rep_name)};
           const recommended=store.all('SELECT product_id AS productId,qty,price,product_name AS name,unit,unit_size AS unitSize FROM order_lines WHERE order_id=? ORDER BY position',data.orderId);
           if (order.status === 'sent' && String(order.recommendation).trim() && recommended.length === 0) {
             // Free text is never parsed into a product or a quantity. The office explicitly
@@ -381,7 +381,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
           store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),data.id,line.productId,line.name,line.unit,line.unitSize,line.qtyMilli,line.priceCents,line.amount);
           store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES(?,'out',?,?,NULL,?,?,?,?,?)",randomUUID(),line.productId,data.warehouseId,line.qtyMilli,`صرف للفاتورة رقم ${invoiceNumber}`,actor.id,actor.name,now);
         }
-        if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=?',now,data.orderId);
+        if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=? AND user_id IS NOT NULL',now,data.orderId);
         store.audit(actor.id,'sales.confirm',{saleId:data.id,customerId:data.customerId,orderId:data.orderId??null});
       });
     } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_CHANGED','ORDER_LINES','ORDER_SOLD','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }

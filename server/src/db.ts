@@ -387,7 +387,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS orders (
         id TEXT PRIMARY KEY,
         -- Who agreed it, kept beside the customer because «مين قال للمزارع الكمية دي؟» gets asked.
-        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        rep_name_snapshot TEXT NOT NULL DEFAULT '',
         -- RESTRICT, never CASCADE: an order is money-talk, and deleting a customer must not quietly un-make
         -- a promise the company made to him. The office stops the row instead, and the sentence it is
         -- refused with names what is holding him.
@@ -593,6 +594,9 @@ export class Store {
     if (ownOrderShape && !orderColumns.has('recommendation')) {
       this.db.exec("ALTER TABLE orders ADD COLUMN recommendation TEXT NOT NULL DEFAULT ''");
     }
+    if (ownOrderShape) {
+      try { this.preserveOrdersOnAccountDeletion(); } catch (error) { this.db.close(); throw error; }
+    }
     if (!this.all('PRAGMA table_info(users)').some(column => column.name === 'access_scope')) {
       throw new Error('تعذر إضافة صلاحيات حساب المخازن؛ السيرفر لن يعمل قبل إصلاح قاعدة البيانات.');
     }
@@ -641,6 +645,35 @@ export class Store {
    * warning somebody notices: it is a server that never starts. So the mismatch is logged with the
    * column it is about, and the installation keeps serving.
    */
+  /** Rebuild the recognized legacy orders schema atomically; child tables keep their references. */
+  private preserveOrdersOnAccountDeletion() {
+    this.db.exec('PRAGMA foreign_keys=OFF');
+    try {
+      this.transaction(() => {
+        const columns = this.all('PRAGMA table_info(orders)');
+        const user = columns.find(c => c.name === 'user_id');
+        const fk = this.all('PRAGMA foreign_key_list(orders)').find(f => f.from === 'user_id');
+        if (!user || !fk || fk.table !== 'users') throw new Error('Cannot safely migrate the orders account reference.');
+        if (Number(user.notnull) !== 0 || String(fk.on_delete).toUpperCase() !== 'SET NULL') {
+          const original = String(this.get("SELECT sql FROM sqlite_master WHERE type='table' AND name='orders'")?.sql ?? '');
+          const columnPattern = /user_id\s+TEXT\s+NOT NULL\s+REFERENCES\s+users\s*\(\s*id\s*\)\s+ON\s+DELETE\s+CASCADE/i;
+          const namePattern = /^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`\[]?orders["`\]]?/i;
+          if (!columnPattern.test(original) || !namePattern.test(original)) throw new Error('Unknown orders schema: refusing unsafe migration.');
+          const before = this.all('PRAGMA foreign_key_check').map(r => JSON.stringify(r)).sort().join('\n');
+          const objects = this.all("SELECT sql FROM sqlite_master WHERE tbl_name='orders' AND type IN ('index','trigger') AND sql IS NOT NULL ORDER BY type,name").map(r => String(r.sql));
+          this.db.exec(original.replace(namePattern, 'CREATE TABLE orders_preserve_migration_v1').replace(columnPattern, 'user_id TEXT REFERENCES users(id) ON DELETE SET NULL'));
+          this.db.exec('INSERT INTO orders_preserve_migration_v1 SELECT * FROM orders');
+          this.db.exec('DROP TABLE orders; ALTER TABLE orders_preserve_migration_v1 RENAME TO orders');
+          for (const sql of objects) this.db.exec(sql);
+          const after = this.all('PRAGMA foreign_key_check').map(r => JSON.stringify(r)).sort().join('\n');
+          if (before !== after) throw new Error('Orders migration would change foreign key integrity.');
+        }
+        if (!this.all('PRAGMA table_info(orders)').some(c => c.name === 'rep_name_snapshot')) {
+          this.db.exec("ALTER TABLE orders ADD COLUMN rep_name_snapshot TEXT NOT NULL DEFAULT ''");
+        }
+      });
+    } finally { this.db.exec('PRAGMA foreign_keys=ON'); }
+  }
   private ensureIndexes() {
     const defs: Array<{ table: string; index: string; stmt: string; needs: string[] }> = [
       { table: 'visits', index: 'visits_customer', stmt: 'CREATE INDEX IF NOT EXISTS visits_customer ON visits(customer_id)', needs: ['customer_id'] },
