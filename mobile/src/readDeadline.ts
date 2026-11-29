@@ -1,4 +1,4 @@
-/** Bound reads even when the platform's fetch ignores abort; no write is retried or timed out here. */
+/** Bound an operation even when fetch ignores abort; callers decide which writes are safe to time out. */
 export async function readWithDeadline<T>(work: (signal: AbortSignal) => Promise<T>, milliseconds = 30_000): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;

@@ -37,3 +37,18 @@ test('a read with headers but a stalled body still times out',async()=>{
   const c=load(async()=>({ok:true,status:200,headers:new Headers({'content-type':'application/json'}),json:()=>new Promise(()=>{})} as unknown as Response));
   await assert.rejects(c.module.exports.get('/api/example'),(e:any)=>e.status===0);
 });
+
+test('an order timeout is uncertain, keeps the original ID for its outbox caller, and ignores late 401',async()=>{
+  let release!:(r:Response)=>void;let calls=0;let sent:any;
+  const c=load(async (_url, init)=>{calls++;sent=JSON.parse(String(init?.body));return new Promise<Response>(resolve=>{release=resolve;});});
+  const order={id:'order-123',customerId:'customer',notes:'',recommendation:'recommended',lines:[],send:true};
+  const error=await c.module.exports.createOrder(order).catch((e:unknown)=>e);
+  assert.equal(error.status,0);assert.match(error.message,/قد تكون العملية وصلت/);assert.equal(calls,1);assert.equal(sent.id,order.id);
+  release(new Response('{"error":"expired"}',{status:401,headers:{'content-type':'application/json'}}));
+  await new Promise(resolve=>setTimeout(resolve,10));assert.equal(c.__token,'saved-token');
+});
+
+test('other write endpoints are not opted into the order deadline',async()=>{
+  let calls=0;const c=load(async()=>{calls++;await new Promise(resolve=>setTimeout(resolve,30));return new Response('{"ok":true}',{headers:{'content-type':'application/json'}});});
+  const result=await c.module.exports.stopShift();assert.equal(result.ok,true);assert.equal(calls,1);
+});
