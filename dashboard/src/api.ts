@@ -1,5 +1,9 @@
 const TOKEN_KEY = 'mandoub.token';
 export const API_AUTH_REQUIRED_EVENT = 'mandoub:auth-required';
+export const API_SESSION_CHANGED_EVENT = 'mandoub:session-changed';
+let boundToken: string | null | undefined;
+let sessionGeneration = 0;
+export const getSessionGeneration = () => sessionGeneration;
 
 export class ApiError extends Error {
   status: number;
@@ -11,10 +15,28 @@ export const getToken = () => localStorage.getItem(TOKEN_KEY);
 export const setToken = (token: string | null) => {
   if (token) localStorage.setItem(TOKEN_KEY, token);
   else localStorage.removeItem(TOKEN_KEY);
+  boundToken = token; sessionGeneration++;
 };
+/** End this tab's session without deleting a newer token installed in another tab. */
+export const clearBoundSession = () => {
+  if (boundToken !== undefined && getToken() === boundToken) localStorage.removeItem(TOKEN_KEY);
+  boundToken = null; sessionGeneration++;
+};
+export const unbindSession = () => { boundToken = null; sessionGeneration++; };
+const stale = () => new ApiError('الرد يخص جلسة سابقة؛ راجع النتيجة قبل تكرار العملية.', 0, 'STALE_SESSION_RESPONSE');
+const authEntry = (path: string) => path.startsWith('/api/auth/login') || path.startsWith('/api/auth/oauth');
 
 async function apiResponse(path: string, init: RequestInit = {}, fallbackMessage = 'فشل الطلب'): Promise<Response> {
-  const token = getToken();
+  const entry = authEntry(path);
+  const stored = getToken();
+  if (!entry && boundToken === undefined) boundToken = stored;
+  if (!entry && stored !== boundToken) {
+    if (typeof window !== 'undefined') window.dispatchEvent(new Event(API_SESSION_CHANGED_EVENT));
+    throw new ApiError('الجلسة اتغيرت في تبويب آخر. سجّل الدخول من جديد قبل المتابعة.', 0, 'SESSION_CHANGED');
+  }
+  const token = entry ? null : boundToken ?? null;
+  const generation = sessionGeneration;
+  const stillCurrent = () => generation === sessionGeneration && getToken() === token;
   const headers = new Headers(init.headers);
   headers.set('Accept', 'application/json');
   if (token) headers.set('X-Mandoub-Token', token);
@@ -24,22 +46,23 @@ async function apiResponse(path: string, init: RequestInit = {}, fallbackMessage
   try {
     res = await fetch(path, { ...init, headers, credentials: 'include', cache: 'no-store' });
   } catch (error) {
+    if (!entry && !stillCurrent()) throw stale();
     if (error instanceof Error && error.name === 'AbortError') throw error;
     const changesData = init.method && !['GET', 'HEAD'].includes(init.method.toUpperCase()) && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/oauth');
     throw new ApiError(changesData
       ? 'تعذر الاتصال بالسيرفر. ممكن يكون الطلب اتحفظ؛ راجع النتيجة قبل ما تكرره.'
       : 'تعذر الاتصال بالسيرفر. راجع الإنترنت وحاول تاني.', 0, 'NETWORK_ERROR');
   }
+  if (!entry && !stillCurrent()) throw stale();
   const isJson = (res.headers.get('content-type') || '').includes('application/json');
   if (!res.ok) {
     const body = isJson ? await res.json().catch(() => null) : null;
+    if (!entry && !stillCurrent()) throw stale();
     const code = typeof body?.code === 'string' ? body.code : undefined;
     const invalidSession = res.status === 401 || code === 'CLIENT_ROLE_MISMATCH';
-    if (invalidSession) {
-      setToken(null);
-      // A bad password/ID token is an ordinary login error, not an expired dashboard session.
-      const authEntryPoint = path.startsWith('/api/auth/login') || path.startsWith('/api/auth/oauth');
-      if (!authEntryPoint && typeof window !== 'undefined') window.dispatchEvent(new Event(API_AUTH_REQUIRED_EVENT));
+    if (invalidSession && !entry) {
+      clearBoundSession();
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event(API_AUTH_REQUIRED_EVENT));
     }
     throw new ApiError(body?.error || `${fallbackMessage} (${res.status})`, res.status, code);
   }
@@ -47,14 +70,20 @@ async function apiResponse(path: string, init: RequestInit = {}, fallbackMessage
 }
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const generation = sessionGeneration, token = getToken();
   const res = await apiResponse(path, init);
   const isJson = (res.headers.get('content-type') || '').includes('application/json');
-  return (isJson ? res.json() : res.text()) as Promise<T>;
+  const result = await (isJson ? res.json() : res.text());
+  if (!authEntry(path) && (generation !== sessionGeneration || token !== getToken())) throw stale();
+  return result as T;
 }
 
 /** Authenticated file download that shares the same 401/session handling as JSON requests. */
 export async function apiBlob(path: string, init: RequestInit = {}, fallbackMessage = 'فشل الطلب'): Promise<Blob> {
-  return (await apiResponse(path, init, fallbackMessage)).blob();
+  const generation = sessionGeneration, token = getToken();
+  const blob = await (await apiResponse(path, init, fallbackMessage)).blob();
+  if (!authEntry(path) && (generation !== sessionGeneration || token !== getToken())) throw stale();
+  return blob;
 }
 
 export const post = <T>(path: string, body: unknown) => api<T>(path, { method: 'POST', body: JSON.stringify(body) });

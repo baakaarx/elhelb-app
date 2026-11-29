@@ -244,6 +244,7 @@ test('an order outlives the GPS trail it was written in', async () => {
   const mismatched = await createOrder(repA, { visitId, customerId: anotherCustomer });
   assert.equal(mismatched.status, 400, 'زيارة عميل آخر لا تُربط بالطلبية');
   const order = await createOrder(repA, { visitId });
+  assert.equal(order.body.order.visitId,visitId,'the engineer can verify the linked visit before clearing the saved order');
   assert.equal(order.status, 201);
   const blockedDelete = await client.delete(`/api/customers/${anotherCustomer}`).set(admin);
   assert.equal(blockedDelete.status, 200);

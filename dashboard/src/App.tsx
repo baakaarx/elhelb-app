@@ -2,7 +2,7 @@ import { useReveal } from './useReveal';
 import DashboardIcon from './DashboardIcon';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { io, type Socket } from 'socket.io-client';
-import { API_AUTH_REQUIRED_EVENT, ApiError, api, del, getToken, patch, post, setToken } from './api';
+import { API_AUTH_REQUIRED_EVENT, API_SESSION_CHANGED_EVENT, ApiError, api, clearBoundSession, unbindSession, del, getToken, getSessionGeneration, patch, post } from './api';
 import { dateTimeText, localDay, localDateText, timeText } from './dates';
 import { ago, durationText, formatNumber, isManager, logout, me } from './session';
 import Login from './Login';
@@ -115,8 +115,8 @@ export default function App() {
     }
   }, []);
   useEffect(() => () => { if (audioRef.current) void audioRef.current.close(); }, []);
-  const clearSession = useCallback(() => {
-    setToken(null);
+  const clearSession = useCallback((preserveToken = false) => {
+    if (preserveToken) unbindSession(); else clearBoundSession();
     liveRef.current = false;
     setUser(null);
     setOverview(null);
@@ -159,10 +159,24 @@ export default function App() {
     return () => { document.removeEventListener('invalid', explainInvalid, true); document.removeEventListener('input', clearValidity, true); document.removeEventListener('change', clearValidity, true); };
   }, []);
   useEffect(() => {
-    window.addEventListener(API_AUTH_REQUIRED_EVENT, clearSession);
-    return () => window.removeEventListener(API_AUTH_REQUIRED_EVENT, clearSession);
+    const expired = () => clearSession();
+    const changed = () => clearSession(true);
+    window.addEventListener(API_AUTH_REQUIRED_EVENT, expired);
+    window.addEventListener(API_SESSION_CHANGED_EVENT, changed);
+    return () => { window.removeEventListener(API_AUTH_REQUIRED_EVENT, expired); window.removeEventListener(API_SESSION_CHANGED_EVENT, changed); };
   }, [clearSession]);
-  useEffect(() => { me().then(setUser).catch(() => setUser(null)); }, []);
+  useEffect(() => {
+    if (!user) return;
+    const changed = (event: StorageEvent) => { if (event.key === 'mandoub.token' && event.oldValue !== event.newValue) clearSession(true); };
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, [user, clearSession]);
+  useEffect(() => {
+    let active = true; const generation = getSessionGeneration();
+    void me().then(value => { if (active && generation === getSessionGeneration()) setUser(value); })
+      .catch(() => { if (active && generation === getSessionGeneration()) setUser(null); });
+    return () => { active = false; };
+  }, []);
   useEffect(() => { const timer = setInterval(() => setClock(Date.now()), 5000); return () => clearInterval(timer); }, []);
 
   const refresh = useCallback(async () => {
@@ -345,7 +359,7 @@ export default function App() {
   if (!isManager(user)) return <EngineerOnlyNotice />;
   if (user.accessScope === 'warehouse') return <div className="app warehouse-app"><main className="content">
     <header className="topbar"><div><h1>المخازن</h1><p className="muted small">{user.name}</p></div>
-      <button className="btn ghost sm" onClick={async () => { try { await logout(); } catch {} clearSession(); }}>خروج</button></header>
+      <button className="btn ghost sm" onClick={async () => { if (await logout()) clearSession(); }}>خروج</button></header>
     <Warehouses userId={user.id} />
   </main></div>;
 
@@ -386,8 +400,7 @@ export default function App() {
             <button className="btn ghost sm" type="button" onClick={() => void enableOrderSound()}>{soundOn ? 'إيقاف صوت الطلبيات' : 'تفعيل صوت الطلبيات'}</button>
             <button className="btn ghost sm refresh-button" onClick={() => refresh()}><DashboardIcon name="refresh" /> تحديث</button>
             <button className="btn ghost sm" onClick={async () => {
-              try { await logout(); } catch { /* Local logout still wins if the API is unreachable. */ }
-              clearSession();
+              if (await logout()) clearSession();
             }}>خروج</button>
           </div>
         </header>
@@ -534,7 +547,7 @@ export default function App() {
  * the engineer client at /app; this manager dashboard never transfers the session there.
  */
 function EngineerOnlyNotice() {
-  useEffect(() => { setToken(null); }, []);
+  useEffect(() => { clearBoundSession(); }, []);
   return (
     <div className="boot redirect" role="alert">
       <div>
@@ -896,7 +909,6 @@ function DeleteAccountPanel({ user, onDeleted }: { user: User; onDeleted: () => 
     setBusy(true); setError(null);
     try {
       await api('/api/me', { method: 'DELETE', body: JSON.stringify({ confirm: true, email: user.email }) });
-      setToken(null);
       onDeleted();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'تعذر حذف الحساب.');
