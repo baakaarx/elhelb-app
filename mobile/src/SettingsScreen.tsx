@@ -1,9 +1,10 @@
-import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Platform, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
-import { useEffect, useState } from 'react';
-import { API_BASE, changeMyPassword, deleteMyAccount, pushStatus } from './api';
+import { useEffect, useRef, useState } from 'react';
+import { API_BASE, changeMyPassword, deleteMyAccount, getSessionGeneration, pushStatus } from './api';
 import { disablePushNotifications, enablePushNotifications, notificationPermission } from './push';
 import { flushOutbox } from './reports';
+import { deleteAccountAfterSync } from './accountDeletion';
 import { colors, fonts, space } from './theme';
 import { Body, Button, Card, Heading, Pill, Row, SectionTitle } from './ui';
 import type { User } from './types';
@@ -21,6 +22,9 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
   const [changing, setChanging] = useState(false);
   const [confirmEmail, setConfirmEmail] = useState('');
   const [deleting, setDeleting] = useState(false);
+  const deletingRef = useRef(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [allowOverride, setAllowOverride] = useState(false);
   // Typing the account address is the confirmation step: the stores require a real in-app
   // deletion path, and an accidental tap must never erase a field engineer's history.
   const canDelete = !deleting && confirmEmail.trim().toLowerCase() === user.email.toLowerCase();
@@ -77,27 +81,46 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
     } finally { setPushBusy(false); }
   }
 
-  async function eraseAccount() {
-    setDeleting(true);
+  async function eraseAccount(allowUnverified = false) {
+    if (deletingRef.current) return;
+    deletingRef.current = true; setDeleting(true); setDeleteError(''); setAllowOverride(false);
+    let requested = false;
+    const generation = getSessionGeneration();
     try {
-      await deleteMyAccount(user.email);
-      // The app-level callback stops the tracker before clearing its queue, so a final GPS
-      // callback cannot recreate local data after account deletion.
-      await onDeleted();
+      await deleteAccountAfterSync({
+        sync: () => flushOutbox(user.id),
+        allowUnverified,
+        erase: () => {
+          if (generation !== getSessionGeneration()) throw new Error('الجلسة اتغيرت؛ لم نطلب حذف الحساب.');
+          requested = true;
+          return deleteMyAccount(user.email);
+        },
+        after: async () => {
+          // A late response from the previous session must not sign out a newer user.
+          if (generation !== getSessionGeneration()) return;
+          await onDeleted();
+        },
+      });
     } catch (error) {
-      Alert.alert('تعذر حذف الحساب', error instanceof Error ? error.message : 'حاول مرة أخرى.');
-    } finally { setDeleting(false); }
+      setDeleteError(requested
+        ? 'تعذر التأكد من نتيجة الحذف أو تنظيف الجلسة. قد يكون الحساب اتحذف؛ راجع المكتب قبل إعادة المحاولة ولا تمسح بيانات التطبيق.'
+        : error instanceof Error ? error.message : 'تعذر التحقق من البيانات. راجع المكتب.');
+      if (!requested) setAllowOverride(true);
+    } finally { deletingRef.current = false; setDeleting(false); }
   }
 
-  function askConfirmDelete() {
-    Alert.alert(
-      'حذف الحساب نهائيًا',
-      'هيتحذف حسابك والموقع والورديات والزيارات والتقارير القديمة. الطلبيات اللي وصلت للسيرفر واسم المهندس المسجل عليها والفواتير تفضل محفوظة. البيانات المعلقة على الهاتف قد تضيع؛ زامن وراجع المكتب أولًا. الحذف نهائي.',
-      [
-        { text: 'إلغاء', style: 'cancel' },
-        { text: 'حذف نهائي', style: 'destructive', onPress: () => void eraseAccount() },
-      ],
-    );
+  function askConfirmDelete(allowUnverified = false) {
+    const message = allowUnverified
+      ? 'البيانات قد تكون غير متزامنة أو غير قابلة للقراءة. بعد حذف الحساب لن يمكن إرسال بياناته بنفس الحساب وقد تحتاج مساعدة لاسترجاعها. لن نمسح الطابور من الجهاز. هل تريد الحذف رغم ذلك؟'
+      : 'هيتحذف حسابك والموقع والورديات والزيارات والتقارير القديمة. الطلبيات اللي وصلت للسيرفر واسم المهندس المسجل عليها والفواتير تفضل محفوظة. هنتأكد من المزامنة أولًا، لكن بيانات قد تصل أثناء الحذف وتبقى على الجهاز دون إمكانية إرسالها بنفس الحساب. الحذف نهائي.';
+    if (Platform.OS === 'web') {
+      if (window.confirm(message)) void eraseAccount(allowUnverified);
+      return;
+    }
+    Alert.alert('حذف الحساب نهائيًا', message, [
+      { text: 'إلغاء', style: 'cancel' },
+      { text: 'حذف نهائي', style: 'destructive', onPress: () => void eraseAccount(allowUnverified) },
+    ]);
   }
 
   // The manager hands out the first password, so the owner needs a way to replace it without
@@ -234,7 +257,7 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
       <Card>
         <SectionTitle title="حذف الحساب" action={<Pill label="نهائي" tone="warn" />} />
         <Body muted>
-          حذف الحساب يمسح الموقع والورديات والزيارات والتقارير القديمة ويلغي الجلسات. الطلبيات التي وصلت للسيرفر واسم المهندس المسجل عليها والفواتير تفضل محفوظة. زامن البيانات المعلقة وراجع المكتب أولًا؛ الحذف قد يمحو البيانات غير المتزامنة من الهاتف.
+          حذف الحساب يمسح الموقع والورديات والزيارات والتقارير القديمة ويلغي الجلسات. الطلبيات التي وصلت للسيرفر واسم المهندس المسجل عليها والفواتير تفضل محفوظة. نحاول مزامنة البيانات قبل طلب الحذف. البيانات التي تبقى على الجهاز بعد الحذف لا يمكن إرسالها بنفس الحساب وقد تحتاج مساعدة لاسترجاعها؛ لا تمسح بيانات التطبيق وراجع المكتب.
           اكتب بريدك للتأكيد، أو راسل مسؤول الخصوصية لو محتاج مساعدة.
         </Body>
         <TextInput
@@ -249,12 +272,14 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
           style={styles.confirmInput}
           accessibilityLabel="تأكيد البريد الإلكتروني"
         />
+        {deleteError ? <Text accessibilityRole="alert" style={{ color: colors.danger, textAlign: 'right' }}>{deleteError}</Text> : null}
+        {allowOverride ? <Button variant="soft" label="حذف رغم تعذر المزامنة" disabled={!canDelete} onPress={() => askConfirmDelete(true)} /> : null}
         <Button
           variant="danger"
           label={deleting ? 'جارٍ الحذف…' : 'حذف حسابي نهائيًا'}
           disabled={!canDelete}
           loading={deleting}
-          onPress={askConfirmDelete}
+          onPress={() => askConfirmDelete()}
         />
       </Card>
 

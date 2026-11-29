@@ -68,9 +68,9 @@ export async function enqueueOrder(order: import('./types').OrderInput & { recor
   await addOutboxItem('order', order, userId);
 }
 
-/** Account erasure must never clear a different account's pending work. */
-export async function clearOutboxForDeletedUser(userId: string): Promise<boolean> {
-  return (await outbox()).clearOwned(userId, await getOutboxOwner());
+/** Inspect after deletion; never erase work that may have arrived during the request. */
+export async function countPendingOutbox(): Promise<number> {
+  return (await (await outbox()).snapshot(await getOutboxOwner(), 0)).count;
 }
 
 /** Fast local ownership check used before opening or resuming a shift; it does no network work. */
