@@ -416,3 +416,27 @@ test('customer pages detect changes before advancing and retain legacy access', 
  const legacy=await client.get('/api/customers').query({q:tag,limit:2,offset:0}).set(admin);
  assert.equal(legacy.status,200); assert.equal(legacy.body.customers.length,2);
 });
+
+test('customer paging revisions notice related visit, engineer and tier changes', async () => {
+ const rep=await makeRep('revision-owner');
+ const customer=await book({name:`revision ${randomUUID()}`,repId:rep.id});
+ assert.equal(customer.status,201);
+ const id=customer.body.customer.id;
+ const page=async()=>client.get('/api/customers').query({limit:1}).set(admin);
+ async function changed(mutate:()=>void) {
+   const before=await page(); mutate();
+   const next=await client.get('/api/customers').query({limit:1,offset:1,revision:before.body.revision}).set(admin);
+   assert.equal(next.status,409,JSON.stringify(next.body)); assert.equal(next.body.code,'CUSTOMERS_CHANGED');
+ }
+ await changed(()=>store.run('UPDATE users SET name=? WHERE id=?','اسم جديد',rep.id));
+ const visit=randomUUID(), now=Date.now();
+ await changed(()=>store.run("INSERT INTO visits(id,user_id,customer_id,customer_name,purpose,status,checked_in_at,created_at) VALUES(?,?,?,?,?,'open',?,?)",visit,rep.id,id,'زيارة','visit',now,now));
+ await changed(()=>store.run("UPDATE visits SET status='closed',checked_out_at=? WHERE id=?",now,visit));
+ await changed(()=>store.run('DELETE FROM visits WHERE id=?',visit));
+ const before=await page(); store.run('UPDATE users SET last_seen=? WHERE id=?',now,rep.id);
+ assert.equal((await page()).body.revision,before.body.revision,'GPS last_seen updates must not invalidate the customer list');
+ const tier=await client.post('/api/price-tiers').set(admin).send({name:`Tier ${randomUUID()}`});
+ assert.equal(tier.status,201,JSON.stringify(tier.body));
+ assert.equal((await client.patch(`/api/customers/${id}`).set(admin).send({priceTierId:tier.body.tier.id})).status,200);
+ await changed(()=>store.run('UPDATE price_tiers SET name=? WHERE id=?','اسم سعر معدل',tier.body.tier.id));
+});

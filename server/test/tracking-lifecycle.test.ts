@@ -10,7 +10,7 @@ const mocks: Record<string,string> = {
  'expo-battery': `export async function getBatteryLevelAsync(){if(globalThis.__track.delayBattery) await new Promise(resolve=>globalThis.__track.releaseBattery=resolve);return 1}`,
  'expo-location': `export const Accuracy={High:1}; export const watchPositionAsync=(_opts,callback)=>new Promise(resolve=>{globalThis.__track.callback=callback;globalThis.__track.release=()=>{globalThis.__track.watcher=true;resolve({remove(){globalThis.__track.watcher=false}})}}); export const getForegroundPermissionsAsync=async()=>({status:'granted'}); export const getBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const requestForegroundPermissionsAsync=getForegroundPermissionsAsync; export const requestBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const hasStartedLocationUpdatesAsync=async()=>globalThis.__track.background; export const startLocationUpdatesAsync=async()=>{globalThis.__track.background=true}; export const stopLocationUpdatesAsync=async()=>{globalThis.__track.background=false}`,
  'expo-task-manager': `export const isTaskDefined=()=>false;export const defineTask=(_,fn)=>{globalThis.__task=fn}`,
- './storage': `export async function setActiveShift(id){if(id===null && globalThis.__track.delayStop) await new Promise(resolve=>{globalThis.__track.releaseStop=resolve}); globalThis.__track.shift=id} export async function getActiveShift(){return globalThis.__track.shift} export async function getActiveUserId(){return globalThis.__track.owner}`,
+ './storage': `export async function setActiveShift(id){if(id===null && globalThis.__track.delayStop) await new Promise(resolve=>{globalThis.__track.releaseStop=resolve}); globalThis.__track.shift=id} export async function getActiveShift(){return globalThis.__track.shift} export async function getActiveUserId(){return globalThis.__track.owner} export async function getTrackingBinding(){return globalThis.__track.binding} export async function setTrackingBinding(binding){if(globalThis.__track.failBinding)throw Error('binding storage failed');globalThis.__track.binding=binding}`,
  './reports': `export async function enqueueLocation(point,owner){await Promise.resolve();globalThis.__track.points.push({...point,owner:owner??globalThis.__track.owner})} export async function flushOutbox(){}`,
  './location': `export const MAX_ACCURACY_M=120;export const metersBetween=()=>0`,
  './trackingAccuracy': `export const queueableAccuracy=()=>true`,
@@ -77,4 +77,35 @@ test('a foreground fix already captured cannot be reassigned to a new login',asy
  await new Promise(r=>setImmediate(r));
  assert.equal(c.__track.points.length,1); assert.equal(c.__track.points[0].owner,'old-user');
  await tracking.stopTracking();
+});
+
+
+test('a background batch uses the saved shift-owner binding, not independently changing session hints',async()=>{
+ const c=await load('trackingTask');
+ c.__track.binding={shiftId:'old-shift',ownerId:'old-user'};
+ c.__track.shift='old-shift'; c.__track.owner='new-user';
+ await c.__task({data:{locations:[{timestamp:Date.now(),coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}}]},error:null});
+ assert.equal(c.__track.points.length,1);
+ assert.equal(c.__track.points[0].shiftId,'old-shift');
+ assert.equal(c.__track.points[0].owner,'old-user');
+});
+
+test('an explicitly stopped binding does not fall back to stale legacy hints',async()=>{
+ const c=await load('trackingTask'); c.__track.binding=null;c.__track.shift='old-shift';c.__track.owner='old-user';
+ await c.__task({data:{locations:[{timestamp:Date.now(),coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}}]},error:null});
+ assert.equal(c.__track.points.length,0);
+});
+
+
+test('a failed binding write cannot start tracking; a failed stop write still stops the OS service',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ c.__track.failBinding=true;
+ await assert.rejects(tracking.startTracking('shift',{background:true,ownerId:'owner'}),/binding storage failed/);
+ assert.equal(c.__track.watcher,false);assert.equal(c.__track.background,false);
+ c.__track.failBinding=false;
+ const start=tracking.startTracking('shift',{background:true,ownerId:'owner'});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release();await start;
+ c.__track.failBinding=true;await assert.rejects(tracking.stopTracking(),/binding storage failed/);
+ assert.equal(c.__track.watcher,false);assert.equal(c.__track.background,false);
 });

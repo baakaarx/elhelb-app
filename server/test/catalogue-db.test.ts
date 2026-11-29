@@ -194,6 +194,8 @@ test('an existing database gains the price list on startup without losing its cu
   store.run('PRAGMA foreign_keys=OFF');
   store.run('DROP TABLE product_prices');
   store.run('DROP TABLE products');
+  // These newer triggers did not exist on a pre-catalogue database.
+  store.run('DROP TRIGGER IF EXISTS customers_revision_tier_update_v1');
   store.run('ALTER TABLE customers DROP COLUMN price_tier_id');
   store.run('DROP TABLE price_tiers');
   store.run('PRAGMA foreign_keys=ON');
@@ -206,6 +208,7 @@ test('an existing database gains the price list on startup without losing its cu
   const upgraded = new Store(file);
   assert.ok(columns(upgraded, 'products').includes('unit'));
   assert.ok(columns(upgraded, 'customers').includes('price_tier_id'), 'the customer gains the column');
+  assert.ok(upgraded.get("SELECT name FROM sqlite_master WHERE type='trigger' AND name='customers_revision_tier_update_v1'"), 'the related revision trigger is installed after migration');
   assert.deepEqual(upgraded.all('SELECT name FROM price_tiers ORDER BY position').map((row: any) => row.name), DEFAULT_PRICE_TIERS, 'and the office starts from the three types');
   const customer = upgraded.get("SELECT name, price_tier_id AS tier FROM customers WHERE id='c-old'") as Record<string, any>;
   assert.equal(customer.name, 'محل النصر', 'the book survived');

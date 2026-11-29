@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import * as Battery from 'expo-battery';
 import * as Location from 'expo-location';
 import { enqueueLocation, flushOutbox } from './reports';
-import { getActiveUserId, setActiveShift } from './storage';
+import { getActiveUserId, setActiveShift, setTrackingBinding } from './storage';
 import { MAX_ACCURACY_M, metersBetween } from './location';
 import { queueableAccuracy } from './trackingAccuracy';
 import { discardCachedFixForMockLocation } from './locationCache';
@@ -146,6 +146,9 @@ export function startTracking(id: string, opts: { background: boolean; startedAt
   const owner = opts.ownerId ?? await getActiveUserId();
   if (!current()) return { backgroundRunning: false };
   if (!owner) throw new Error('تعذر تحديد الحساب صاحب التتبع. سجّل الدخول مرة أخرى.');
+  // Publish the pair atomically before an OS task can see this tracking session.
+  await setTrackingBinding({ shiftId: id, ownerId: owner });
+  if (!current()) { await stopTrackingInternal(); return { backgroundRunning: false }; }
   shiftId = id;
   shiftOwnerId = owner;
   shiftStartedAt = opts.startedAt ?? 0;
@@ -211,11 +214,15 @@ async function stopTrackingInternal() {
   shiftOwnerId = null;
   shiftStartedAt = 0;
   lastQueued = null;
+  // Even if local storage fails, remove the watcher and stop the OS service.
+  let bindingError: unknown;
+  try { await setTrackingBinding(null); } catch (error) { bindingError = error; }
   await setActiveShift(null);
   subscription?.remove();
   subscription = null;
   const running = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK).catch(() => false);
   if (running) await Location.stopLocationUpdatesAsync(BACKGROUND_TASK).catch(() => undefined);
+  if (bindingError) throw bindingError;
 }
 export function stopTracking(isCurrent: () => boolean = () => true): Promise<void> {
   return lifecycle(async () => { if (isCurrent()) await stopTrackingInternal(); });

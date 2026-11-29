@@ -482,3 +482,18 @@ test('an open visit older than two weeks is returned and can be closed', async (
     .send({ outcome: 'نتيجة زيارة قديمة', notes: '', amount: null, location: null });
   assert.equal(closed.status, 200, JSON.stringify(closed.body));
 });
+
+test('today summary shows an ongoing visit that started before local midnight', async () => {
+ const rep = await makeRep('night');
+ const shift = await openShift(rep.token, `night-${rep.id}`);
+ const visit = await checkIn(rep.token, 'زيارة ليلية');
+ const earlier = Date.now() - DAY;
+ store.run('UPDATE shifts SET started_at=? WHERE id=?', earlier, shift);
+ store.run('UPDATE visits SET checked_in_at=?,created_at=? WHERE id=?', earlier, earlier, visit);
+ const summary = await client.get('/api/me/summary').set('Authorization',`Bearer ${rep.token}`);
+ assert.equal(summary.status,200);
+ assert.equal(summary.body.openVisit?.id, visit);
+ assert.equal(summary.body.visitsTotal,0, 'today total still counts only visits started today');
+ const historic = await client.get('/api/me/summary?date=2020-01-01').set('Authorization',`Bearer ${rep.token}`);
+ assert.equal(historic.body.openVisit,null,'a historical day must not show a current visit from another day');
+});
