@@ -51,7 +51,7 @@ export async function clearCurrentSession(): Promise<void> {
   boundToken = null;
   await clearTokenIfMatches(expected);
 }
-async function request<T>(path: string, init: RequestInit = {}, expectedToken?: string): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, expectedToken?: string, options: { safeWriteDeadline?: boolean } = {}): Promise<T> {
   const generation = sessionGeneration;
   const loginRequest = path === '/api/auth/login' || path === '/api/auth/oauth';
   const current = await getToken();
@@ -63,8 +63,8 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
   const headers: Record<string, string> = { Accept: 'application/json', 'X-Mandoub-Client': 'rep', ...(init.headers as Record<string, string> | undefined) };
   if (token) headers['X-Mandoub-Token'] = token;
   if (init.body) headers['Content-Type'] = 'application/json';
-  // Bound reads including their response body. Writes remain unchanged: timing one out needs
-  // endpoint-specific handling of a possibly committed action and its idempotency key.
+  // Only explicitly opted-in writes can time out: their caller must persist the same action
+  // before sending and preserve it if the response is uncertain.
   let res: Response, body: any;
   try {
     const read = async (signal?: AbortSignal) => {
@@ -73,7 +73,7 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
       return { response, body: isJson ? await response.json().catch(() => null) : null };
     };
     const method = (init.method || 'GET').toUpperCase();
-    const result = method === 'GET' || method === 'HEAD' ? await readWithDeadline(signal => read(signal)) : await read();
+    const result = method === 'GET' || method === 'HEAD' || options.safeWriteDeadline ? await readWithDeadline(signal => read(signal)) : await read();
     res = result.response; body = result.body;
   } catch {
     throw new ApiError(networkMessage(path, init.method), 0);
@@ -110,7 +110,8 @@ export const deleteMyAccount = (email: string) =>
  * فالطابور هنا بيستقبل نفس الجسم لو الشبكة قطعت، والسيرفر بيقبل إعادة الإرسال من غير ما يضاعف.
  */
 export async function createOrder(order: OrderInput, expectedToken?: string) {
-  const result = await post<{ order: OrderView; duplicate: boolean }>('/api/orders', order, expectedToken);
+  // The caller saves this exact order and ID before reaching this opt-in timeout.
+  const result = await request<{ order: OrderView; duplicate: boolean }>('/api/orders', { method: 'POST', body: JSON.stringify(order) }, expectedToken, { safeWriteDeadline: true });
   if (!isConfirmedOrderResponse(order, result)) {
     throw new ApiError('تعذر التأكد من بيانات الطلبية عند المكتب. راجع المكتب قبل إعادة إرسالها.', 503, 'ORDER_CONFIRMATION_UNCERTAIN');
   }

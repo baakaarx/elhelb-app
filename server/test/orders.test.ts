@@ -440,3 +440,13 @@ test('a failed edit audit rolls back the changed draft', async () => {
   assert.equal(result.status,500); assert.equal(store.get('SELECT notes FROM orders WHERE id=?',id)?.notes,'الملاحظات الأصلية');
  } finally {store.run('DROP TRIGGER fail_order_edit');}
 });
+
+test('five simultaneous sends of the same order create one order and one notice', async () => {
+  const id = randomUUID();
+  const body = { id, customerId: customerA, recommendation: 'طلبية تزامن', lines: [], send: true };
+  const responses = await Promise.all(Array.from({ length: 5 }, () => client.post('/api/orders').set(repA.auth).send(body)));
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 200, 200, 200, 201]);
+  assert.equal(Number(store.get('SELECT COUNT(*) AS n FROM orders WHERE id=?', id)?.n), 1);
+  assert.equal(Number(store.get("SELECT COUNT(*) AS n FROM audit_log WHERE action='order.notification' AND json_extract(metadata,'$.orderId')=?", id)?.n), 1);
+  assert.ok(responses.every(r => r.body.order.id === id));
+});
