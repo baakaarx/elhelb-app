@@ -59,8 +59,7 @@ if (/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(apiUrl)) {
 }
 
 step(`API base URL: ${apiUrl}`);
-writeFileSync(envFile, `EXPO_PUBLIC_API_URL=${apiUrl}\n`, 'utf8');
-console.log('  written to mobile/.env — the address is baked into the APK at build time.');
+console.log('  passed to the build process — mobile/.env is left unchanged.');
 
 /* ── 2. dependencies ───────────────────────────────────────────────────────── */
 if (!existsSync(join(root, 'node_modules'))) {
@@ -85,6 +84,7 @@ console.log(`  ANDROID_HOME = ${androidHome}`);
 
 const env = {
   ...process.env,
+  EXPO_PUBLIC_API_URL: apiUrl,
   JAVA_HOME: javaHome,
   ANDROID_HOME: androidHome,
   ANDROID_SDK_ROOT: androidHome,

@@ -9,7 +9,7 @@ if (process.env.NODE_ENV !== 'development' || !process.env.DB_PATH || !process.e
 }
 const instance = createApp({ apiRateLimit: { windowMs: 60000, limit: 5000 }, loginRateLimit: { windowMs: 60000, limit: 5000 } });
 mountEngineerWebClient(instance.app, resolve('mobile/dist'));
-instance.httpServer.listen(instance.config.port, '0.0.0.0', () => console.log(`E2E server listening on ${instance.config.port}`));
+instance.httpServer.listen(instance.config.port, '127.0.0.1', () => console.log(`E2E server listening on ${instance.config.port}`));
 let closing = false;
 for (const signal of ['SIGTERM', 'SIGINT'] as const) process.on(signal, () => {
   if (closing) return;
