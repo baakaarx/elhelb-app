@@ -65,6 +65,8 @@ test('an existing database gains the book on startup without losing its visits',
     Date.now() - DAY, Date.now() - DAY);
   // Downgrade the file to the shape a live install has today: no book, and no link column at all.
   store.run('DROP INDEX IF EXISTS visits_customer');
+  // These triggers were not present on the pre-book schema being simulated.
+  for (const name of ['customers_revision_visit_insert_v1', 'customers_revision_visit_update_v1', 'customers_revision_visit_delete_v1', 'customers_revision_rep_update_v1', 'customers_revision_tier_update_v1']) store.run(`DROP TRIGGER IF EXISTS ${name}`);
   store.run('ALTER TABLE visits DROP COLUMN customer_id');
   store.run('DROP TABLE customers');
   assert.equal(columns(store, 'customers').length, 0, 'the fixture really is the old shape');
@@ -76,6 +78,7 @@ test('an existing database gains the book on startup without losing its visits',
   const upgraded = new Store(file);
   assert.ok(columns(upgraded, 'customers').includes('name'), 'the table arrives with the columns, not just the name');
   assert.ok(columns(upgraded, 'visits').includes('customer_id'), 'and the visit gains its link');
+  assert.ok(upgraded.get("SELECT name FROM sqlite_master WHERE type='trigger' AND name='customers_revision_visit_insert_v1'"), 'the new revision trigger follows migration');
   assert.ok(upgraded.all("SELECT name FROM sqlite_master WHERE type='index' AND name='visits_customer'").length, 'the lookup index is there too');
   const visit = upgraded.get("SELECT customer_name AS name, customer_id AS customerId FROM visits WHERE id='v-old'") as Record<string, any>;
   assert.equal(visit.name, 'محمود المزرعة', 'the recorded name is kept as it was written');

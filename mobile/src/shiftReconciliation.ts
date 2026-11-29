@@ -11,3 +11,9 @@ export async function confirmShiftState<T>(
   const result = await retry();
   return { shift: result.shift, closed: result.shift === null };
 }
+
+/** A local shift ID alone does not prove which authenticated account owns it. */
+export function requireOwnedShift<T extends { id: string; user_id: string }>(shift: T | null | undefined, ownerId: string | null | undefined): T {
+  if (!shift || !ownerId || shift.user_id !== ownerId) throw new Error('لم نتأكد من وجود وردية مفتوحة تخص هذا الحساب. حدّث الحالة أو ابدأ وردية جديدة.');
+  return shift;
+}

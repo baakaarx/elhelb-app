@@ -13,7 +13,11 @@ test('استعادة التتبع على الويب تحفظ الوردية حي
  await page.getByPlaceholder('rep@company.com').fill(email);await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
  await page.getByRole('button',{name:'دخول',exact:true}).click();await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
  await expect.poll(()=>page.evaluate(()=>sessionStorage.getItem('mandoub_active_shift')),{timeout:12000}).toBeTruthy();
+ const saved=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('mandoub_tracking_binding_v1') || 'null'));
+ expect(saved).toMatchObject({version:1,shiftId:(await started.json()).shift.id,ownerId:(await created.json()).user.id});
  expect(await page.evaluate(()=>localStorage.getItem('mandoub_active_shift'))).toBeNull();
+ expect(await page.evaluate(()=>localStorage.getItem('mandoub_tracking_binding_v1'))).toBeNull();
  const other=await context.newPage();await other.goto(`${E2E_API}/privacy`);
- expect(await other.evaluate(()=>sessionStorage.getItem('mandoub_active_shift'))).toBeNull();await other.close();
+ expect(await other.evaluate(()=>sessionStorage.getItem('mandoub_active_shift'))).toBeNull();
+ expect(await other.evaluate(()=>sessionStorage.getItem('mandoub_tracking_binding_v1'))).toBeNull();await other.close();
 });

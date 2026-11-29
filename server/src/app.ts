@@ -2623,7 +2623,11 @@ export function createApp(overrides: Partial<Config> = {}) {
     const stats = store.get(`SELECT COUNT(*) AS total, SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) AS completed,
       AVG(CASE WHEN status='closed' AND auto_closed=0 THEN duration_seconds END) AS average
       FROM visits WHERE user_id=? AND checked_in_at>=? AND checked_in_at<?`, user.id, bounds.start, bounds.end)!;
-    const open = asVisit(store.get(`${VISIT_SELECT} WHERE v.user_id=? AND v.status='open' AND v.checked_in_at>=? AND v.checked_in_at<? ORDER BY v.checked_in_at DESC,v.id DESC LIMIT 1`, user.id, bounds.start, bounds.end)) || null;
+    // Today's screen must expose the currently actionable visit even across midnight. A past
+    // date still describes only that day; it must not leak the current visit into old summaries.
+    const open = asVisit(isToday
+      ? store.get(`${VISIT_SELECT} WHERE v.user_id=? AND v.status='open' ORDER BY v.checked_in_at DESC,v.id DESC LIMIT 1`, user.id)
+      : store.get(`${VISIT_SELECT} WHERE v.user_id=? AND v.status='open' AND v.checked_in_at>=? AND v.checked_in_at<? ORDER BY v.checked_in_at DESC,v.id DESC LIMIT 1`, user.id, bounds.start, bounds.end)) || null;
     const avgVisitSeconds = stats.average == null ? null : Math.round(Number(stats.average));
     const collections = store.get("SELECT COUNT(*) AS c, COALESCE(SUM(amount),0) AS total FROM reports WHERE user_id=? AND type='collection' AND created_at>=? AND created_at<?", user.id, bounds.start, bounds.end);
     const daily = store.get('SELECT id, status, created_at AS createdAt FROM daily_reports WHERE user_id=? AND report_date=?', user.id, date);

@@ -4,7 +4,7 @@ import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shi
 import { sendOrderWithOutbox, enqueueVisitCheckIn, enqueueVisitCheckOut, flushOutbox, outboxOwnerStatus, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
 import { hasBackgroundPermission, hasForegroundPermission, isBackgroundTracking, requestPermissions, startTracking, stopTracking, randomUUID } from './tracking';
 import { captureOnce, locationIssueMessage } from './location';
-import { confirmShiftState } from './shiftReconciliation';
+import { confirmShiftState, requireOwnedShift } from './shiftReconciliation';
 import { shouldQueue } from './retry';
 import { getDeviceId, getDeviceName } from './device';
 import { getActiveShift } from './storage';
@@ -326,10 +326,9 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       // Asked for background tracking but the phone said no: stop here with a clear reason
       // instead of running foreground-only and dying the moment the screen locks.
       if (background && !permission.background) throw new Error(BACKGROUND_PERMISSION_MESSAGE);
-      const shift = summary?.shift ?? (await shiftState()).shift;
-      const shiftId = shift?.id ?? await getActiveShift();
-      if (!shiftId) throw new Error('لا توجد وردية مفتوحة على هذا الجهاز. ابدأ وردية جديدة.');
-      const tracking = await startTracking(shiftId, { background: background && permission.background, startedAt: shift ? Number(shift.started_at) : undefined, isCurrent, ownerId: user?.id });
+      // Never bind an unverified legacy local shift to a different signed-in account.
+      const shift = requireOwnedShift(summary?.shift ?? (await shiftState()).shift, user?.id);
+      const tracking = await startTracking(shift.id, { background: background && permission.background, startedAt: Number(shift.started_at), isCurrent, ownerId: user?.id });
       if (!isCurrent()) return;
       if (background && !tracking.backgroundRunning) throw new Error(BACKGROUND_START_FAILED);
       setTrackingActive(true);
@@ -356,6 +355,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (!(await hasForegroundPermission())) return;
       const background = await hasBackgroundPermission();
       if (!isCurrent()) return;
+      requireOwnedShift(shift, user?.id);
       const tracking = await startTracking(shift.id, { background, startedAt: Number(shift.started_at), isCurrent, ownerId: user?.id });
       if (isCurrent()) {
         setTrackingActive(true);
@@ -388,6 +388,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       const res = await startShift('1.0', fix, deviceId, deviceName);
       if (!isCurrent()) return;
       try {
+        requireOwnedShift(res.shift, user?.id);
         const tracking = await startTracking(res.shift.id, { background: background && permission.background, startedAt: res.shift.started_at, isCurrent, ownerId: user?.id });
         if (!isCurrent()) return;
         if (background && !tracking.backgroundRunning) throw new Error(BACKGROUND_START_FAILED);

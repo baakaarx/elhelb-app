@@ -4,6 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 const TOKEN_KEY = 'mandoub_token';
 const CONSENT_KEY = 'mandoub_consent_at';
 const SHIFT_KEY = 'mandoub_active_shift';
+const TRACKING_BINDING_KEY = 'mandoub_tracking_binding_v1';
 const OUTBOX_OWNER_KEY = 'mandoub_outbox_owner';
 const ACTIVE_USER_KEY = 'mandoub_active_user';
 const GPS_SAVE_WARNING_KEY = 'mandoub_gps_save_warning';
@@ -84,7 +85,7 @@ export const setGpsSaveWarning = (value: string | null) => setPrivateString(GPS_
  * the active shift. Used by logout and by account deletion (the store-mandated path).
  */
 export async function clearDeviceData(): Promise<void> {
-  await Promise.all([setActiveShift(null), setConsentAt(null), setActiveUserId(null)]);
+  await Promise.all([setTrackingBinding(null).catch(() => undefined), setActiveShift(null), setConsentAt(null), setActiveUserId(null)]);
 }
 
 export async function getActiveShift(): Promise<string | null> {
@@ -97,4 +98,27 @@ export async function setActiveShift(id: string | null): Promise<void> {
     if (id) await SecureStore.setItemAsync(SHIFT_KEY, id);
     else await SecureStore.deleteItemAsync(SHIFT_KEY);
   } catch { /* non-fatal */ }
+}
+
+/** A single stored record binds a shift to its owner even across headless task invocations.
+ * Undefined means the device predates this record; null means explicitly stopped or unreadable.
+ * Keep the old shift key as well so old installations/downgrades are not rewritten destructively.
+ */
+export type TrackingBinding = { shiftId: string; ownerId: string };
+export async function getTrackingBinding(): Promise<TrackingBinding | null | undefined> {
+  try {
+    const raw = web ? sessionStorage.getItem(TRACKING_BINDING_KEY) : await SecureStore.getItemAsync(TRACKING_BINDING_KEY);
+    if (raw === null) return undefined;
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object') return null;
+    const record = value as Record<string, unknown>;
+    if (record.version !== 1 || typeof record.shiftId !== 'string' || !record.shiftId || typeof record.ownerId !== 'string' || !record.ownerId) return null;
+    return { shiftId: record.shiftId, ownerId: record.ownerId };
+  } catch { return null; }
+}
+export async function setTrackingBinding(binding: TrackingBinding | null): Promise<void> {
+  const value = JSON.stringify(binding ? { version: 1, ...binding } : { version: 1, stopped: true });
+  // Failure must be visible to the tracking starter; silently continuing could use a stale owner.
+  if (web) sessionStorage.setItem(TRACKING_BINDING_KEY, value);
+  else await SecureStore.setItemAsync(TRACKING_BINDING_KEY, value);
 }

@@ -523,7 +523,20 @@ export class Store {
       INSERT OR IGNORE INTO customers_revision_v1(id,revision) VALUES(1,0);
       CREATE TRIGGER IF NOT EXISTS customers_revision_insert_v1 AFTER INSERT ON customers BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
       CREATE TRIGGER IF NOT EXISTS customers_revision_update_v1 AFTER UPDATE ON customers BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
-      CREATE TRIGGER IF NOT EXISTS customers_revision_delete_v1 AFTER DELETE ON customers BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;`);
+      CREATE TRIGGER IF NOT EXISTS customers_revision_delete_v1 AFTER DELETE ON customers BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      -- The customer projection also includes visit counts and names from these joined tables.
+      -- Only invalidate on fields that affect the projection, not last_seen on every GPS batch.
+      CREATE TRIGGER IF NOT EXISTS customers_revision_visit_insert_v1 AFTER INSERT ON visits WHEN NEW.customer_id IS NOT NULL BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS customers_revision_visit_delete_v1 AFTER DELETE ON visits WHEN OLD.customer_id IS NOT NULL BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS customers_revision_visit_update_v1 AFTER UPDATE OF customer_id,status,checked_in_at ON visits
+        WHEN (OLD.customer_id IS NOT NULL OR NEW.customer_id IS NOT NULL) AND (OLD.customer_id IS NOT NEW.customer_id OR OLD.status IS NOT NEW.status OR OLD.checked_in_at IS NOT NEW.checked_in_at)
+        BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS customers_revision_rep_update_v1 AFTER UPDATE OF name,color ON users
+        WHEN (OLD.name IS NOT NEW.name OR OLD.color IS NOT NEW.color) AND EXISTS(SELECT 1 FROM customers WHERE rep_id=NEW.id)
+        BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;
+      CREATE TRIGGER IF NOT EXISTS customers_revision_tier_update_v1 AFTER UPDATE OF name ON price_tiers
+        WHEN OLD.name IS NOT NEW.name AND EXISTS(SELECT 1 FROM customers WHERE price_tier_id=NEW.id)
+        BEGIN UPDATE customers_revision_v1 SET revision=revision+1 WHERE id=1; END;`);
     // Detect concurrent catalogue changes while a client assembles multiple pages.
     this.db.exec(`CREATE TABLE IF NOT EXISTS products_revision_v1 (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
       INSERT OR IGNORE INTO products_revision_v1(id,revision) VALUES(1,0);
