@@ -70,5 +70,9 @@ gzip "$TARGET"
 gzip -t "$TARGET.gz"
 # Atomic publication without overwriting a prior good backup, even on a name collision.
 ln "$TARGET.gz" "$ARCHIVE"
-find "$BACKUP_DIR" -name 'mandoub-*.db.gz' -mtime +"$KEEP_DAYS" -delete
+# Existing standalone use keeps its original retention. Scheduled daily/monthly jobs manage
+# separate directories and prune only after a verified snapshot with their own policies.
+if [ "${BACKUP_SKIP_PRUNE:-0}" != 1 ]; then
+  find "$BACKUP_DIR" -name 'mandoub-*.db.gz' -mtime +"$KEEP_DAYS" -delete
+fi
 echo "backup written: $ARCHIVE ($(du -h "$ARCHIVE" | cut -f1))"
