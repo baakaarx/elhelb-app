@@ -147,7 +147,13 @@ export function startTracking(id: string, opts: { background: boolean; startedAt
   if (!current()) return { backgroundRunning: false };
   if (!owner) throw new Error('تعذر تحديد الحساب صاحب التتبع. سجّل الدخول مرة أخرى.');
   // Publish the pair atomically before an OS task can see this tracking session.
-  await setTrackingBinding({ shiftId: id, ownerId: owner });
+  try { await setTrackingBinding({ shiftId: id, ownerId: owner }); }
+  catch (error) {
+    // A prior watcher may still be running; stop it even when storage cannot record the change.
+    try { await stopTrackingInternal(); }
+    catch { throw new Error('تعذر تأكيد إيقاف خدمة الموقع أو حفظ حالة الإيقاف. أوقف الموقع من إعدادات الهاتف واطلب المساعدة.'); }
+    throw error;
+  }
   if (!current()) { await stopTrackingInternal(); return { backgroundRunning: false }; }
   shiftId = id;
   shiftOwnerId = owner;
@@ -156,6 +162,7 @@ export function startTracking(id: string, opts: { background: boolean; startedAt
   await setActiveShift(id);
   if (!current()) { await stopTrackingInternal(); return { backgroundRunning: false }; }
   if (!subscription) {
+   try {
     subscription = await Location.watchPositionAsync(
       { accuracy: Location.Accuracy.High, timeInterval: CHUNK_MS, distanceInterval: 1 },
       position => {
@@ -199,6 +206,12 @@ export function startTracking(id: string, opts: { background: boolean; startedAt
         }).catch(() => undefined);
       },
     );
+   } catch (error) {
+    // We published a binding before the native call; do not leave a failed start armed.
+    try { await stopTrackingInternal(); }
+    catch { throw new Error('تعذر تشغيل التتبع أو تأكيد إيقاف خدمة الموقع. أوقفها من إعدادات الهاتف واطلب المساعدة.'); }
+    throw error;
+   }
   }
   // The foreground service is what keeps locations flowing with the screen locked. Starting it
   // can fail (permission revoked, OS refusal) — that used to be swallowed, so the engineer
@@ -214,15 +227,22 @@ async function stopTrackingInternal() {
   shiftOwnerId = null;
   shiftStartedAt = 0;
   lastQueued = null;
-  // Even if local storage fails, remove the watcher and stop the OS service.
-  let bindingError: unknown;
-  try { await setTrackingBinding(null); } catch (error) { bindingError = error; }
-  await setActiveShift(null);
-  subscription?.remove();
-  subscription = null;
-  const running = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK).catch(() => false);
-  if (running) await Location.stopLocationUpdatesAsync(BACKGROUND_TASK).catch(() => undefined);
-  if (bindingError) throw bindingError;
+  // Attempt every cleanup even if a native call fails; surface uncertainty to the caller.
+  let cleanupError = false;
+  try { await setTrackingBinding(null); } catch { cleanupError = true; }
+  try { await setActiveShift(null); } catch { cleanupError = true; }
+  try { subscription?.remove(); subscription = null; } catch { cleanupError = true; }
+  if (Platform.OS !== 'web') {
+    let running: boolean | null = null;
+    try { running = await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK); } catch { /* attempt a stop when state is unknown */ }
+    if (running !== false) {
+      try {
+        await Location.stopLocationUpdatesAsync(BACKGROUND_TASK);
+        if (await Location.hasStartedLocationUpdatesAsync(BACKGROUND_TASK)) cleanupError = true;
+      } catch { cleanupError = true; }
+    }
+  }
+  if (cleanupError) throw new Error('تعذر تأكيد إيقاف خدمة الموقع أو حفظ حالة الإيقاف. أوقف الموقع من إعدادات الهاتف واطلب المساعدة.');
 }
 export function stopTracking(isCurrent: () => boolean = () => true): Promise<void> {
   return lifecycle(async () => { if (isCurrent()) await stopTrackingInternal(); });

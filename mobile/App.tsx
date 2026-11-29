@@ -82,7 +82,7 @@ function Root() {
   const [checking, setChecking] = useState(true);
 
   const onSessionExpired = useCallback(async () => {
-    await stopTracking().catch(() => undefined);
+    await stopTracking().catch(() => { Alert.alert('تعذر تأكيد إيقاف الموقع', 'أوقف الموقع من إعدادات الهاتف وتحقق من توقفه.'); });
     await deactivateOutboxUser();
     setUser(null);
   }, []);
@@ -105,7 +105,7 @@ function Root() {
   }, [field.refresh]);
 
   const completeLogout = useCallback(async () => {
-    await stopTracking().catch(() => undefined);
+    await stopTracking().catch(() => { Alert.alert('تعذر تأكيد إيقاف الموقع', 'أوقف الموقع من إعدادات الهاتف وتحقق من توقفه.'); });
     // If the phone is offline the server call can fail, but logout() still erases the local token.
     try { await logout(); } catch { /* the next login remains available without a network call */ }
     // Never erase work that arrived after the pre-logout check. Keep it owned and recoverable.
@@ -225,7 +225,7 @@ function Root() {
                 onLogout={() => { void requestLogout(user.id); }}
                 // The server has deleted the account. Stop all producers before clearing its on-device work.
                 onDeleted={async () => {
-                  await stopTracking().catch(() => undefined);
+                  await stopTracking().catch(() => { Alert.alert('تعذر تأكيد إيقاف الموقع', 'أوقف الموقع من إعدادات الهاتف وتحقق من توقفه.'); });
                   await deactivateOutboxUser();
                   setUser(null);
                   let outboxCleared = true;

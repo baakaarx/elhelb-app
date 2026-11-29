@@ -171,10 +171,13 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       }, () => new Promise(resolve => setTimeout(resolve, 900)));
       if (!isCurrent()) return;
       if (confirmed.closed) {
-        await stopTracking(isCurrent).catch(() => undefined);
+        let stopUncertain = false;
+        await stopTracking(isCurrent).catch(() => { stopUncertain = true; });
         if (!isCurrent()) return;
         setTrackingActive(false);
-        setError('الوردية اتقفلت على الحساب من السيرفر. ابدأ وردية جديدة عشان تسجيل الموقع يرجع.');
+        setError(stopUncertain
+          ? 'الوردية اتقفلت، لكن تعذر تأكيد إيقاف الموقع على الهاتف. أوقف الموقع من إعدادات الهاتف واطلب المساعدة.'
+          : 'الوردية اتقفلت على الحساب من السيرفر. ابدأ وردية جديدة عشان تسجيل الموقع يرجع.');
       }
       if (!isCurrent()) return;
       setSummary({ ...(nextSummary ?? {}), shift: confirmed.shift } as RepSummary);
@@ -330,7 +333,10 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       const shift = requireOwnedShift(summary?.shift ?? (await shiftState()).shift, user?.id);
       const tracking = await startTracking(shift.id, { background: background && permission.background, startedAt: Number(shift.started_at), isCurrent, ownerId: user?.id });
       if (!isCurrent()) return;
-      if (background && !tracking.backgroundRunning) throw new Error(BACKGROUND_START_FAILED);
+      if (background && !tracking.backgroundRunning) {
+        await stopTracking(isCurrent);
+        throw new Error(BACKGROUND_START_FAILED);
+      }
       setTrackingActive(true);
       setBackgroundNotice('');
       await refresh();
@@ -363,7 +369,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         // warn persistently instead of going quiet until the screen locks.
         setBackgroundNotice(Platform.OS !== 'web' && !tracking.backgroundRunning ? BACKGROUND_NOTICE : '');
       }
-    })().catch(() => undefined);
+    })().catch(error => { if (isCurrent()) setError(error instanceof Error ? error.message : 'تعذر استئناف تتبع الموقع. راجع إعدادات الهاتف.'); });
     return () => { cancelled = true; };
   }, [summary?.shift?.id, summary?.shift?.started_at, trackingActive, busy, user?.id]);
 
@@ -395,7 +401,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         setTrackingActive(true);
         setBackgroundNotice('');
       } catch (e) {
-        await stopTracking(isCurrent).catch(() => undefined);
+        let stopError: unknown;
+        await stopTracking(isCurrent).catch(error => { stopError = error; });
         if (!isCurrent()) return;
         setTrackingActive(false);
         // The server may already have opened the shift. Refresh its state rather than
@@ -403,7 +410,9 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         await refresh();
         // Keep a specific background-tracking failure visible instead of replacing it with
         // the generic one.
-        throw e instanceof Error && e.message === BACKGROUND_START_FAILED ? e : new Error('تم بدء الوردية، لكن تعذر تشغيل تتبع الموقع. تأكد من صلاحية الموقع ثم حاول مجددًا.');
+        if (stopError) throw stopError;
+        if (e instanceof Error && (e.message === BACKGROUND_START_FAILED || e.message.includes('أوقف الموقع من إعدادات الهاتف'))) throw e;
+        throw new Error('تم بدء الوردية، لكن تعذر تشغيل تتبع الموقع. تأكد من صلاحية الموقع ثم حاول مجددًا.');
       }
       await refresh();
       // The shift just proved this phone can reach the server, so this is the moment to take the
@@ -435,7 +444,11 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (!isCurrent()) return;
       await stopShift();
       if (!isCurrent()) return;
-      await stopTracking(isCurrent);
+      try { await stopTracking(isCurrent); }
+      catch (error) {
+        if (isCurrent()) { setTrackingActive(false); await refresh().catch(() => undefined); }
+        throw error;
+      }
       if (!isCurrent()) return;
       setTrackingActive(false);
       setBackgroundNotice('');
