@@ -6,6 +6,7 @@ import { captureOnce, locationIssueMessage } from './location';
 import { getDeviceId } from './device';
 import { randomUUID } from './tracking';
 import { colors, fonts, radius, space } from './theme';
+import { listMatches } from './listSearch';
 import { Body, Button, Card, Empty, Field, Row, Sheet } from './ui';
 import type { FieldBundle } from './useField';
 import { customerStageLabels, visitPurposeLabels, type Customer, type User, type Visit, type VisitPurpose } from './types';
@@ -21,7 +22,7 @@ const PICKER_LIMIT = 12;
  * «ما تتسجلش على اسم مكتوب بإيدك» is the same rule for both, and two copies of it would drift.
  *
  * The list is the office's book as the server scoped it to this engineer, kept from the last good
- * read when the field has no bars. Search matches name, phone, village and district; past
+ * read when the field has no bars. Search uses the same fields and normalization as the book; past
  * PICKER_LIMIT rows the term has to narrow it — scrolling a farm list with gloves on is not a flow.
  */
 export function CustomerPicker({ field, selected, search, onSearch, onSelect }: {
@@ -32,11 +33,9 @@ export function CustomerPicker({ field, selected, search, onSearch, onSelect }: 
   onSelect: (customer: Customer | null) => void;
 }) {
   const customers = field.customers;
-  const matches = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    if (!term) return customers;
-    return customers.filter(row => `${row.name} ${row.phone} ${row.village} ${row.district}`.toLowerCase().includes(term));
-  }, [customers, search]);
+  const matches = useMemo(() => customers.filter(row => listMatches(search,
+    row.name, row.phone, row.governorate, row.district, row.village, row.id,
+  )), [customers, search]);
   const shown = matches.slice(0, PICKER_LIMIT);
   if (selected) {
     return (
