@@ -5,6 +5,8 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { insertDailyReport, newDailyReportSchema } from '../src/dailyReports.js';
 import { localDate } from '../src/geo.js';
+import { replayOutboxActions } from '../../mobile/src/outboxReplay.js';
+import type { OutboxItem } from '../../mobile/src/types.js';
 
 const instance=createApp({dbPath:':memory:',production:false,adminEmail:'audit-report@test.local',adminPassword:'Password12345!',loginRateLimit:{windowMs:60000,limit:5000},loginAccountLimit:500});
 const {app,store}=instance, client=request(app);test.after(async()=>instance.close());
@@ -74,4 +76,48 @@ test('an already saved daily report can be confirmed after the retention window 
  const foreign=await client.post('/api/daily-reports').set(other.auth).send(body);assert.equal(foreign.status,409);assert.equal(foreign.body.report,undefined);
  const fresh=await client.post('/api/daily-reports').set(actor.auth).send({...body,id:randomUUID()});assert.equal(fresh.status,422);
  assert.equal(store.get('SELECT COUNT(*) AS n FROM daily_reports WHERE user_id=?',actor.id)?.n,1);
+});
+
+test('deleted reports do not reappear when a saved phone request is replayed',async()=>{
+ const actor=await makeRep();const q=quick(),d=daily();
+ for(const [path,body] of [['reports',q],['daily-reports',d]] as const){
+  assert.equal((await client.post(`/api/${path}`).set(actor.auth).send(body)).status,201);
+  assert.equal((await client.delete(`/api/${path}/${body.id}`).set(admin)).status,200);
+  for(const auth of [actor.auth,other.auth]){
+   const retry=await client.post(`/api/${path}`).set(auth).send(body);
+   assert.equal(retry.status,409,`${path}: ${JSON.stringify(retry.body)}`);
+   assert.equal(retry.body.code,'REPORT_DELETED');assert.equal(retry.body.report,undefined);
+  }
+  const table=path==='reports'?'reports':'daily_reports';
+  assert.equal(store.get(`SELECT id FROM ${table} WHERE id=?`,body.id),undefined);
+ }
+ // The office can remove an incorrect report and the engineer can still submit a new one.
+ assert.equal((await client.post('/api/reports').set(actor.auth).send(quick())).status,201);
+ assert.equal((await client.post('/api/daily-reports').set(actor.auth).send(daily())).status,201);
+});
+
+test('five concurrent replays of a deleted report never recreate it',async()=>{
+ const actor=await makeRep(), body=quick();
+ assert.equal((await client.post('/api/reports').set(actor.auth).send(body)).status,201);
+ assert.equal((await client.delete(`/api/reports/${body.id}`).set(admin)).status,200);
+ const results=await Promise.all(Array.from({length:5},()=>client.post('/api/reports').set(actor.auth).send(body)));
+ assert.ok(results.every(r=>r.status===409 && r.body.code==='REPORT_DELETED'));
+ assert.equal(store.get('SELECT id FROM reports WHERE id=?',body.id),undefined);
+ assert.equal(store.get("SELECT COUNT(*) AS n FROM audit_log WHERE action='report.create' AND json_extract(metadata,'$.reportId')=?",body.id)?.n,1);
+});
+
+test('replay retains reports deleted at the office and displays their rejection',async()=>{
+ const actor=await makeRep(),q=quick(),d=daily();
+ for(const [path,body] of [['reports',q],['daily-reports',d]] as const){
+  assert.equal((await client.post(`/api/${path}`).set(actor.auth).send(body)).status,201);
+  assert.equal((await client.delete(`/api/${path}/${body.id}`).set(admin)).status,200);
+ }
+ const rows:OutboxItem[]=[{key:q.id,kind:'report',payload:JSON.stringify(q),createdAt:1,attempts:0,rejected:false},
+  {key:d.id,kind:'daily-report',payload:JSON.stringify(d),createdAt:2,attempts:0,rejected:false}];
+ const saved=new Map(rows.map(r=>[r.key,{...r}]));
+ const queue={async remove(id:string){saved.delete(id);},async bump(id:string){saved.get(id)!.attempts++;},async reject(id:string){saved.get(id)!.rejected=true;},async unreject(id:string){saved.get(id)!.rejected=false;}};
+ const upload=async(path:string,body:unknown)=>{const r=await client.post(path).set(actor.auth).send(body);if(r.status>=400)throw Object.assign(new Error(r.body.error),{status:r.status,code:r.body.code});return r.body;};
+ const result=await replayOutboxActions(rows,queue,{checkIn:async()=>{},checkOut:async()=>{},createOrder:async()=>{},report:body=>upload('/api/reports',body),dailyReport:body=>upload('/api/daily-reports',body)});
+ assert.equal(result.sent,0);assert.match(result.notice!,/حُذف من سجل المكتب/);
+ for(const row of rows){assert.equal(saved.get(row.key)?.rejected,true);assert.equal(saved.get(row.key)?.payload,row.payload);assert.equal(saved.get(row.key)?.attempts,1);}
 });

@@ -3137,6 +3137,13 @@ export function createApp(overrides: Partial<Config> = {}) {
     } catch (e) { res.status(400).json({ error: (e as Error).message }); }
   });
   // ---- Reports: the second core feature of the rep app ----
+  // Within the same write transaction as insertion, check the existing delete audit history.
+  // This retains no report contents and also covers deletions made before this code was deployed.
+  const deletedReport = (action: 'report.delete' | 'daily_report.delete', id: string) => !!store.get(`
+    SELECT 1 FROM audit_log WHERE action IN ('report.delete','daily_report.delete') AND action=?
+      AND CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.reportId') END=? LIMIT 1`, action, id);
+  const deletedReportError = () => Object.assign(new Error('لا يمكن تأكيد التقرير: حُذف من سجل المكتب. البيانات ما زالت على الهاتف؛ راجع المكتب ولا تكررها.'),
+    { statusCode: 409, code: 'REPORT_DELETED', reportGate: true });
   app.post('/api/reports', repOnly, (req, res) => {
     const parsed = newReport.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات التقرير: النوع والعنوان مطلوبان.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
@@ -3144,6 +3151,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     const ownerId = res.locals.user.id;
     let duplicate = false;
     try { store.transaction(() => {
+      if (deletedReport('report.delete', data.id)) throw deletedReportError();
       const old = reportRow(data.id);
       if (old && old.userId !== ownerId) throw Object.assign(new Error('معرّف التقرير مستخدم بالفعل.'), { statusCode: 409, code: 'REPORT_ID_IN_USE', reportGate: true });
       const same = old && old.type === data.type && old.title === data.title && old.body === data.body && old.customer === data.customer
@@ -3238,6 +3246,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     const data = parsed.data;
     let duplicate = false;
     try { store.transaction(() => {
+      if (deletedReport('daily_report.delete', data.id)) throw deletedReportError();
       const existing = dailyReportRow(store, data.id);
       if (existing) {
         if (existing.userId !== res.locals.user.id || !sameDailyReport(existing, data))

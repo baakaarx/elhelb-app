@@ -9,7 +9,7 @@ export async function deliverReportSafely<T extends { id: string }>(report: T, o
     await ops.send(report);
   } catch (error) {
     const { status = 0, code } = (error ?? {}) as { status?: number; code?: string };
-    if (code === 'ACTION_CONFIRMATION_UNCERTAIN') return { status: 'queued', reason: 'confirmation' };
+    if (code === 'ACTION_CONFIRMATION_UNCERTAIN' || code === 'REPORT_DELETED') return { status: 'queued', reason: 'confirmation' };
     if (status === 401) return { status: 'queued', reason: 'session' };
     if (status === 0 || status === 408 || status === 429 || status >= 500) return { status: 'queued', reason: 'connection' };
     // The initial request was refused. The editable form remains intact after a successful removal.
