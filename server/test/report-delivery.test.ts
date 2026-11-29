@@ -32,3 +32,14 @@ test('confirmation and failed removal never discard pending work; rejected input
   await assert.rejects(deliverReportSafely(report, { async save() {}, async send() { throw Object.assign(Error('invalid'),{status:400}); }, async remove() { removed = true; } }), /invalid/);
   assert.equal(removed, true);
 });
+
+test('a server-deleted report stays on the phone for review even on the initial attempt', async () => {
+  let saved: typeof report | undefined, removed = false;
+  const result = await deliverReportSafely(report, {
+    async save(value) { saved = value; },
+    async send() { throw Object.assign(new Error('removed at office'), {status:409,code:'REPORT_DELETED'}); },
+    async remove() { removed = true; },
+  });
+  assert.deepEqual(result, {status:'queued',reason:'confirmation'});
+  assert.deepEqual(saved,report);assert.equal(removed,false);
+});

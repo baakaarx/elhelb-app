@@ -81,6 +81,11 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS audit_log_time ON audit_log(created_at);
       CREATE INDEX IF NOT EXISTS audit_order_notice ON audit_log(id) WHERE action='order.notification';
+      -- Existing delete audit records are the bounded-retention tombstones for report replay.
+      -- Guard JSON: a manually imported legacy audit row may not contain valid JSON.
+      CREATE INDEX IF NOT EXISTS audit_deleted_report_id ON audit_log(action,
+        CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.reportId') END)
+        WHERE action IN ('report.delete', 'daily_report.delete');
       CREATE TABLE IF NOT EXISTS reports (
         id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         shift_id TEXT REFERENCES shifts(id) ON DELETE SET NULL,
