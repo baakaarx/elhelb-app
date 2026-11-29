@@ -1,5 +1,6 @@
 import type { CheckOutBody } from './api';
 import type { Outbox } from './queue';
+import type { ReplayBackoff } from './replayBackoff';
 import type { DailyReportInput, OrderInput, OutboxItem, ReportInput, VisitInput } from './types';
 
 type QueuedCheckIn = VisitInput & { recordedAt: number };
@@ -21,7 +22,7 @@ export async function replayOutboxActions(
   items: OutboxItem[],
   queue: Pick<Outbox, 'remove' | 'bump' | 'reject' | 'unreject'>,
   send: OutboxSenders,
-  options: { retryRejected?: boolean } = {},
+  options: { retryRejected?: boolean; backoff?: ReplayBackoff; owner?: string } = {},
 ): Promise<OutboxReplayResult> {
   let sent = 0;
   let notice: string | undefined;
@@ -72,6 +73,10 @@ export async function replayOutboxActions(
       if (order.visitId && (unknownCheckIn || checkInsToRetry.has(order.visitId))) continue;
     }
 
+    if (!options.retryRejected && options.owner && options.backoff && !options.backoff.canAttempt(options.owner, item)) {
+      notice ||= 'البيانات ما زالت محفوظة على الهاتف. سنعيد المحاولة تلقائيًا بعد قليل أثناء عمل التطبيق؛ يمكنك الضغط على «مزامنة الآن» للمحاولة فورًا.';
+      continue;
+    }
     if (item.rejected && options.retryRejected) await queue.unreject(item.key);
 
     try {
@@ -89,6 +94,7 @@ export async function replayOutboxActions(
         continue;
       }
       await queue.remove(item.key);
+      if (options.owner) options.backoff?.clear(options.owner, item);
       if (item.kind === 'visit-checkin') checkInsToRetry.delete((payload as QueuedCheckIn).id);
       sent++;
     } catch (error) {
@@ -99,7 +105,11 @@ export async function replayOutboxActions(
       if (item.kind === 'visit-checkin') checkInsToRetry.add((payload as QueuedCheckIn).id);
       // A permanent rejection must not block other items, but it must not erase field work
       // either. Keep the payload on-device and surface the server's reason for manual follow-up.
+      if ((status === 0 || status === 408 || status === 429 || status >= 500) && options.owner) {
+        options.backoff?.failure(options.owner, item);
+      }
       if (status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429) {
+        if (options.owner) options.backoff?.clear(options.owner, item);
         await queue.reject(item.key);
         const detail = error instanceof Error ? error.message : `HTTP ${status}`;
         notice ||= `السيرفر لم يقبل بيانات محفوظة: ${detail} — البيانات ما زالت على الهاتف. راجعها، ثم أعد المحاولة يدويًا.`;

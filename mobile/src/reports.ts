@@ -4,6 +4,7 @@ import { replayLocationOutbox } from './locationQueue';
 import { replayOutboxActions } from './outboxReplay';
 import { outboxOwnership } from './outboxOwnership';
 import { createOutboxRunner } from './outboxRunner';
+import { createReplayBackoff } from './replayBackoff';
 import { deliverOrderSafely, type OrderDelivery } from './orderDelivery';
 import { deliverReportSafely, type ReportDelivery } from './reportDelivery';
 import { getActiveUserId, getOutboxOwner, getGpsSaveWarning, setGpsSaveWarning, setActiveUserId } from './storage';
@@ -109,6 +110,7 @@ export interface FlushResult {
 }
 
 const runOutbox = createOutboxRunner<FlushResult | OrderDelivery | ReportDelivery>();
+const replayBackoff = createReplayBackoff();
 
 /** Serialize initial report sends with replay; ownership is verified before any upload. */
 export function sendReportWithOutbox(report: ReportInput | DailyReportInput, kind: 'report' | 'daily-report', userId: string): Promise<ReportDelivery> {
@@ -179,7 +181,7 @@ async function flushOnce(requestedUserId?: string, retryRejected = false): Promi
     report: value => sendReport(value, token),
     dailyReport: value => sendDailyReport(value, token),
     createOrder: value => createOrder(value, token),
-  }, { retryRejected });
+  }, { retryRejected, backoff: replayBackoff, owner: userId! });
   let sent = replay.sent;
   let notice = replay.notice;
   // Even old fixes may belong to a completed shift: let the server verify each one rather than
