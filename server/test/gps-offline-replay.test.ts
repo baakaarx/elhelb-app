@@ -75,3 +75,29 @@ test('GPS id replay confirms identical original point and rejects changed point 
  assert.equal(conflict.status,422);assert.equal(conflict.body.code,'LOCATION_ID_CONFLICT');
  assert.equal(instance.store.get('SELECT lat FROM locations WHERE user_id=(SELECT id FROM users WHERE email=?) AND point_id=?','gps-rep@test.local',point.id)?.lat,point.lat);
 });
+
+test('a real committed GPS batch whose confirmation times out remains saved and replays the same point',async()=>{
+ const {readWithDeadline}=await import('../../mobile/src/readDeadline.js');
+ const queue=await createQueue();const p=makePoint(randomUUID(),now-24.5*hour);await queue.add('location',p);
+ let finish!:(value:{accepted:number;duplicates:number})=>void;
+ const waiting=new Promise<{accepted:number;duplicates:number}>(resolve=>{finish=resolve;});
+ const lost=async(points:GeoPoint[])=>{
+   assert.ok((await queue.list()).some(row=>row.key===p.id));
+   const committed=await send(points);assert.equal(committed.accepted,1);
+   try{return await readWithDeadline(()=>waiting,20);}finally{finish(committed);}
+ };
+ assert.equal(await replayLocationOutbox(await queue.listForReplay(),queue,lost),0);
+ assert.ok((await queue.list()).some(row=>row.key===p.id));
+ const replay=async(points:GeoPoint[])=>{assert.equal(points[0].id,p.id);const r=await send(points);assert.equal(r.duplicates,1);return r;};
+ assert.equal(await replayLocationOutbox(await queue.listForReplay(),queue,replay),1);
+ assert.ok(!(await queue.list()).some(row=>row.key===p.id));
+ assert.equal(instance.store.get('SELECT COUNT(*) AS n FROM locations WHERE point_id=?',p.id)?.n,1);
+});
+
+test('five simultaneous sends of the same GPS point store it only once',async()=>{
+ const p=makePoint(randomUUID(),now-24.25*hour);
+ const replies=await Promise.all(Array.from({length:5},()=>send([p])));
+ assert.equal(replies.reduce((n,r)=>n+r.accepted,0),1);
+ assert.equal(replies.reduce((n,r)=>n+r.duplicates,0),4);
+ assert.equal(instance.store.get('SELECT COUNT(*) AS n FROM locations WHERE point_id=?',p.id)?.n,1);
+});

@@ -165,7 +165,9 @@ export async function oauthLogin(provider: 'google' | 'apple', idToken: string, 
   await setToken(res.token);
   return res.user;
 }
-export const pushLocations = (points: GeoPoint[], expectedToken?: string) => post<{ accepted: number; duplicates: number }>('/api/locations', { points }, expectedToken);
+// Used only by the durable GPS outbox. A timed-out batch stays queued with its original point IDs.
+export const pushLocations = (points: GeoPoint[], expectedToken?: string) =>
+  request<{ accepted: number; duplicates: number }>('/api/locations', { method: 'POST', body: JSON.stringify({ points }) }, expectedToken, { safeWriteDeadline: true });
 export async function sendReport(report: ReportInput, expectedToken?: string) {
   const result = await post<{ report: { id: string }; duplicate: boolean }>('/api/reports', report, expectedToken);
   if (!confirmedReport(report, result)) throw new ApiError('تعذر التأكد من التقرير المحفوظ. لا تكرره، وراجع المكتب.', 503, 'ACTION_CONFIRMATION_UNCERTAIN');

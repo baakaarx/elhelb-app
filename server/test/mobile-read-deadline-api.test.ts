@@ -52,3 +52,13 @@ test('other write endpoints are not opted into the order deadline',async()=>{
   let calls=0;const c=load(async()=>{calls++;await new Promise(resolve=>setTimeout(resolve,30));return new Response('{"ok":true}',{headers:{'content-type':'application/json'}});});
   const result=await c.module.exports.stopShift();assert.equal(result.ok,true);assert.equal(calls,1);
 });
+
+test('a GPS batch times out without invalidating the session on a late response',async()=>{
+  let release!:(r:Response)=>void;let sent:any;let calls=0;
+  const c=load(async (_url, init)=>{calls++;sent=JSON.parse(String(init?.body));return new Promise<Response>(resolve=>{release=resolve;});});
+  const point={id:'same-gps-id',shiftId:'shift',lat:31.2,lng:29.9,accuracy:8,speed:null,heading:null,battery:null,recordedAt:123};
+  const error=await c.module.exports.pushLocations([point]).catch((e:unknown)=>e);
+  assert.equal(error.status,0);assert.equal(sent.points[0].id,point.id);assert.equal(calls,1);
+  release(new Response('{"error":"expired"}',{status:401,headers:{'content-type':'application/json'}}));
+  await new Promise(resolve=>setTimeout(resolve,10));assert.equal(c.__token,'saved-token');
+});
