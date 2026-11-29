@@ -63,6 +63,12 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
   const [statementSearch,setStatementSearch]=useState('');
   const [statementCustomer,setStatementCustomer]=useState(''),[statement,setStatement]=useState<Statement|null>(null),[statementBusy,setStatementBusy]=useState(false);
   const salesRequest=useRef(0);
+  // Every cross-tab pending change invalidates reads started before that change.
+  const refreshVersion=useRef(0);
+  const refreshIsCurrent=(version:number)=>{
+    try { return version===refreshVersion.current && localStorage.getItem(pendingKey)===null; }
+    catch { return false; }
+  };
   const statementRequest=useRef(0),currentStatementCustomer=useRef(statementCustomer);currentStatementCustomer.current=statementCustomer;
   const [detail,setDetail]=useState<Detail|null>(null),[detailMode,setDetailMode]=useState<'invoice'|'correction'|'return'|null>(null);
   const [ordersCheckedVersion,setOrdersCheckedVersion]=useState(ordersVersion);
@@ -72,7 +78,18 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
   const choice = (key:string) => choiceSearch[key] ?? '';
   const choiceField = (key:string,label:string) => <label className="field"><span>{label}</span><input type="search" value={choice(key)} onChange={e=>{const value=e.target.value;setChoiceSearch(previous=>({...previous,[key]:value}));}} placeholder="اكتب للتصفية" />{choice(key)&&<small className="muted">الاختيار المحدد يظل ظاهرًا حتى لو لم يطابق التصفية.</small>}</label>;
   const saleRequest=useRef(''),receiptRequest=useRef(''),openingRequest=useRef('');
-  const load=useCallback(async()=>{const request=++salesRequest.current;statementRequest.current++;setStatementBusy(false);setStatement(null);setLoading(true);try {const [o,r]=await Promise.all([api<Options>('/api/sales/options'),api<Report>('/api/sales/overview')]);if(request===salesRequest.current){setOptions(o);setReport(r);setNeedsRefresh(false);setError('');}}catch(e){if(request===salesRequest.current){setNeedsRefresh(true);showError(err(e));}}finally{if(request===salesRequest.current)setLoading(false);}},[]);
+  const load=useCallback(async()=>{
+    const request=++salesRequest.current, version=refreshVersion.current;
+    statementRequest.current++;setStatementBusy(false);setStatement(null);setLoading(true);
+    try {
+      const [o,r]=await Promise.all([api<Options>('/api/sales/options'),api<Report>('/api/sales/overview')]);
+      if(request===salesRequest.current){
+        if(!refreshIsCurrent(version)){setNeedsRefresh(true);return;}
+        setOptions(o);setReport(r);setNeedsRefresh(false);setError('');
+      }
+    } catch(e){if(request===salesRequest.current){setNeedsRefresh(true);showError(err(e));}}
+    finally{if(request===salesRequest.current)setLoading(false);}
+  },[pendingKey]);
   useEffect(()=>{void load();return()=>{statementRequest.current++;salesRequest.current++;};},[load]);
   // Don't replace options under an open draft or review. Apply socket updates once it is safe.
   useEffect(()=>{if(ordersVersion===ordersCheckedVersion||busy||loading||pendingRaw!==null||needsRefresh||review||detailMode||showSale||statement||view!=='summary')return;setOrdersCheckedVersion(ordersVersion);void load();},[ordersVersion,ordersCheckedVersion,busy,loading,pendingRaw,needsRefresh,review,detailMode,showSale,statement,view,load]);
@@ -99,10 +116,20 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
     setLines(!order.recommendation?order.lines.map(l=>({key:l.productId,productId:l.productId,qty:String(l.qty),price:String(options.prices.find(p=>p.productId===l.productId&&p.tierId===tier)?.price??''),priceEdited:false})):[emptyLine()]);
     saleRequest.current='';
   },[requestedOrderId,options,report,loading,needsRefresh,pendingRaw,busy,onOrderRequestHandled]);
-  const refreshAfter=async(success:string)=>{const request=++salesRequest.current;setLoading(false);statementRequest.current++;setStatementBusy(false);setStatement(null);setMessage(success);try{const [o,r]=await Promise.all([api<Options>('/api/sales/options'),api<Report>('/api/sales/overview')]);if(request===salesRequest.current){setOptions(o);setReport(r);setNeedsRefresh(false);}}catch{if(request===salesRequest.current){setNeedsRefresh(true);showError(`${success} لكن الشاشة ما اتحدّثتش. لازم تحدّث الأرقام قبل عملية جديدة.`);}}};
+  const refreshAfter=async(success:string)=>{
+    const request=++salesRequest.current, version=refreshVersion.current;
+    setLoading(false);statementRequest.current++;setStatementBusy(false);setStatement(null);setMessage(success);
+    try {
+      const [o,r]=await Promise.all([api<Options>('/api/sales/options'),api<Report>('/api/sales/overview')]);
+      if(request===salesRequest.current){
+        if(!refreshIsCurrent(version)){setNeedsRefresh(true);return;}
+        setOptions(o);setReport(r);setNeedsRefresh(false);
+      }
+    } catch{if(request===salesRequest.current){setNeedsRefresh(true);showError(`${success} لكن الشاشة ما اتحدّثتش. لازم تحدّث الأرقام قبل عملية جديدة.`);}}
+  };
   // Tabs on the same device share a single durable pending operation. Web Locks serializes
   // the read/write across tabs where supported; storage events also block other open tabs.
-  useEffect(()=>{const sync=(event:StorageEvent)=>{if(event.key!==pendingKey)return;setPendingRaw(event.newValue);if(!event.newValue)setNeedsRefresh(true);};window.addEventListener('storage',sync);return()=>window.removeEventListener('storage',sync);},[pendingKey]);
+  useEffect(()=>{const sync=(event:StorageEvent)=>{if(event.key!==pendingKey)return;refreshVersion.current++;setPendingRaw(event.newValue);if(event.newValue===null)setNeedsRefresh(true);};window.addEventListener('storage',sync);return()=>window.removeEventListener('storage',sync);},[pendingKey]);
   async function sendOperation(operation:Pending) {
     if (sending.current) throw new Error('العملية لسه بتتحفظ.');
     if(!navigator.locks) throw new Error('المتصفح لا يدعم حماية العمليات بين التبويبات. افتح النظام بمتصفح حديث واتصال آمن.');

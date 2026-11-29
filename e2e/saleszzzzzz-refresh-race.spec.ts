@@ -1,0 +1,66 @@
+import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { signInAsManager } from './helpers';
+
+test('تحديث أرقام المبيعات لا يقبل ردًا أقدم من عملية انتهت في تبويب آخر',async({page,context})=>{
+ await signInAsManager(page);
+ const token=await page.evaluate(()=>localStorage.getItem('mandoub.token'));
+ const headers={'X-Mandoub-Token':token!,'X-Mandoub-Client':'admin'};
+ const me=await (await page.request.get('/api/auth/me',{headers})).json();
+ const customer=(await (await page.request.post('/api/customers',{headers,data:{name:`عميل سباق تحديث ${Date.now()}`}})).json()).customer;
+ expect((await page.request.post('/api/sales/opening',{headers,data:{id:randomUUID(),customerId:customer.id,amount:100}})).ok()).toBeTruthy();
+ await page.getByRole('button',{name:'المبيعات',exact:true}).click();
+ await expect(page.getByRole('button',{name:'تسجيل فاتورة',exact:true})).toBeVisible();
+ const other=await context.newPage();await other.goto('/privacy');
+ const key=`mandoub.sales.pending.${me.user.id}`;
+ const begin=()=>other.evaluate(k=>localStorage.setItem(k,JSON.stringify({kind:'receipt',path:'/api/sales/receipts',body:{id:'pending-test'}})),key);
+ const end=()=>other.evaluate(k=>localStorage.removeItem(k),key);
+ await begin();await expect(page.getByRole('heading',{name:'عملية محتاجة تأكيد'})).toBeVisible();
+ await end();await expect(page.getByRole('heading',{name:'لازم نحدّث الأرقام الأول'})).toBeVisible();
+ let release!:()=>void,started!:()=>void;const gate=new Promise<void>(r=>release=r),waiting=new Promise<void>(r=>started=r);
+ await page.route('**/api/sales/overview',async route=>{const old=await route.fetch();started();await gate;await route.fulfill({response:old});});
+ await page.getByRole('button',{name:'تحديث الأرقام'}).click();await waiting;
+ await begin();await expect(page.getByRole('heading',{name:'عملية محتاجة تأكيد'})).toBeVisible();
+ expect((await page.request.post('/api/sales/receipts',{headers,data:{id:randomUUID(),customerId:customer.id,amount:20}})).ok()).toBeTruthy();
+ await end();await expect(page.getByRole('heading',{name:'لازم نحدّث الأرقام الأول'})).toBeVisible();
+ release();
+ await expect(page.getByRole('button',{name:'تحديث الأرقام'})).toBeEnabled();
+ await expect(page.getByRole('heading',{name:'لازم نحدّث الأرقام الأول'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'تسجيل فاتورة',exact:true})).toHaveCount(0);
+ await page.unroute('**/api/sales/overview');
+ await page.getByRole('button',{name:'تحديث الأرقام'}).click();
+ await expect(page.getByRole('heading',{name:'لازم نحدّث الأرقام الأول'})).toHaveCount(0);
+ const row=page.locator('tr').filter({hasText:customer.name});await expect(row).toContainText('٨٠');
+ await other.close();
+});
+
+test('تحديث المبيعات بعد حفظ دفعة لا يقبل ردًا سابقًا لعملية تبويب آخر',async({page,context})=>{
+ await signInAsManager(page);
+ const token=await page.evaluate(()=>localStorage.getItem('mandoub.token'));
+ const headers={'X-Mandoub-Token':token!,'X-Mandoub-Client':'admin'};
+ const me=await (await page.request.get('/api/auth/me',{headers})).json();
+ const make=async(name:string)=>{
+  const customer=(await (await page.request.post('/api/customers',{headers,data:{name}})).json()).customer;
+  expect((await page.request.post('/api/sales/opening',{headers,data:{id:randomUUID(),customerId:customer.id,amount:100}})).ok()).toBeTruthy();
+  return customer;
+ };
+ const a=await make(`عميل أول سباق ${Date.now()}`), b=await make(`عميل ثاني سباق ${Date.now()}`);
+ await page.getByRole('button',{name:'المبيعات',exact:true}).click();
+ const row=page.locator('tr').filter({hasText:a.name});await row.getByRole('button',{name:'تسجيل دفعة'}).click();
+ await page.getByRole('textbox',{name:'المبلغ (ج.م)',exact:true}).fill('10');
+ await page.getByRole('button',{name:'مراجعة الدفعة'}).click();
+ const other=await context.newPage();await other.goto('/privacy');
+ const key=`mandoub.sales.pending.${me.user.id}`;
+ let release!:()=>void,started!:()=>void;const gate=new Promise<void>(r=>release=r),waiting=new Promise<void>(r=>started=r);
+ await page.route('**/api/sales/overview',async route=>{const old=await route.fetch();started();await gate;await route.fulfill({response:old});});
+ await page.getByRole('button',{name:'تأكيد وحفظ'}).click();await waiting;
+ await other.evaluate(k=>localStorage.setItem(k,JSON.stringify({kind:'receipt',path:'/api/sales/receipts',body:{id:'pending-test'}})),key);
+ await expect(page.getByRole('heading',{name:'عملية محتاجة تأكيد'})).toBeVisible();
+ expect((await page.request.post('/api/sales/receipts',{headers,data:{id:randomUUID(),customerId:b.id,amount:20}})).ok()).toBeTruthy();
+ await other.evaluate(k=>localStorage.removeItem(k),key);
+ await expect(page.getByRole('heading',{name:'لازم نحدّث الأرقام الأول'})).toBeVisible();
+ release();await expect(page.getByRole('button',{name:'تحديث الأرقام'})).toBeEnabled();
+ await expect(page.getByRole('heading',{name:'لازم نحدّث الأرقام الأول'})).toBeVisible();
+ await page.unroute('**/api/sales/overview');await page.getByRole('button',{name:'تحديث الأرقام'}).click();
+ await expect(page.locator('tr').filter({hasText:b.name})).toContainText('٨٠');await other.close();
+});
