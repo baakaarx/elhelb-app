@@ -242,3 +242,40 @@ test('unowned legacy work is not silently adopted or overwritten', async () => {
   await assert.rejects(q.addOwned('report', {id:'new'}, 'A', null));
   assert.equal((await q.snapshot(null)).count, 1);
 });
+
+test('account deletion preserves a concurrent owned addition after the empty sync check', async () => {
+  store.clear();
+  const queue = await createQueue();
+  const { deleteAccountAfterSync } = await import('../../mobile/src/accountDeletion.js');
+  await deleteAccountAfterSync({
+    sync: async () => ({ pending: (await queue.snapshot(null, 0)).count }),
+    erase: async () => { await queue.addOwned('order', { id: 'late-order' }, 'deleted-owner', null); },
+    after: async () => {},
+  });
+  assert.deepEqual(readRaw().map(item => item.key), ['late-order']);
+  assert.equal(await queue.owner(null), 'deleted-owner');
+});
+
+test('unreadable or foreign-owned work blocks deletion and survives an explicit override', async () => {
+  store.clear();
+  const queue = await createQueue();
+  const { deleteAccountAfterSync } = await import('../../mobile/src/accountDeletion.js');
+  await queue.addOwned('order', { id: 'foreign-order' }, 'other-owner', null);
+  let requests = 0;
+  const sync = async () => {
+    const snapshot = await queue.snapshot(null, 0);
+    return { pending: snapshot.count, blockedByOwner: snapshot.owner !== 'current-user' };
+  };
+  const ops = { sync, erase: async () => { requests++; }, after: async () => {} };
+  await assert.rejects(deleteAccountAfterSync(ops));
+  assert.equal(requests, 0);
+  await deleteAccountAfterSync({ ...ops, allowUnverified: true });
+  assert.equal(requests, 1);
+  assert.equal(await queue.owner(null), 'other-owner');
+  assert.deepEqual(readRaw().map(item => item.key), ['foreign-order']);
+  store.set(KEY, '{corrupt');
+  await assert.rejects(deleteAccountAfterSync(ops));
+  assert.equal(requests, 1);
+  await deleteAccountAfterSync({ ...ops, allowUnverified: true });
+  assert.equal(store.get(KEY), '{corrupt');
+});

@@ -11,7 +11,7 @@ import CustomersScreen from './src/CustomersScreen';
 import SettingsScreen from './src/SettingsScreen';
 import { UNCONFIGURED, me, logout, clearCurrentSession } from './src/api';
 import { clearDeviceData, getToken } from './src/storage';
-import { activateOutboxUser, clearOutboxForDeletedUser, deactivateOutboxUser, flushOutbox } from './src/reports';
+import { activateOutboxUser, countPendingOutbox, deactivateOutboxUser, flushOutbox } from './src/reports';
 import { hhmmss } from './src/format';
 import { stopTracking } from './src/tracking';
 import { useField } from './src/useField';
@@ -223,17 +223,24 @@ function Root() {
                 user={user}
                 field={field}
                 onLogout={() => { void requestLogout(user.id); }}
-                // The server has deleted the account. Stop all producers before clearing its on-device work.
+                // The server has deleted the account. Stop producers, but preserve any unsent work.
                 onDeleted={async () => {
-                  await stopTracking().catch(() => { Alert.alert('تعذر تأكيد إيقاف الموقع', 'أوقف الموقع من إعدادات الهاتف وتحقق من توقفه.'); });
-                  await deactivateOutboxUser();
+                  let trackingStopped = true;
+                  await stopTracking().catch(() => { trackingStopped = false; });
+                  let cleanupFailed = false;
+                  await deactivateOutboxUser().catch(() => { cleanupFailed = true; });
                   setUser(null);
-                  let outboxCleared = true;
-                  try { outboxCleared = await clearOutboxForDeletedUser(user.id); } catch { outboxCleared = false; }
-                  await clearCurrentSession();
-                  await clearDeviceData();
-                  if (!outboxCleared) {
-                    Alert.alert('تم حذف الحساب', 'لكن تعذر محو بعض البيانات المعلقة من الهاتف. لا تسجّل الدخول بحساب آخر على هذا الجهاز قبل التواصل مع المسؤول.');
+                  let pending: number | null = null;
+                  try { pending = await countPendingOutbox(); } catch { /* unknown is not empty */ }
+                  await clearCurrentSession().catch(() => { cleanupFailed = true; });
+                  await clearDeviceData().catch(() => { cleanupFailed = true; });
+                  const warnings: string[] = [];
+                  if (cleanupFailed) warnings.push('تعذر تأكيد تنظيف بيانات الجلسة على الهاتف؛ راجع المكتب.');
+                  if (!trackingStopped) warnings.push('تعذر تأكيد إيقاف الموقع؛ أوقفه من إعدادات الهاتف وتحقق من توقفه.');
+                  if (pending === null || pending > 0) warnings.push('قد تكون بيانات معلقة ما زالت على الهاتف. لم نمسحها؛ لا تمسح بيانات التطبيق وراجع المكتب.');
+                  if (warnings.length) {
+                    const message = warnings.join('\n');
+                    if (Platform.OS === 'web') window.alert(message); else Alert.alert('تم حذف الحساب: راجع التنبيهات', message);
                   }
                 }}
               />
