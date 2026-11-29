@@ -1,6 +1,6 @@
 import { useReveal } from './useReveal';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ApiError, api, post } from './api';
+import { ApiError, api, post, postSaved } from './api';
 import { dateTimeText } from './dates';
 import { hasInputPrecision, normalizeDecimal, ungroupPrice } from './decimal';
 import { recommendationQty } from './quantity';
@@ -144,7 +144,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
         localStorage.setItem(pendingKey,JSON.stringify(operation));
         setPendingRaw(JSON.stringify(operation));operationPanel.reveal();
         let result:unknown;
-        try { result = await post(operation.path,operation.body); }
+        try { result = await postSaved(operation.path,operation.body); }
         catch (error) {
           if (error instanceof SyntaxError) throw new ApiError('رد السيرفر غير واضح؛ لم نتأكد من الحفظ. أعد التأكيد بنفس الطلب ولا تسجل العملية مرة أخرى.', 0, 'UNCERTAIN_RESPONSE');
           throw error;
@@ -165,7 +165,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
           let sealed=false;
           try {
             const id=(operation.body as {id:string}).id;
-            const confirmation=await post<{ok?:unknown;state?:unknown;requestId?:unknown}>(isReceipt?'/api/sales/receipts/settle-rejection':'/api/sales/opening/settle-rejection',{id});
+            const confirmation=await postSaved<{ok?:unknown;state?:unknown;requestId?:unknown}>(isReceipt?'/api/sales/receipts/settle-rejection':'/api/sales/opening/settle-rejection',{id});
             sealed=confirmation?.ok===true && confirmation.state==='cancelled' && confirmation.requestId===id;
           } catch { /* no proof: preserve the request */ }
           if(!sealed) throw new ApiError('لم نتأكد من نتيجة العملية. قد تكون اتحفظت أو تصل متأخرة؛ راجع المسؤول ولا تسجلها مرة أخرى أو تمسح بيانات المتصفح.',0,'RETRY_RESULT_UNCERTAIN');

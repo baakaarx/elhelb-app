@@ -1,6 +1,6 @@
 import { useReveal } from './useReveal';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ApiError, api, patch, post } from './api';
+import { ApiError, api, patch, post, postSaved } from './api';
 import { dateTimeText } from './dates';
 import { hasInputPrecision, normalizeDecimal } from './decimal';
 import ConfirmAction from './ConfirmAction';
@@ -135,7 +135,7 @@ export default function Warehouses({userId}:{userId:string}) {
       if(existing !== null && existing!==serialized) {setPendingRaw(existing);throw Error('في حركة معلقة على الجهاز. لازم تتأكد منها الأول.');}
       localStorage.setItem(pendingKey,serialized);setPendingRaw(serialized);
       try {
-        const result = await post<unknown>(operation.path || '/api/warehouse/movements',operation.body);
+        const result = await postSaved<unknown>(operation.path || '/api/warehouse/movements',operation.body);
         const reply = result as {ok?:unknown;duplicate?:unknown;requestId?:unknown;productId?:unknown}|null;
         if (!reply || typeof reply !== 'object' || reply.ok !== true || typeof reply.duplicate !== 'boolean' || reply.requestId !== operation.body.id
           || (operation.path && (typeof reply.productId !== 'string' || !reply.productId))) {

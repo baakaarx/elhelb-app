@@ -128,6 +128,14 @@ export class Store {
       CREATE INDEX IF NOT EXISTS daily_reports_date ON daily_reports(report_date);
       CREATE INDEX IF NOT EXISTS daily_reports_time ON daily_reports(created_at);
       CREATE INDEX IF NOT EXISTS daily_report_visits_report ON daily_report_visits(report_id, position);
+      -- The same minimal replay barrier applies to office deletes, retention sweeps, and
+      -- ON DELETE CASCADE when an account is erased. Trigger work rolls back with the delete.
+      CREATE TRIGGER IF NOT EXISTS guard_deleted_report BEFORE DELETE ON reports BEGIN
+        INSERT OR IGNORE INTO report_deletion_guards(action,id_digest) VALUES('report.delete',report_id_digest(OLD.id));
+      END;
+      CREATE TRIGGER IF NOT EXISTS guard_deleted_daily_report BEFORE DELETE ON daily_reports BEGIN
+        INSERT OR IGNORE INTO report_deletion_guards(action,id_digest) VALUES('daily_report.delete',report_id_digest(OLD.id));
+      END;
       -- ---- What the company sells: the price list and the items -------------------------------
       --
       -- The types of buyer, named by the office. This is what «same farm, two prices» means in this

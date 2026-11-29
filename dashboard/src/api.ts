@@ -100,6 +100,15 @@ export async function apiBlob(path: string, init: RequestInit = {}, fallbackMess
 }
 
 export const post = <T>(path: string, body: unknown) => api<T>(path, { method: 'POST', body: JSON.stringify(body) });
+/** Only for operations durably saved with their original ID before sending. A timeout is an
+ * unknown result, not proof of failure; the caller must keep the saved operation for retry. */
+export async function postSaved<T>(path: string, body: unknown): Promise<T> {
+  try { return await dashboardReadWithDeadline(signal => api<T>(path, { method:'POST', body:JSON.stringify(body), signal })); }
+  catch (error) {
+    if (error instanceof ReadTimeoutError) throw new ApiError('انتهت مهلة تأكيد العملية. قد تكون اتحفظت؛ لا تكررها وراجع العملية المعلقة.',0,'WRITE_TIMEOUT');
+    throw error;
+  }
+}
 export const patch = <T>(path: string, body: unknown) => api<T>(path, { method: 'PATCH', body: JSON.stringify(body) });
 /**
  * A destructive call. `body` is sent when the endpoint requires an explicit confirmation — the
