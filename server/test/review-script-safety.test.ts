@@ -83,3 +83,15 @@ test('keystore tool passes passwords through environment rather than keytool arg
     assert.doesNotMatch(args, /secret-test-password/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+
+test('APK and VPS instructions do not overwrite the entire mobile env file', () => {
+  const apk = readFileSync(join(root, 'docs/BUILD-APK.md'), 'utf8');
+  const vps = readFileSync(join(root, 'docs/DEPLOY-VPS.md'), 'utf8');
+  for (const guide of [apk, vps]) {
+    assert.doesNotMatch(guide, /(?:Set-Content\s+\.env|>\s*\.env\b)/i);
+    assert.match(guide, /HTTPS/);
+  }
+  assert.match(apk, /\$env:EXPO_PUBLIC_API_URL/);
+  assert.match(vps, /build-apk\.sh/);
+});

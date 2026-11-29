@@ -24,6 +24,7 @@ test('المندوب يسجل طلبية من التطبيق من غير تقا�
   await page.getByRole('button', { name: 'تسجيل طلبية' }).click();
   // Wait for the order picker, rather than clicking an identically named customer on the home screen.
   await expect(page.getByPlaceholder('مثال: محمود أو 010')).toBeVisible();
+  await page.getByPlaceholder('مثال: محمود أو 010').fill('٠١٠٠٠٠٠٠٠٠٠');
   await page.getByRole('button', { name: /مزرعة النور/ }).click();
   await expect(page.getByRole('button', { name: 'اختار واحد تاني' })).toBeVisible();
   await page.getByPlaceholder('مثال: ٢٠ مبيد حشري فرتاك').fill('٣ يوريا ٤٦٪');
@@ -34,6 +35,7 @@ test('المندوب يسجل طلبية من التطبيق من غير تقا�
   expect(result.status()).toBe(201);
   const body = await result.json();
   expect(body.order.status).toBe('sent');
+  expect(body.order.customerName).toBe('مزرعة النور');
   await expect(page.getByText('الطلبية وصلت للمكتب وبقت مستنية المراجعة.')).toBeVisible();
   expect(body.order.recommendation).toBe('٣ يوريا ٤٦٪');
   expect(body.order.lines).toEqual([]);

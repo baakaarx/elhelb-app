@@ -219,14 +219,11 @@ BASE=http://127.0.0.1:3114 ADMIN_EMAIL=admin@smoke.test \
 الدليل الكامل في [`BUILD-APK.md`](BUILD-APK.md). أسرع طريق:
 
 ```bash
-cd mobile
-echo "EXPO_PUBLIC_API_URL=https://tracking.your-company.com" > .env
-cd .. && ./scripts/build-apk.sh https://tracking.your-company.com
+./scripts/build-apk.sh https://tracking.your-company.com
 # الناتج: mobile/dist-android/elhelp-engineer-1.0.0-release.apk
 ```
 
-- العنوان بيتحرق وقت البناء، فلازم يكون الدومين النهائي (HTTPS) مش `localhost`.
-- البناء بيربط عنوان http تلقائيًا كمسموح (cleartext) لو السيرفر لسه بدون شهادة؛ مع HTTPS
-  الإعداد بيرجع للوضع الآمن.
+- السكربت يمرر العنوان للبناء ولا يستبدل `mobile/.env` أو إعدادات OAuth الموجودة. العنوان بيتحرق وقت البناء، فلازم يكون الدومين النهائي (HTTPS) مش `localhost`.
+- البناء المحلي يسمح بـ HTTP للتجارب فقط، لكنه غير مشفر ويكشف الجلسات والبيانات للتنصت والتعديل. استخدم HTTPS موثوقًا للإنتاج. فتح اللوحة أو موقع المهندس من جهاز آخر على IP عبر HTTP قد يمنع Web Locks وميزات الأمان المطلوبة لحفظ العمليات؛ لا تعتمد عليه للإنتاج.
 - على الهاتف: اسمح بالموقع **«السماح دائمًا»**، ومن إعدادات البطارية اختر **«بدون قيود»**،
   وإلا سيوقف أندرويد التتبع في الخلفية.
