@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const mocks: Record<string,string> = {
  'react-native': `export const Platform={OS:'android'}`,
  'expo-battery': `export async function getBatteryLevelAsync(){if(globalThis.__track.delayBattery) await new Promise(resolve=>globalThis.__track.releaseBattery=resolve);return 1}`,
- 'expo-location': `export const Accuracy={High:1}; export const watchPositionAsync=(_opts,callback)=>new Promise(resolve=>{globalThis.__track.callback=callback;globalThis.__track.release=()=>{globalThis.__track.watcher=true;resolve({remove(){globalThis.__track.watcher=false}})}}); export const getForegroundPermissionsAsync=async()=>({status:'granted'}); export const getBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const requestForegroundPermissionsAsync=getForegroundPermissionsAsync; export const requestBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const hasStartedLocationUpdatesAsync=async()=>globalThis.__track.background; export const startLocationUpdatesAsync=async()=>{globalThis.__track.background=true}; export const stopLocationUpdatesAsync=async()=>{globalThis.__track.background=false}`,
+ 'expo-location': `export const Accuracy={High:1}; export const watchPositionAsync=(_opts,callback)=>new Promise((resolve,reject)=>{if(globalThis.__track.failWatch){reject(Error('watch failed'));return}globalThis.__track.callback=callback;globalThis.__track.release=()=>{globalThis.__track.watcher=true;resolve({remove(){if(globalThis.__track.failRemove)throw Error('remove failed');globalThis.__track.watcher=false}})}}); export const getForegroundPermissionsAsync=async()=>({status:'granted'}); export const getBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const requestForegroundPermissionsAsync=getForegroundPermissionsAsync; export const requestBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const hasStartedLocationUpdatesAsync=async()=>{if(globalThis.__track.failStatus)throw Error('status failed');return globalThis.__track.background}; export const startLocationUpdatesAsync=async()=>{globalThis.__track.background=true}; export const stopLocationUpdatesAsync=async()=>{if(globalThis.__track.failStop)throw Error('OS stop failed');globalThis.__track.background=false}`,
  'expo-task-manager': `export const isTaskDefined=()=>false;export const defineTask=(_,fn)=>{globalThis.__task=fn}`,
  './storage': `export async function setActiveShift(id){if(id===null && globalThis.__track.delayStop) await new Promise(resolve=>{globalThis.__track.releaseStop=resolve}); globalThis.__track.shift=id} export async function getActiveShift(){return globalThis.__track.shift} export async function getActiveUserId(){return globalThis.__track.owner} export async function getTrackingBinding(){return globalThis.__track.binding} export async function setTrackingBinding(binding){if(globalThis.__track.failBinding)throw Error('binding storage failed');globalThis.__track.binding=binding}`,
  './reports': `export async function enqueueLocation(point,owner){await Promise.resolve();globalThis.__track.points.push({...point,owner:owner??globalThis.__track.owner})} export async function flushOutbox(){}`,
@@ -100,12 +100,62 @@ test('an explicitly stopped binding does not fall back to stale legacy hints',as
 test('a failed binding write cannot start tracking; a failed stop write still stops the OS service',async()=>{
  const c=await load('tracking'), tracking=c.module.exports;
  c.__track.failBinding=true;
- await assert.rejects(tracking.startTracking('shift',{background:true,ownerId:'owner'}),/binding storage failed/);
+ await assert.rejects(tracking.startTracking('shift',{background:true,ownerId:'owner'}),/تعذر تأكيد إيقاف/);
  assert.equal(c.__track.watcher,false);assert.equal(c.__track.background,false);
  c.__track.failBinding=false;
  const start=tracking.startTracking('shift',{background:true,ownerId:'owner'});
  while(!c.__track.release) await new Promise(r=>setImmediate(r));
  c.__track.release();await start;
- c.__track.failBinding=true;await assert.rejects(tracking.stopTracking(),/binding storage failed/);
+ c.__track.failBinding=true;await assert.rejects(tracking.stopTracking(),/تعذر تأكيد إيقاف/);
  assert.equal(c.__track.watcher,false);assert.equal(c.__track.background,false);
+});
+
+
+test('watcher startup failure disables the published binding and prior background service',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ c.__track.background=true; c.__track.failWatch=true;
+ await assert.rejects(tracking.startTracking('shift',{background:true,ownerId:'owner'}));
+ assert.equal(c.__track.binding,null);
+ assert.equal(c.__track.shift,null);
+ assert.equal(c.__track.background,false);
+});
+
+test('OS refusal to stop background tracking is reported, not claimed successful',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ const start=tracking.startTracking('shift',{background:true,ownerId:'owner'});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release(); await start;
+ c.__track.failStop=true;
+ await assert.rejects(tracking.stopTracking());
+ assert.equal(c.__track.watcher,false); assert.equal(c.__track.binding,null);
+ assert.equal(c.__track.background,true);
+});
+
+
+test('removal failure still stops background service and can be retried',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ const start=tracking.startTracking('shift',{background:true,ownerId:'owner'});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release(); await start; c.__track.failRemove=true;
+ await assert.rejects(tracking.stopTracking());
+ assert.equal(c.__track.background,false); assert.equal(c.__track.watcher,true);
+ c.__track.failRemove=false; await tracking.stopTracking(); assert.equal(c.__track.watcher,false);
+});
+
+test('unknown OS state still attempts to stop and reports uncertainty',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ const start=tracking.startTracking('shift',{background:true,ownerId:'owner'});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release(); await start; c.__track.failStatus=true;
+ await assert.rejects(tracking.stopTracking());
+ assert.equal(c.__track.background,false); assert.equal(c.__track.watcher,false);
+});
+
+test('a failed replacement binding stops the old watcher and service rather than silently keeping them running',async()=>{
+ const c=await load('tracking'), tracking=c.module.exports;
+ const start=tracking.startTracking('old',{background:true,ownerId:'old-owner'});
+ while(!c.__track.release) await new Promise(r=>setImmediate(r));
+ c.__track.release(); await start; c.__track.failBinding=true;
+ await assert.rejects(tracking.startTracking('new',{background:true,ownerId:'new-owner'}));
+ assert.equal(c.__track.watcher,false); assert.equal(c.__track.background,false);
 });
