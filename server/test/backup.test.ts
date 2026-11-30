@@ -38,7 +38,9 @@ test('the nightly backup produces a file that opens and holds the data', () => {
 
     const files = readdirSync(backups).filter(name => name.endsWith('.db.gz'));
     assert.equal(files.length, 1, `expected one backup, found: ${files.join(', ') || 'none'}`);
-    assert.equal(statSync(join(backups, files[0])).mode & 0o777, 0o600);
+    if (process.platform !== 'win32') {
+      assert.equal(statSync(join(backups, files[0])).mode & 0o777, 0o600);
+    }
 
     const copy = join(dir, 'restored.db');
     const restored = gunzipSync(readFileSync(join(backups, files[0])));

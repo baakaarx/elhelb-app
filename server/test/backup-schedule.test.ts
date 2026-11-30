@@ -12,8 +12,11 @@ import { pruneBackups } from '../../scripts/backup-retention.mjs';
 
 const schedule=fileURLToPath(new URL('../../scripts/backup-scheduled.sh',import.meta.url));
 const env=(db:string,root:string)=>({...process.env,DB_PATH:db,BACKUP_ROOT:root,BACKUP_TIMEZONE:'Africa/Cairo'});
+const hasFlock=(()=>{try{execFileSync('bash',['-c','command -v flock'],{stdio:'ignore'});return true;}catch{return false;}})();
 
-test('daily and monthly snapshots are separate, restorable, private and do not touch the live database',()=>{
+test('daily and monthly snapshots are separate, restorable, private and do not touch the live database',{
+ skip:!hasFlock?'requires the Linux flock utility':false,
+},()=>{
  const dir=mkdtempSync(join(tmpdir(),'elhelp-schedule-'));
  try{
   const path=join(dir,'company.db'),root=join(dir,'backups'),store=new Store(path),now=Date.now();
@@ -26,7 +29,8 @@ test('daily and monthly snapshots are separate, restorable, private and do not t
    for(const mode of ['daily','monthly']){
     execFileSync('bash',[schedule,mode],{env:env(path,root),stdio:'pipe'});
     const archives=readdirSync(join(root,mode)).filter(x=>x.endsWith('.db.gz'));assert.equal(archives.length,1);
-    const archive=join(root,mode,archives[0]);assert.equal(statSync(archive).mode & 0o777,0o600);
+    const archive=join(root,mode,archives[0]);
+    if(process.platform!=='win32')assert.equal(statSync(archive).mode & 0o777,0o600);
     const restored=join(dir,`${mode}-restore.db`);writeFileSync(restored,gunzipSync(readFileSync(archive)));
     const copy=new DatabaseSync(restored,{readOnly:true});try{
      assert.equal(copy.prepare('PRAGMA integrity_check').get()?.integrity_check,'ok');
@@ -47,9 +51,16 @@ test('retention removes only expired valid archives and never follows symlinks o
   const make=(folder:string,name:string,age:number)=>{const path=join(folder,name);writeFileSync(path,'test');const time=new Date(now.getTime()-age*day);utimesSync(path,time,time);};
   make(daily,'mandoub-2026-10-15_0230-old001.db.gz',31);make(daily,'mandoub-2026-10-16_0230-new001.db.gz',29);
   make(daily,'mandoub-2026-10-14_0230-future.db.gz',-1);make(daily,'mandoub-2026-13-01_0230-bad001.db.gz',40);
-  make(daily,'personal-file.db.gz',90);symlinkSync(join(dir,'missing'),join(daily,'mandoub-2026-01-01_0230-link01.db.gz'));
+  make(daily,'personal-file.db.gz',90);
+  let symlinkCreated=false;
+  try { symlinkSync(join(dir,'missing'),join(daily,'mandoub-2026-01-01_0230-link01.db.gz')); symlinkCreated=true; }
+  catch(error) {
+   const code=(error as NodeJS.ErrnoException).code;
+   if(process.platform!=='win32'||!['EPERM','EACCES','ENOTSUP'].includes(code??''))throw error;
+  }
   assert.equal(pruneBackups(daily,'daily',now),1);assert.ok(readdirSync(daily).includes('mandoub-2026-10-16_0230-new001.db.gz'));
-  assert.ok(readdirSync(daily).includes('personal-file.db.gz'));assert.ok(readdirSync(daily).includes('mandoub-2026-01-01_0230-link01.db.gz'));
+  assert.ok(readdirSync(daily).includes('personal-file.db.gz'));
+  if(symlinkCreated)assert.ok(readdirSync(daily).includes('mandoub-2026-01-01_0230-link01.db.gz'));
   assert.ok(readdirSync(daily).includes('mandoub-2026-10-14_0230-future.db.gz'));assert.ok(readdirSync(daily).includes('mandoub-2026-13-01_0230-bad001.db.gz'));
   make(monthly,'mandoub-2025-11-01_0245-old001.db.gz',380);make(monthly,'mandoub-2025-12-01_0245-new001.db.gz',350);make(monthly,'mandoub-2026-11-01_0245-new002.db.gz',14);
   assert.equal(pruneBackups(monthly,'monthly',now),1);assert.equal(readdirSync(monthly).length,2);
@@ -65,11 +76,40 @@ test('a failed new snapshot never prunes an older backup',()=>{
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 
-test('scheduled backup refuses a symlink directory and invalid mode',()=>{
+test('scheduled backup refuses a symlink directory',{
+ skip:!hasFlock?'requires flock':false,
+},t=>{
  const dir=mkdtempSync(join(tmpdir(),'elhelp-schedule-links-'));try{
-  const root=join(dir,'backups');mkdirSync(root);const target=join(dir,'elsewhere');mkdirSync(target);symlinkSync(target,join(root,'daily'));
+  const root=join(dir,'backups');mkdirSync(root);const target=join(dir,'elsewhere');mkdirSync(target);
+  try { symlinkSync(target,join(root,'daily')); }
+  catch(error) {
+   const code=(error as NodeJS.ErrnoException).code;
+   if(process.platform==='win32'&&['EPERM','EACCES','ENOTSUP'].includes(code??'')){t.skip('symlink creation is not permitted');return;}
+   throw error;
+  }
   assert.throws(()=>execFileSync('bash',[schedule,'daily'],{env:env(join(dir,'missing.db'),root),stdio:'pipe'}));
   assert.deepEqual(readdirSync(target),[]);
-  assert.throws(()=>execFileSync('bash',[schedule,'yearly'],{env:env(join(dir,'missing.db'),root),stdio:'pipe'}));
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('scheduled backup rejects an invalid mode before touching the lock utility',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'elhelp-schedule-invalid-'));try{
+  assert.throws(()=>execFileSync('bash',[schedule,'yearly'],{env:env(join(dir,'missing.db'),join(dir,'backups')),stdio:'pipe'}));
+ }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+test('scheduled backup reports the missing lock utility instead of claiming contention',{
+ skip:hasFlock?'flock is available':false,
+},()=>{
+ const dir=mkdtempSync(join(tmpdir(),'elhelp-schedule-no-flock-'));try{
+  assert.throws(
+   ()=>execFileSync('bash',[schedule,'daily'],{env:env(join(dir,'missing.db'),join(dir,'backups')),stdio:'pipe'}),
+   error=>{
+    const stderr=(error as NodeJS.ErrnoException & {stderr?:Buffer}).stderr?.toString()??'';
+    assert.match(stderr,/flock is required/);
+    assert.doesNotMatch(stderr,/another backup is running/);
+    return true;
+   },
+  );
  }finally{rmSync(dir,{recursive:true,force:true});}
 });

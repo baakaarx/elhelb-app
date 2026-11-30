@@ -11,8 +11,12 @@ BACKUP_ROOT="${BACKUP_ROOT:-/var/lib/elhelp/backups}"
 export TZ="${BACKUP_TIMEZONE:-Africa/Cairo}"
 mkdir -p -- "$BACKUP_ROOT"
 # One job at a time; a skipped or failed invocation must be monitored and retried by operations.
+if ! command -v flock >/dev/null 2>&1; then
+  echo 'backup failed: flock is required for scheduled backups' >&2
+  exit 1
+fi
 exec 9>"$BACKUP_ROOT/.backup.lock"
-flock -n 9 || { echo 'backup failed: another backup is running' >&2; exit 1; }
+if ! flock -n 9; then echo 'backup failed: another backup is running' >&2; exit 1; fi
 if [[ -L "$BACKUP_ROOT/$MODE" ]]; then echo 'backup failed: backup directory is a symlink' >&2; exit 1; fi
 mkdir -p -- "$BACKUP_ROOT/$MODE"
 # The snapshotter uses VACUUM INTO, SQLite integrity_check and gzip -t, then publishes atomically.

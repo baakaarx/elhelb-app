@@ -70,6 +70,11 @@ export function createSession(store: Store, userId: string) {
   return { token, expiresAt };
 }
 
+export function setSessionExpiryHeaders(res: Response, expiresAt: number): void {
+  res.setHeader('X-Mandoub-Session-Expires-At', String(expiresAt));
+  res.setHeader('X-Mandoub-Session-Remaining-Ms', String(Math.max(0, expiresAt - Date.now())));
+}
+
 export type ClientRole = 'admin' | 'rep';
 export const SESSION_COOKIES: Record<ClientRole, string> = { admin: 'mandoub_admin_session', rep: 'mandoub_rep_session' };
 const LEGACY_COOKIE = 'mandoub_session';
@@ -205,7 +210,7 @@ export function requireAuth(store: Store, role?: ClientRole) {
       setSessionCookie(req, res, user.role as ClientRole, matched, SESSION_MS);
     }
     const session = store.get('SELECT expires_at FROM sessions WHERE token_hash=?', tokenHash(matched));
-    if (session) res.setHeader('X-Mandoub-Session-Expires-At', String(session.expires_at));
+    if (session) setSessionExpiryHeaders(res, Number(session.expires_at));
     next();
   };
 }

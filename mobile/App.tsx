@@ -11,7 +11,8 @@ import CustomersScreen from './src/CustomersScreen';
 import SettingsScreen from './src/SettingsScreen';
 import { UNCONFIGURED, me, logout, clearCurrentSession, onSessionExpiryUpdated, onSessionInvalidated } from './src/api';
 import { clearDeviceData, clearOfflineSession, getOfflineSession, getToken } from './src/storage';
-import { canUseOfflineSession } from './src/offlineSessionPolicy';
+import { canUseOfflineSession, isOfflineSessionExpired } from './src/offlineSessionPolicy';
+import { getBootInfo } from './modules/offline-boot-identity';
 import { activateOutboxUser, countPendingOutbox, deactivateOutboxUser, flushOutbox } from './src/reports';
 import { hhmmss } from './src/format';
 import { stopTracking } from './src/tracking';
@@ -81,7 +82,7 @@ function Root() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [tab, setTab] = useState<Tab>('home');
   const [checking, setChecking] = useState(true);
-  const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
+  const [sessionExpiresAtMonotonicMs, setSessionExpiresAtMonotonicMs] = useState<number | null>(null);
   const expiringSession = useRef(false);
 
   const onSessionExpired = useCallback(async (invalidToken?: string | null) => {
@@ -97,30 +98,32 @@ function Root() {
   const field = useField(user ?? null, onSessionExpired);
   useEffect(() => { if (user) expiringSession.current = false; }, [user?.id]);
   useEffect(() => onSessionInvalidated(token => { void onSessionExpired(token); }), [onSessionExpired]);
-  useEffect(() => onSessionExpiryUpdated(setSessionExpiresAt), []);
+  useEffect(() => onSessionExpiryUpdated((_expiresAt, deadline) => setSessionExpiresAtMonotonicMs(deadline)), []);
   useEffect(() => {
-    if (!user) { setSessionExpiresAt(null); return; }
+    if (!user) { setSessionExpiresAtMonotonicMs(null); return; }
     let active = true;
     void getToken().then(token => token ? getOfflineSession(token) : null).then(session => {
-      if (active && session?.user.id === user.id) setSessionExpiresAt(session.expiresAt);
+      if (active && session?.user.id === user.id) setSessionExpiresAtMonotonicMs(session.expiresAtMonotonicMs);
     });
     return () => { active = false; };
   }, [user?.id]);
   useEffect(() => {
-    if (!user || sessionExpiresAt === null) return;
+    const expiryDeadline = sessionExpiresAtMonotonicMs;
+    if (!user || expiryDeadline === null) return;
     const timer = setTimeout(() => {
       void (async () => {
         const token = await getToken();
         const session = token ? await getOfflineSession(token) : null;
-        if (session && session.user.id === user.id && canUseOfflineSession(session, token, Date.now())) {
-          setSessionExpiresAt(session.expiresAt);
+        const bootInfo = getBootInfo();
+        if (session && session.user.id === user.id && canUseOfflineSession(session, token, bootInfo)) {
+          setSessionExpiresAtMonotonicMs(session.expiresAtMonotonicMs);
           return;
         }
-        void onSessionExpired();
+        if (session && isOfflineSessionExpired(session, bootInfo)) void onSessionExpired();
       })();
-    }, Math.max(0, sessionExpiresAt - Date.now()));
+    }, Math.max(0, expiryDeadline - (getBootInfo()?.elapsedMs ?? expiryDeadline)));
     return () => clearTimeout(timer);
-  }, [user?.id, sessionExpiresAt, onSessionExpired]);
+  }, [user?.id, sessionExpiresAtMonotonicMs, onSessionExpired]);
   useEffect(() => {
     if (Platform.OS !== 'web' || !user) return;
     const onStorage = (event: StorageEvent) => {
@@ -210,13 +213,13 @@ function Root() {
       } catch (error) {
         const token = await getToken();
         const session = (error as { status?: number }).status === 0 && token ? await getOfflineSession(token) : null;
-        if (session && canUseOfflineSession(session, token, Date.now())) {
+        if (session && canUseOfflineSession(session, token, getBootInfo())) {
           await activateOutboxUser(session.user.id);
           setUser(session.user);
         } else {
           setUser(null);
           await deactivateOutboxUser();
-          if (token && session) {
+          if (token && session && isOfflineSessionExpired(session, getBootInfo())) {
             await clearCurrentSession().catch(error => console.warn('[session] could not clear expired token', error));
             await clearOfflineSession(session.user.id, token).catch(error => console.warn('[session] could not clear expired field data', error));
             await clearDeviceData().catch(error => console.warn('[session] could not clear expired tracking state', error));

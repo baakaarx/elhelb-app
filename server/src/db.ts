@@ -13,9 +13,8 @@ const DEFAULT_REP_COLOR = '#28745b';
 /**
  * The buyer types an installation starts with, in the order the office reads them.
  *
- * They are a starting point, not a fixed list: the office renames them and adds its own (a «موزع» rate
- * is a real thing in this trade). A new installation and an old database gaining the price list both get
- * these three; nobody who deleted one ever gets it back on a restart.
+ * They are a development starting point, not a fixed list: production installs start with an empty
+ * price list, and the office names and adds its own rates.
  */
 export const DEFAULT_PRICE_TIERS = ['جملة', 'نصف جملة', 'تجزئة'];
 export const AUTO_CLOSED_OUTCOME = 'أُغلقت تلقائيًا: انتهت الوردية قبل تسجيل النتيجة';
@@ -35,7 +34,7 @@ export function runCleanup(store: Pick<Store, 'cleanup'>, retentionDays: number)
 
 export class Store {
   db: DatabaseSync;
-  constructor(path: string) {
+  constructor(path: string, options: { seedDefaultPriceTiers?: boolean } = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     // Register per connection so stored values and search terms use the same Unicode rules.
@@ -689,7 +688,7 @@ export class Store {
     // The check is made here, at seeding time, and not from a flag read before the schema block ran: an
     // installation whose boot died between creating this table and filling it has to end up with a list
     // the next time it comes up.
-    if (!this.get('SELECT 1 AS x FROM price_tiers LIMIT 1')) {
+    if (options.seedDefaultPriceTiers !== false && !this.get('SELECT 1 AS x FROM price_tiers LIMIT 1')) {
       const now = Date.now();
       for (const [position, name] of DEFAULT_PRICE_TIERS.entries()) {
         this.run('INSERT INTO price_tiers(id,name,position,created_at,updated_at) VALUES (?,?,?,?,?)', randomUUID(), name, position, now, now);

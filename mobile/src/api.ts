@@ -1,7 +1,8 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import { getToken, setToken, clearTokenIfMatches, getOfflineSession, saveOfflineSession, updateOfflineSessionExpiry } from './storage';
-import { canUseOfflineSession } from './offlineSessionPolicy';
+import { getToken, setToken, clearTokenIfMatches, getOfflineSession, saveOfflineSession, updateOfflineSessionExpiry, updateOfflineSessionUser } from './storage';
+import { canUseOfflineSession, isOfflineSessionExpired } from './offlineSessionPolicy';
+import { getBootInfo } from '../modules/offline-boot-identity';
 import { isConfirmedOrderResponse } from './orderDelivery';
 import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedReport } from './actionConfirmation';
 import { networkMessage } from './networkMessage';
@@ -45,10 +46,10 @@ let boundToken: string | null | undefined;
 // Distinguishes even two logins to the same account; old asynchronous work must not own the new session.
 let sessionGeneration = 0;
 const sessionInvalidationListeners = new Set<(token: string | null) => void>();
-const sessionExpiryListeners = new Set<(expiresAt: number) => void>();
-let lastVerifiedSession: { token: string; expiresAt: number } | null = null;
+const sessionExpiryListeners = new Set<(expiresAt: number, expiresAtMonotonicMs: number | null) => void>();
+let lastVerifiedSession: { token: string; expiresAt: number; remainingMs: number | null } | null = null;
 export const getSessionGeneration = () => sessionGeneration;
-export const onSessionExpiryUpdated = (listener: (expiresAt: number) => void) => {
+export const onSessionExpiryUpdated = (listener: (expiresAt: number, expiresAtMonotonicMs: number | null) => void) => {
   sessionExpiryListeners.add(listener);
   return () => { sessionExpiryListeners.delete(listener); };
 };
@@ -68,6 +69,7 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
   const generation = sessionGeneration;
   const loginRequest = path === '/api/auth/login' || path === '/api/auth/oauth';
   const current = await getToken();
+  const requestBootInfo = getBootInfo();
   if (!loginRequest && generation !== sessionGeneration) throw new ApiError('الجلسة اتغيرت قبل إرسال الطلب.', 0, 'STALE_SESSION_RESPONSE');
   if (boundToken === undefined && !loginRequest) boundToken = current;
   if (!loginRequest && current !== boundToken) throw new ApiError('الجلسة اتغيرت في تبويب آخر. سجّل الدخول من جديد قبل المتابعة.', 401, 'SESSION_CHANGED');
@@ -75,7 +77,7 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
   const token = loginRequest ? null : boundToken;
   if (token) {
     const savedSession = await getOfflineSession(token);
-    if (savedSession && !canUseOfflineSession(savedSession, token, Date.now())) {
+    if (savedSession && isOfflineSessionExpired(savedSession, getBootInfo())) {
       await clearTokenIfMatches(token);
       if (boundToken === token) boundToken = null;
       lastVerifiedSession = null;
@@ -114,14 +116,25 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
     const code = typeof body?.code === 'string' ? body.code : undefined;
     throw new ApiError(body?.error || `فشل الطلب (${res.status})`, res.status, code);
   }
-  if (!loginRequest && token) {
-    const expiresAt = Number(res.headers.get('X-Mandoub-Session-Expires-At'));
-    if (Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
-      lastVerifiedSession = { token, expiresAt };
-      try { await updateOfflineSessionExpiry(token, expiresAt); }
+  const expiresAt = Number(res.headers.get('X-Mandoub-Session-Expires-At'));
+  const remainingMs = Number(res.headers.get('X-Mandoub-Session-Remaining-Ms'));
+  const responseBootInfo = getBootInfo();
+  const sameBootClock = requestBootInfo && responseBootInfo?.id === requestBootInfo.id;
+  const requestElapsedMs = sameBootClock ? Math.max(0, responseBootInfo.elapsedMs - requestBootInfo.elapsedMs) : null;
+  const trustedRemainingMs = requestElapsedMs === null ? null : Math.max(0, remainingMs - requestElapsedMs);
+  const validExpiry = Number.isSafeInteger(expiresAt) && Number.isSafeInteger(remainingMs)
+    && trustedRemainingMs !== null && trustedRemainingMs > 0;
+  const responseToken = loginRequest && typeof body?.token === 'string' ? body.token : token;
+  if (responseToken && validExpiry) {
+    lastVerifiedSession = { token: responseToken, expiresAt, remainingMs: trustedRemainingMs };
+    if (!loginRequest) {
+      try { await updateOfflineSessionExpiry(responseToken, expiresAt, trustedRemainingMs); }
       catch (error) { console.warn('[session] could not persist the verified expiry', error); }
-      for (const listener of sessionExpiryListeners) listener(expiresAt);
+      const savedSession = await getOfflineSession(responseToken);
+      for (const listener of sessionExpiryListeners) listener(expiresAt, savedSession?.expiresAtMonotonicMs ?? null);
     }
+  } else if (loginRequest && typeof body?.token === 'string' && Number.isSafeInteger(body?.expiresAt)) {
+    lastVerifiedSession = { token: body.token, expiresAt: body.expiresAt, remainingMs: null };
   }
   return body as T;
 }
@@ -160,17 +173,19 @@ export async function login(email: string, password: string) {
   ++sessionGeneration;
   boundToken = res.token;
   await setToken(res.token);
-  lastVerifiedSession = { token: res.token, expiresAt: res.expiresAt };
-  for (const listener of sessionExpiryListeners) listener(res.expiresAt);
-  try { await saveOfflineSession(res.user, res.token, res.expiresAt); }
+  const verified = lastVerifiedSession?.token === res.token ? lastVerifiedSession : null;
+  if (!verified) lastVerifiedSession = { token: res.token, expiresAt: res.expiresAt, remainingMs: null };
+  try { await saveOfflineSession(res.user, res.token, res.expiresAt, verified?.remainingMs ?? undefined); }
   catch (error) { console.warn('[session] could not persist the offline session', error); }
+  const savedSession = await getOfflineSession(res.token);
+  for (const listener of sessionExpiryListeners) listener(res.expiresAt, savedSession?.expiresAtMonotonicMs ?? null);
   return res.user;
 }
 export async function me() {
   const result = await request<{ user: User }>('/api/auth/me', { method: 'GET' }, undefined, { readDeadlineMs: 5000 });
   const token = await getToken();
   if (token && lastVerifiedSession?.token === token) {
-    try { await saveOfflineSession(result.user, token, lastVerifiedSession.expiresAt); }
+    try { await updateOfflineSessionUser(token, result.user); }
     catch (error) { console.warn('[session] could not persist the verified session', error); }
   }
   return result.user;
@@ -222,10 +237,12 @@ export async function oauthLogin(provider: 'google' | 'apple', idToken: string, 
   ++sessionGeneration;
   boundToken = res.token;
   await setToken(res.token);
-  lastVerifiedSession = { token: res.token, expiresAt: res.expiresAt };
-  for (const listener of sessionExpiryListeners) listener(res.expiresAt);
-  try { await saveOfflineSession(res.user, res.token, res.expiresAt); }
+  const verified = lastVerifiedSession?.token === res.token ? lastVerifiedSession : null;
+  if (!verified) lastVerifiedSession = { token: res.token, expiresAt: res.expiresAt, remainingMs: null };
+  try { await saveOfflineSession(res.user, res.token, res.expiresAt, verified?.remainingMs ?? undefined); }
   catch (error) { console.warn('[session] could not persist the offline session', error); }
+  const savedSession = await getOfflineSession(res.token);
+  for (const listener of sessionExpiryListeners) listener(res.expiresAt, savedSession?.expiresAtMonotonicMs ?? null);
   return res.user;
 }
 // Used only by the durable GPS outbox. A timed-out batch stays queued with its original point IDs.
