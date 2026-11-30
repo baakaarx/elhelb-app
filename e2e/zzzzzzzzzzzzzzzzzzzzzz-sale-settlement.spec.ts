@@ -15,7 +15,7 @@ async function setup(page:Page){
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByRole('button',{name:'تسجيل فاتورة',exact:true}).click();
  const form=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
  await selectSalesOption(page,'تصفية الأصناف للسطر ١',product.id,'الصنف ١',product.id);await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).fill('10');
- await form.getByRole('combobox',{name:'العميل',exact:true}).selectOption(customer.id);await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(warehouse.id);
+ await page.getByLabel('تصفية أسماء المشترين للفاتورة').fill(customer.id);await form.getByRole('combobox',{name:'العميل',exact:true}).selectOption(customer.id);await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(warehouse.id);
  await form.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption('none');await form.getByRole('textbox',{name:'الكمية'}).fill('1');await form.getByRole('textbox',{name:'المدفوع دلوقتي (ج.م)'}).fill('0');await page.getByRole('button',{name:'مراجعة الفاتورة'}).click();
  return {headers,user,customer,warehouse,product};
 }
