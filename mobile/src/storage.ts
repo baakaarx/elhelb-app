@@ -1,7 +1,8 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { Customer, Product, RepSummary, User, Visit } from './types';
-import { canUseOfflineSession } from './offlineSessionPolicy';
+import { canUseOfflineSession, isOfflineSessionExpired } from './offlineSessionPolicy';
+import { getBootInfo } from '../modules/offline-boot-identity';
 
 const TOKEN_KEY = 'mandoub_token';
 const CONSENT_KEY = 'mandoub_consent_at';
@@ -76,9 +77,11 @@ async function setPrivateString(key: string, value: string | null): Promise<void
 }
 
 export interface OfflineSession {
-  version: 1;
+  version: 2;
   token: string;
   expiresAt: number;
+  bootId: string | null;
+  expiresAtMonotonicMs: number | null;
   user: User;
 }
 
@@ -117,40 +120,76 @@ export async function getOfflineSession(expectedToken?: string): Promise<Offline
     if (!raw) return null;
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== 'object') return null;
-    const session = value as Partial<OfflineSession>;
-    if (session.version !== 1 || typeof session.token !== 'string' || !session.token
-      || !Number.isSafeInteger(session.expiresAt) || !session.user || typeof session.user.id !== 'string') return null;
+    const session = value as Record<string, unknown>;
+    if ((session.version !== 1 && session.version !== 2) || typeof session.token !== 'string' || !session.token
+      || !Number.isSafeInteger(session.expiresAt) || !session.user || typeof session.user !== 'object'
+      || typeof (session.user as Partial<User>).id !== 'string') return null;
     if (expectedToken !== undefined && session.token !== expectedToken) return null;
-    return session as OfflineSession;
+    const base = { token: session.token, expiresAt: session.expiresAt as number, user: session.user as User };
+    if (session.version === 1) {
+      return { ...base, version: 2, bootId: null, expiresAtMonotonicMs: null };
+    }
+    if ((session.bootId !== null && typeof session.bootId !== 'string')
+      || (session.expiresAtMonotonicMs !== null && !Number.isSafeInteger(session.expiresAtMonotonicMs))) return null;
+    return {
+      ...base,
+      version: 2,
+      bootId: session.bootId as string | null,
+      expiresAtMonotonicMs: session.expiresAtMonotonicMs as number | null,
+    };
   } catch { return null; }
 }
 
 export async function hasActiveOfflineSession(userId: string): Promise<boolean> {
   const token = await getToken();
   const session = token ? await getOfflineSession(token) : null;
-  return !!session && session.user.id === userId && canUseOfflineSession(session, token, Date.now());
+  return !!session && session.user.id === userId && canUseOfflineSession(session, token, getBootInfo());
 }
 
 /** Headless location tasks use this to stop persisting fixes after their owning session expires. */
 export async function lockExpiredDeviceSession(userId: string): Promise<boolean> {
   if (await getActiveUserId() !== userId || await hasActiveOfflineSession(userId)) return false;
   const session = await getOfflineSession();
-  if (session?.user.id === userId) await clearOfflineSession(userId, session.token);
+  if (session?.user.id === userId && isOfflineSessionExpired(session, getBootInfo())) {
+    await clearOfflineSession(userId, session.token);
+  }
   await Promise.all([setTrackingBinding(null), setActiveShift(null), setActiveUserId(null)]);
   return true;
 }
 
-export async function saveOfflineSession(user: User, token: string, expiresAt: number): Promise<void> {
-  if (!token || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+export async function saveOfflineSession(user: User, token: string, expiresAt: number, remainingMs?: number): Promise<void> {
+  if (!token || !Number.isSafeInteger(expiresAt)) {
     throw new Error('تعذر حفظ مدة الجلسة الآمنة على الجهاز.');
   }
-  await setOfflineValue(OFFLINE_SESSION_KEY, JSON.stringify({ version: 1, token, expiresAt, user } satisfies OfflineSession));
+  const bootInfo = getBootInfo();
+  const validRemainingMs = Number.isSafeInteger(remainingMs) && remainingMs! > 0 ? remainingMs! : null;
+  await setOfflineValue(OFFLINE_SESSION_KEY, JSON.stringify({
+    version: 2,
+    token,
+    expiresAt,
+    bootId: bootInfo && validRemainingMs !== null ? bootInfo.id : null,
+    expiresAtMonotonicMs: bootInfo && validRemainingMs !== null ? bootInfo.elapsedMs + validRemainingMs : null,
+    user,
+  } satisfies OfflineSession));
 }
 
-export async function updateOfflineSessionExpiry(token: string, expiresAt: number): Promise<void> {
-  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
+export async function updateOfflineSessionExpiry(token: string, expiresAt: number, remainingMs: number): Promise<void> {
+  if (!Number.isSafeInteger(expiresAt) || !Number.isSafeInteger(remainingMs) || remainingMs <= 0) return;
   const session = await getOfflineSession(token);
-  if (session) await setOfflineValue(OFFLINE_SESSION_KEY, JSON.stringify({ ...session, expiresAt }));
+  if (!session) return;
+  const bootInfo = getBootInfo();
+  await setOfflineValue(OFFLINE_SESSION_KEY, JSON.stringify({
+    ...session,
+    version: 2,
+    expiresAt,
+    bootId: bootInfo?.id ?? null,
+    expiresAtMonotonicMs: bootInfo ? bootInfo.elapsedMs + remainingMs : null,
+  }));
+}
+
+export async function updateOfflineSessionUser(token: string, user: User): Promise<void> {
+  const session = await getOfflineSession(token);
+  if (session) await setOfflineValue(OFFLINE_SESSION_KEY, JSON.stringify({ ...session, user }));
 }
 
 function cachePrefix(userId: string): string {
@@ -215,7 +254,7 @@ export async function getOfflineFieldCache(userId: string): Promise<OfflineField
   return queueFieldCacheOperation(async () => {
     const token = await getToken();
     const session = token ? await getOfflineSession(token) : null;
-    if (!session || !canUseOfflineSession(session, token, Date.now()) || session.user.id !== userId) return null;
+    if (!session || !canUseOfflineSession(session, token, getBootInfo()) || session.user.id !== userId) return null;
     return readFieldCache(userId);
   });
 }
@@ -224,7 +263,7 @@ export async function updateOfflineFieldCache(userId: string, patch: Partial<Omi
   await queueFieldCacheOperation(async () => {
     const token = await getToken();
     const session = token ? await getOfflineSession(token) : null;
-    if (!session || !canUseOfflineSession(session, token, Date.now()) || session.user.id !== userId) return;
+    if (!session || !canUseOfflineSession(session, token, getBootInfo()) || session.user.id !== userId) return;
     const previous = await readFieldCache(userId);
     await writeFieldCache({
       version: 1,

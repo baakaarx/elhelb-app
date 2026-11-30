@@ -23,7 +23,7 @@ function getArg(name: string) {
 
 async function main() {
   const config = readConfig();
-  const store = new Store(config.dbPath);
+  const store = new Store(config.dbPath, { seedDefaultPriceTiers: !config.production });
   const agent = new ElHelpAgent(store, config.timezone, { retentionDays: config.retentionDays });
 
   if (cmd === 'skills') {

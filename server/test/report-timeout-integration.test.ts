@@ -15,7 +15,8 @@ import type { OutboxItem } from '../../mobile/src/types.js';
 const mocks:Record<string,string>={
  'expo-constants':'export default {expoConfig:{extra:{apiUrl:"https://test.invalid"}}};',
  'react-native':'export const Platform={OS:"web"};',
- './storage':'export const getToken=async()=>globalThis.__token;export const setToken=async v=>{globalThis.__token=v};export const clearTokenIfMatches=async v=>{if(globalThis.__token===v)globalThis.__token=null};export const getOfflineSession=async()=>null;export const saveOfflineSession=async()=>{};export const updateOfflineSessionExpiry=async()=>{};',
+ '../modules/offline-boot-identity':'export function getBootInfo(){return {id:"test-boot",elapsedMs:1}};',
+ './storage':'export const getToken=async()=>globalThis.__token;export const setToken=async v=>{globalThis.__token=v};export const clearTokenIfMatches=async v=>{if(globalThis.__token===v)globalThis.__token=null};export const getOfflineSession=async()=>null;export const saveOfflineSession=async()=>{};export const updateOfflineSessionExpiry=async()=>{};export const updateOfflineSessionUser=async()=>{};',
  './readDeadline':readFileSync(fileURLToPath(new URL('../../mobile/src/readDeadline.ts',import.meta.url)),'utf8').replace('30_000','400'),
 };
 const bundle=await build({entryPoints:[fileURLToPath(new URL('../../mobile/src/api.ts',import.meta.url))],bundle:true,platform:'node',format:'cjs',write:false,plugins:[{name:'mocks',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:a.path==='./readDeadline'?'ts':'js'}));}}]});

@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["OfflineBootIdentityModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.offlinebootidentity.OfflineBootIdentityModule"]
+  }
+}

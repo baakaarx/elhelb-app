@@ -102,6 +102,8 @@ test('admin login returns a session and an HttpOnly cookie', async () => {
   const res = await login(admin, 'admin@mandoub.test', 'TestPassword123!');
   adminToken = res.body.token;
   assert.ok(adminToken && adminToken.length > 20);
+  assert.ok(Number.isSafeInteger(Number(res.headers['x-mandoub-session-remaining-ms'])));
+  assert.ok(Number(res.headers['x-mandoub-session-remaining-ms']) > 0);
   assert.equal(res.body.user.role, 'admin');
   assert.match(String(res.headers['set-cookie']), /mandoub_admin_session=/);
   assert.match(String(res.headers['set-cookie']), /HttpOnly/i);
@@ -134,6 +136,7 @@ test('representative login works and /auth/me accepts the bearer token', async (
   assert.equal(res.body.user.id, repId);
   const me = await rep.get('/api/auth/me').set(auth(repToken));
   assert.equal(me.status, 200);
+  assert.ok(Number(me.headers['x-mandoub-session-remaining-ms']) > 0);
   assert.equal(me.body.user.email, repEmail);
 });
 

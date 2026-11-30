@@ -12,7 +12,7 @@ import { Server } from 'socket.io';
 import { z } from 'zod';
 import { AUTO_CLOSED_OUTCOME, runCleanup, Store } from './db.js';
 import { MIN_ADMIN_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
-import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, SESSION_MS } from './auth.js';
+import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, setSessionExpiryHeaders, SESSION_MS } from './auth.js';
 import { dayBounds, distanceMeters, haversine, localDate, type GeoPoint } from './geo.js';
 import { classifySilence, LOW_BATTERY_PERCENT, PRESENT_FRESH_MS, stationaryMinutes } from './fieldStatus.js';
 import { elapsedMinutesText } from './elapsedTime.js';
@@ -242,7 +242,7 @@ const sendOrder = z.object({
 
 export function createApp(overrides: Partial<Config> = {}) {
   const config = { ...readConfig(), ...overrides };
-  const store = new Store(config.dbPath);
+  const store = new Store(config.dbPath, { seedDefaultPriceTiers: !config.production });
   const app = express();
   const httpServer = createServer(app);
   const originCheck = (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
@@ -274,7 +274,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     }
     next();
   });
-  app.use(cors({ origin: originCheck, exposedHeaders: ['X-Mandoub-Session-Expires-At'] }));
+  app.use(cors({ origin: originCheck, exposedHeaders: ['X-Mandoub-Session-Expires-At', 'X-Mandoub-Session-Remaining-Ms'] }));
   app.use(express.json({ limit: '128kb' }));
   // Anonymous calls are counted per address; signed-in ones per session token. Keying only by
   // address made twenty engineers behind one office NAT share a single budget, so the whole
@@ -741,6 +741,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!result.session || !result.user) { res.status(401).json({ error: 'بيانات الدخول أو حالة الحساب تغيرت. حاول تسجيل الدخول مرة أخرى.' }); return; }
     loginFailures.delete(parsed.data.email);
     setSessionCookie(req, res, result.user.role as 'admin' | 'rep', result.session.token, SESSION_MS);
+    setSessionExpiryHeaders(res, result.session.expiresAt);
     res.json({ ...result.session, user: publicUser(result.user) });
   });
 
@@ -789,6 +790,7 @@ export function createApp(overrides: Partial<Config> = {}) {
 
     const session = createSession(store, user.id);
     setSessionCookie(req, res, user.role as 'admin' | 'rep', session.token, SESSION_MS);
+    setSessionExpiryHeaders(res, session.expiresAt);
     store.audit(user.id, `auth.login.${provider}`);
     res.json({ ...session, user: publicUser(store.get('SELECT * FROM users WHERE id=?', user.id)!) });
   });
