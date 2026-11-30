@@ -274,7 +274,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     }
     next();
   });
-  app.use(cors({ origin: originCheck }));
+  app.use(cors({ origin: originCheck, exposedHeaders: ['X-Mandoub-Session-Expires-At'] }));
   app.use(express.json({ limit: '128kb' }));
   // Anonymous calls are counted per address; signed-in ones per session token. Keying only by
   // address made twenty engineers behind one office NAT share a single budget, so the whole

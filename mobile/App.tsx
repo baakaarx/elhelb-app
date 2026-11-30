@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Component, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
@@ -9,8 +9,9 @@ import HomeScreen from './src/HomeScreen';
 import VisitsScreen from './src/VisitsScreen';
 import CustomersScreen from './src/CustomersScreen';
 import SettingsScreen from './src/SettingsScreen';
-import { UNCONFIGURED, me, logout, clearCurrentSession } from './src/api';
-import { clearDeviceData, getToken } from './src/storage';
+import { UNCONFIGURED, me, logout, clearCurrentSession, onSessionExpiryUpdated, onSessionInvalidated } from './src/api';
+import { clearDeviceData, clearOfflineSession, getOfflineSession, getToken } from './src/storage';
+import { canUseOfflineSession } from './src/offlineSessionPolicy';
 import { activateOutboxUser, countPendingOutbox, deactivateOutboxUser, flushOutbox } from './src/reports';
 import { hhmmss } from './src/format';
 import { stopTracking } from './src/tracking';
@@ -80,13 +81,46 @@ function Root() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [tab, setTab] = useState<Tab>('home');
   const [checking, setChecking] = useState(true);
+  const [sessionExpiresAt, setSessionExpiresAt] = useState<number | null>(null);
+  const expiringSession = useRef(false);
 
-  const onSessionExpired = useCallback(async () => {
-    await stopTracking().catch(() => { Alert.alert('تعذر تأكيد إيقاف الموقع', 'أوقف الموقع من إعدادات الهاتف وتحقق من توقفه.'); });
-    await deactivateOutboxUser();
+  const onSessionExpired = useCallback(async (invalidToken?: string | null) => {
+    if (expiringSession.current) return;
+    expiringSession.current = true;
     setUser(null);
-  }, []);
+    await stopTracking().catch(() => { Alert.alert('تعذر تأكيد إيقاف الموقع', 'أوقف الموقع من إعدادات الهاتف وتحقق من توقفه.'); });
+    await deactivateOutboxUser().catch(error => console.warn('[session] could not deactivate the outbox', error));
+    await clearCurrentSession().catch(error => console.warn('[session] could not clear the local token', error));
+    await clearOfflineSession(user?.id, invalidToken ?? undefined).catch(error => console.warn('[session] could not clear cached field data', error));
+    await clearDeviceData().catch(error => console.warn('[session] could not clear device tracking state', error));
+  }, [user?.id]);
   const field = useField(user ?? null, onSessionExpired);
+  useEffect(() => { if (user) expiringSession.current = false; }, [user?.id]);
+  useEffect(() => onSessionInvalidated(token => { void onSessionExpired(token); }), [onSessionExpired]);
+  useEffect(() => onSessionExpiryUpdated(setSessionExpiresAt), []);
+  useEffect(() => {
+    if (!user) { setSessionExpiresAt(null); return; }
+    let active = true;
+    void getToken().then(token => token ? getOfflineSession(token) : null).then(session => {
+      if (active && session?.user.id === user.id) setSessionExpiresAt(session.expiresAt);
+    });
+    return () => { active = false; };
+  }, [user?.id]);
+  useEffect(() => {
+    if (!user || sessionExpiresAt === null) return;
+    const timer = setTimeout(() => {
+      void (async () => {
+        const token = await getToken();
+        const session = token ? await getOfflineSession(token) : null;
+        if (session && session.user.id === user.id && canUseOfflineSession(session, token, Date.now())) {
+          setSessionExpiresAt(session.expiresAt);
+          return;
+        }
+        void onSessionExpired();
+      })();
+    }, Math.max(0, sessionExpiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [user?.id, sessionExpiresAt, onSessionExpired]);
   useEffect(() => {
     if (Platform.OS !== 'web' || !user) return;
     const onStorage = (event: StorageEvent) => {
@@ -104,14 +138,15 @@ function Root() {
     if (next === 'visits') void field.refresh();
   }, [field.refresh]);
 
-  const completeLogout = useCallback(async () => {
+  const completeLogout = useCallback(async (ownerId: string) => {
     await stopTracking().catch(() => { Alert.alert('تعذر تأكيد إيقاف الموقع', 'أوقف الموقع من إعدادات الهاتف وتحقق من توقفه.'); });
     // If the phone is offline the server call can fail, but logout() still erases the local token.
     try { await logout(); } catch { /* the next login remains available without a network call */ }
-    // Never erase work that arrived after the pre-logout check. Keep it owned and recoverable.
-    await deactivateOutboxUser();
-    await clearDeviceData();
     setUser(null);
+    // Never erase work that arrived after the pre-logout check. Keep it owned and recoverable.
+    await deactivateOutboxUser().catch(error => console.warn('[session] could not deactivate the outbox', error));
+    await clearDeviceData().catch(error => console.warn('[session] could not clear device tracking state', error));
+    await clearOfflineSession(ownerId).catch(error => console.warn('[session] could not clear cached field data', error));
   }, []);
 
   const requestLogout = useCallback(async (ownerId: string) => {
@@ -122,11 +157,11 @@ function Root() {
         : 'تعذر التأكد من حالة المزامنة. يمكنك البقاء داخل الحساب والمحاولة لاحقًا، أو تسجيل الخروج مع إبقاء البيانات المعلّقة محفوظة على الجهاز.';
       Alert.alert('بيانات لم تتم مزامنتها', detail, [
         { text: 'البقاء في الحساب', style: 'cancel' },
-        { text: 'تسجيل الخروج وترك المعلّق محفوظًا', style: 'destructive', onPress: () => { void completeLogout(); } },
+        { text: 'تسجيل الخروج وترك المعلّق محفوظًا', style: 'destructive', onPress: () => { void completeLogout(ownerId); } },
       ]);
       return;
     }
-    await completeLogout();
+    await completeLogout(ownerId);
   }, [completeLogout]);
 
   useEffect(() => {
@@ -160,11 +195,36 @@ function Root() {
     (async () => {
       try {
         const token = await getToken();
-        if (!token) { await deactivateOutboxUser(); setUser(null); return; }
+        if (!token) {
+          setUser(null);
+          const cachedSession = await getOfflineSession();
+          if (cachedSession) await clearOfflineSession(cachedSession.user.id).catch(error => console.warn('[session] could not clear old field data', error));
+          await deactivateOutboxUser(); setUser(null); return;
+        }
         const signedIn = await me();
         await activateOutboxUser(signedIn.id);
         setUser(signedIn);
-      } catch { await deactivateOutboxUser(); setUser(null); }
+      } catch (error) {
+        const token = await getToken();
+        const session = (error as { status?: number }).status === 0 && token ? await getOfflineSession(token) : null;
+        if (session && canUseOfflineSession(session, token, Date.now())) {
+          await activateOutboxUser(session.user.id);
+          setUser(session.user);
+        } else {
+          setUser(null);
+          await deactivateOutboxUser();
+          if (token && session) {
+            await clearCurrentSession().catch(error => console.warn('[session] could not clear expired token', error));
+            await clearOfflineSession(session.user.id, token).catch(error => console.warn('[session] could not clear expired field data', error));
+            await clearDeviceData().catch(error => console.warn('[session] could not clear expired tracking state', error));
+          } else if (token) {
+            const staleSession = await getOfflineSession();
+            if (staleSession && staleSession.token !== token) {
+              await clearOfflineSession(staleSession.user.id, staleSession.token).catch(error => console.warn('[session] could not clear mismatched field data', error));
+            }
+          }
+        }
+      }
       finally { setChecking(false); }
     })();
   }, []);
@@ -233,6 +293,7 @@ function Root() {
                   let pending: number | null = null;
                   try { pending = await countPendingOutbox(); } catch { /* unknown is not empty */ }
                   await clearCurrentSession().catch(() => { cleanupFailed = true; });
+                  await clearOfflineSession(user.id).catch(() => { cleanupFailed = true; });
                   await clearDeviceData().catch(() => { cleanupFailed = true; });
                   const warnings: string[] = [];
                   if (cleanupFailed) warnings.push('تعذر تأكيد تنظيف بيانات الجلسة على الهاتف؛ راجع المكتب.');

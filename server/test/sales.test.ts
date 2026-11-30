@@ -300,3 +300,41 @@ test('an order with a changed pack cannot deduct current stock, including legacy
   assert.equal(app.store.get('SELECT unit_size FROM order_lines WHERE order_id=?',orderId)?.unit_size,'١ لتر');
  }
 });
+
+test('sales options are searchable in pages and pending order lines are fetched in one batch',async()=>{
+ const email=`${randomUUID()}@sales.test`,password='Password12345!';
+ const rep=(await client.post('/api/reps').set(auth).send({name:'مهندس خيارات مبيعات',email,password,region:'طنطا'})).body.user.id;
+ const cust=(await client.post('/api/customers').set(auth).send({name:`عميل خيارات ${randomUUID()}`,repId:rep})).body.customer.id;
+ const repToken=(await client.post('/api/auth/login').send({email,password})).body.token;
+ const created:string[]=[];
+ for(let index=0;index<51;index++){
+  const id=randomUUID();created.push(id);
+  const result=await client.post('/api/orders').set('Authorization',`Bearer ${repToken}`)
+   .send({id,customerId:cust,lines:[{productId:prod,qty:index+1}],send:true});
+  assert.equal(result.status,201,JSON.stringify(result.body));
+ }
+ const originalAll=app.store.all.bind(app.store);let orderLineReads=0;
+ app.store.all=(sql:string,...params:any[])=>{
+  if(/\bFROM order_lines\b/i.test(sql))orderLineReads++;
+  return originalAll(sql,...params);
+ };
+ let initial:any;
+ try{initial=await client.get('/api/sales/options').set(auth);}
+ finally{app.store.all=originalAll;}
+ assert.equal(initial.status,200);
+ assert.equal(initial.body.orders.length,50);
+ assert.ok(initial.body.orders.every((order:any)=>Array.isArray(order.lines)));
+ assert.ok(initial.body.orders.filter((order:any)=>created.includes(order.id)).every((order:any)=>order.lines.length===1));
+ assert.equal(orderLineReads,1,'one joined/batched line query serves the pending-order page');
+ const exactOrder=await client.get('/api/sales/options/orders').query({q:created[50]}).set(auth);
+ assert.equal(exactOrder.status,200);assert.equal(exactOrder.body.total,1);
+ assert.equal(exactOrder.body.items[0].id,created[50]);assert.equal(exactOrder.body.items[0].lines.length,1);
+ const customerOrders=await client.get('/api/sales/options/orders').query({q:cust}).set(auth);
+ assert.equal(customerOrders.body.total,51);assert.equal(customerOrders.body.items.length,50);
+ const customers=await client.get('/api/sales/options/customers').query({q:cust}).set(auth);
+ assert.equal(customers.status,200);assert.equal(customers.body.total,1);
+ assert.equal(customers.body.items[0].id,cust);assert.equal(customers.body.hasMore,false);
+ assert.equal((await client.get('/api/sales/options/orders').query({offset:-1}).set(auth)).status,400);
+ assert.equal((await client.get('/api/sales/options/orders').query({q:'x'.repeat(121)}).set(auth)).status,400);
+ assert.equal((await client.get('/api/sales/options/orders').set('Authorization','Bearer invalid-token')).status,401);
+});

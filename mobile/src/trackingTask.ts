@@ -2,7 +2,7 @@ import * as TaskManager from 'expo-task-manager';
 import * as Location from 'expo-location';
 import { BACKGROUND_TASK, currentBattery, queueableFix, randomUUID } from './tracking';
 import { enqueueLocation, flushOutbox } from './reports';
-import { getActiveShift, getActiveUserId, getTrackingBinding } from './storage';
+import { getActiveShift, getActiveUserId, getTrackingBinding, hasActiveOfflineSession, lockExpiredDeviceSession } from './storage';
 import { discardCachedFixForMockLocation } from './locationCache';
 import { announceMockLocation, isMockedLocation } from './locationIntegrity';
 import { getDeviceId } from './device';
@@ -26,6 +26,12 @@ if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
       if (!ownerId || !shiftId || await getActiveUserId() !== ownerId) return;
     }
     if (!ownerId || !shiftId) return;
+    if (await getActiveUserId() !== ownerId || !await hasActiveOfflineSession(ownerId)) {
+      if (await lockExpiredDeviceSession(ownerId)) {
+        await Location.stopLocationUpdatesAsync(BACKGROUND_TASK).catch(error => console.warn('[tracking] could not stop expired background tracking', error));
+      }
+      return;
+    }
     // The foreground watcher reads the battery every few seconds; the headless task used to send
     // `null` with every fix, so a phone tracking all afternoon through this path reached the
     // manager as «البطارية —» and the low-battery warning never fired. One read per batch: the
@@ -33,6 +39,12 @@ if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
     const batteryLevel = await currentBattery();
     const positions = [...data.locations].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
     for (const position of positions) {
+      if (await getActiveUserId() !== ownerId || !await hasActiveOfflineSession(ownerId)) {
+        if (await lockExpiredDeviceSession(ownerId)) {
+          await Location.stopLocationUpdatesAsync(BACKGROUND_TASK).catch(error => console.warn('[tracking] could not stop expired background tracking', error));
+        }
+        break;
+      }
       if (isMockedLocation(position)) {
         discardCachedFixForMockLocation();
         announceMockLocation();

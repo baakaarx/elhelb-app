@@ -1,5 +1,7 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import type { Customer, Product, RepSummary, User, Visit } from './types';
+import { canUseOfflineSession } from './offlineSessionPolicy';
 
 const TOKEN_KEY = 'mandoub_token';
 const CONSENT_KEY = 'mandoub_consent_at';
@@ -8,6 +10,9 @@ const TRACKING_BINDING_KEY = 'mandoub_tracking_binding_v1';
 const OUTBOX_OWNER_KEY = 'mandoub_outbox_owner';
 const ACTIVE_USER_KEY = 'mandoub_active_user';
 const GPS_SAVE_WARNING_KEY = 'mandoub_gps_save_warning';
+const OFFLINE_SESSION_KEY = 'mandoub_offline_session_v1';
+const OFFLINE_CACHE_PREFIX = 'mandoub_field_cache_v1';
+const OFFLINE_CACHE_CHUNK_BYTES = 1500;
 
 // SecureStore has no web implementation; the packaged web build uses localStorage.
 const web = Platform.OS === 'web' && typeof localStorage !== 'undefined';
@@ -68,6 +73,186 @@ async function setPrivateString(key: string, value: string | null): Promise<void
     if (value === null) await SecureStore.deleteItemAsync(key);
     else await SecureStore.setItemAsync(key, value);
   } catch { /* local identity hints are recoverable by signing in again */ }
+}
+
+export interface OfflineSession {
+  version: 1;
+  token: string;
+  expiresAt: number;
+  user: User;
+}
+
+export interface OfflineFieldCache {
+  version: 1;
+  userId: string;
+  savedAt: number;
+  summary: RepSummary | null;
+  visits: Visit[];
+  customers: Customer[];
+  products: Product[];
+}
+
+function offlineStorage(): Storage | null {
+  if (Platform.OS !== 'web') return null;
+  return typeof sessionStorage === 'undefined' ? null : sessionStorage;
+}
+async function getOfflineValue(key: string): Promise<string | null> {
+  const storage = offlineStorage();
+  return storage ? storage.getItem(key) : SecureStore.getItemAsync(key);
+}
+async function setOfflineValue(key: string, value: string | null): Promise<void> {
+  const storage = offlineStorage();
+  if (storage) {
+    if (value === null) storage.removeItem(key);
+    else storage.setItem(key, value);
+    return;
+  }
+  if (value === null) await SecureStore.deleteItemAsync(key);
+  else await SecureStore.setItemAsync(key, value);
+}
+
+export async function getOfflineSession(expectedToken?: string): Promise<OfflineSession | null> {
+  try {
+    const raw = await getOfflineValue(OFFLINE_SESSION_KEY);
+    if (!raw) return null;
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object') return null;
+    const session = value as Partial<OfflineSession>;
+    if (session.version !== 1 || typeof session.token !== 'string' || !session.token
+      || !Number.isSafeInteger(session.expiresAt) || !session.user || typeof session.user.id !== 'string') return null;
+    if (expectedToken !== undefined && session.token !== expectedToken) return null;
+    return session as OfflineSession;
+  } catch { return null; }
+}
+
+export async function hasActiveOfflineSession(userId: string): Promise<boolean> {
+  const token = await getToken();
+  const session = token ? await getOfflineSession(token) : null;
+  return !!session && session.user.id === userId && canUseOfflineSession(session, token, Date.now());
+}
+
+/** Headless location tasks use this to stop persisting fixes after their owning session expires. */
+export async function lockExpiredDeviceSession(userId: string): Promise<boolean> {
+  if (await getActiveUserId() !== userId || await hasActiveOfflineSession(userId)) return false;
+  const session = await getOfflineSession();
+  if (session?.user.id === userId) await clearOfflineSession(userId, session.token);
+  await Promise.all([setTrackingBinding(null), setActiveShift(null), setActiveUserId(null)]);
+  return true;
+}
+
+export async function saveOfflineSession(user: User, token: string, expiresAt: number): Promise<void> {
+  if (!token || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) {
+    throw new Error('تعذر حفظ مدة الجلسة الآمنة على الجهاز.');
+  }
+  await setOfflineValue(OFFLINE_SESSION_KEY, JSON.stringify({ version: 1, token, expiresAt, user } satisfies OfflineSession));
+}
+
+export async function updateOfflineSessionExpiry(token: string, expiresAt: number): Promise<void> {
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return;
+  const session = await getOfflineSession(token);
+  if (session) await setOfflineValue(OFFLINE_SESSION_KEY, JSON.stringify({ ...session, expiresAt }));
+}
+
+function cachePrefix(userId: string): string {
+  return `${OFFLINE_CACHE_PREFIX}_${encodeURIComponent(userId)}`;
+}
+function splitSecureChunks(value: string): string[] {
+  const chunks: string[] = [];
+  let chunk = '', bytes = 0;
+  for (const character of value) {
+    const point = character.codePointAt(0)!;
+    const size = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    if (bytes + size > OFFLINE_CACHE_CHUNK_BYTES) {
+      chunks.push(chunk);
+      chunk = '';
+      bytes = 0;
+    }
+    chunk += character;
+    bytes += size;
+  }
+  if (chunk) chunks.push(chunk);
+  return chunks;
+}
+
+let fieldCacheOperations: Promise<void> = Promise.resolve();
+function queueFieldCacheOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const next = fieldCacheOperations.then(operation);
+  fieldCacheOperations = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+async function readFieldCache(userId: string): Promise<OfflineFieldCache | null> {
+  const prefix = cachePrefix(userId);
+  const count = Number(await getOfflineValue(`${prefix}_count`));
+  if (!Number.isSafeInteger(count) || count < 1 || count > 10000) return null;
+  let raw = '';
+  for (let index = 0; index < count; index++) {
+    const chunk = await getOfflineValue(`${prefix}_${index}`);
+    if (chunk === null) return null;
+    raw += chunk;
+  }
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!value || typeof value !== 'object') return null;
+    const cache = value as Partial<OfflineFieldCache>;
+    if (cache.version !== 1 || cache.userId !== userId || !Array.isArray(cache.visits)
+      || !Array.isArray(cache.customers) || !Array.isArray(cache.products)) return null;
+    return cache as OfflineFieldCache;
+  } catch { return null; }
+}
+
+async function writeFieldCache(cache: OfflineFieldCache): Promise<void> {
+  const prefix = cachePrefix(cache.userId);
+  const previousCount = Number(await getOfflineValue(`${prefix}_count`)) || 0;
+  const chunks = splitSecureChunks(JSON.stringify(cache));
+  await setOfflineValue(`${prefix}_count`, String(Math.max(previousCount, chunks.length)));
+  for (let index = 0; index < chunks.length; index++) await setOfflineValue(`${prefix}_${index}`, chunks[index]);
+  for (let index = chunks.length; index < previousCount; index++) await setOfflineValue(`${prefix}_${index}`, null);
+  await setOfflineValue(`${prefix}_count`, String(chunks.length));
+}
+
+export async function getOfflineFieldCache(userId: string): Promise<OfflineFieldCache | null> {
+  return queueFieldCacheOperation(async () => {
+    const token = await getToken();
+    const session = token ? await getOfflineSession(token) : null;
+    if (!session || !canUseOfflineSession(session, token, Date.now()) || session.user.id !== userId) return null;
+    return readFieldCache(userId);
+  });
+}
+
+export async function updateOfflineFieldCache(userId: string, patch: Partial<Omit<OfflineFieldCache, 'version' | 'userId' | 'savedAt'>>): Promise<void> {
+  await queueFieldCacheOperation(async () => {
+    const token = await getToken();
+    const session = token ? await getOfflineSession(token) : null;
+    if (!session || !canUseOfflineSession(session, token, Date.now()) || session.user.id !== userId) return;
+    const previous = await readFieldCache(userId);
+    await writeFieldCache({
+      version: 1,
+      userId,
+      savedAt: Date.now(),
+      summary: previous?.summary ?? null,
+      visits: previous?.visits ?? [],
+      customers: previous?.customers ?? [],
+      products: previous?.products ?? [],
+      ...patch,
+    });
+  });
+}
+
+async function clearFieldCache(userId: string): Promise<void> {
+  const prefix = cachePrefix(userId);
+  const count = Number(await getOfflineValue(`${prefix}_count`)) || 0;
+  for (let index = 0; index < count; index++) await setOfflineValue(`${prefix}_${index}`, null);
+  await setOfflineValue(`${prefix}_count`, null);
+}
+
+export async function clearOfflineSession(userId?: string, expectedToken?: string): Promise<void> {
+  await queueFieldCacheOperation(async () => {
+    const session = await getOfflineSession(expectedToken);
+    if (!session || (userId && session.user.id !== userId)) return;
+    await clearFieldCache(session.user.id);
+    await setOfflineValue(OFFLINE_SESSION_KEY, null);
+  });
 }
 
 /** Account whose unsent work is currently stored in the shared on-device outbox. */

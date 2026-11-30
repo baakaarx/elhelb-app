@@ -7,7 +7,7 @@ import { captureOnce, locationIssueMessage } from './location';
 import { confirmShiftState, requireOwnedShift } from './shiftReconciliation';
 import { shouldQueue } from './retry';
 import { getDeviceId, getDeviceName } from './device';
-import { getActiveShift } from './storage';
+import { getActiveShift, getOfflineFieldCache, updateOfflineFieldCache } from './storage';
 import type { Customer, OrderInput, Product, RepSummary, User, Visit, VisitInput } from './types';
 
 export interface CheckOutInput {
@@ -46,10 +46,8 @@ export interface FieldBundle {
    *
    * A visit is booked on one of these rows, so the sheet cannot simply refuse to open with no
    * network: an engineer who loaded his list at the office must still be able to record a visit in a
-   * farm with two bars. The list is kept in memory from the last successful read for exactly that,
-   * and `customersNotice` says it is a cached copy rather than pretending it is current. It is not
-   * written to storage on purpose — a visit needs an open shift, and opening one needs the network,
-   * so there is no offline session this cache would serve.
+   * farm with two bars. The list is kept in owner-scoped secure storage for the existing session's
+   * lifetime, and `customersNotice` says it is a cached copy rather than pretending it is current.
    */
   customers: Customer[];
   customersLoading: boolean;
@@ -180,8 +178,12 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
           : 'الوردية اتقفلت على الحساب من السيرفر. ابدأ وردية جديدة عشان تسجيل الموقع يرجع.');
       }
       if (!isCurrent()) return;
-      setSummary({ ...(nextSummary ?? {}), shift: confirmed.shift } as RepSummary);
-      setVisits(Array.isArray(nextVisits.visits) ? nextVisits.visits : []);
+      const cachedSummary = { ...(nextSummary ?? {}), shift: confirmed.shift } as RepSummary;
+      const cachedVisits = Array.isArray(nextVisits.visits) ? nextVisits.visits : [];
+      setSummary(cachedSummary);
+      setVisits(cachedVisits);
+      void updateOfflineFieldCache(user.id, { summary: cachedSummary, visits: cachedVisits })
+        .catch(error => console.warn('[offline] could not save field summary', error));
     } catch (e) {
       if (!isCurrent()) return;
       const status = (e as { status?: number }).status ?? 0;
@@ -215,6 +217,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (!isCurrent()) return;
       writeCustomers(res.customers);
       setCustomersNotice('');
+      void updateOfflineFieldCache(user.id, { customers: res.customers })
+        .catch(error => console.warn('[offline] could not save customer book', error));
     } catch (e) {
       if (!isCurrent()) return;
       const status = (e as { status?: number }).status ?? 0;
@@ -230,8 +234,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   }, [onSessionExpired, user, writeCustomers]);
 
   /**
-   * The catalogue, read the same way as the customer book: last good copy stays on screen when the
-   * network is gone, and the notice says it is not fresh rather than pretending otherwise.
+   * The catalogue, read the same way as the customer book: the last good copy stays available during
+   * the still-valid session when the network is gone, with a notice that it may be stale.
    */
   const loadProducts = useCallback(async () => {
     if (!user || currentUserId.current !== user.id) return;
@@ -246,8 +250,11 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     try {
       const res = await myProducts();
       if (!isCurrent()) return;
-      writeProducts(Array.isArray(res.products) ? res.products : []);
+      const nextProducts = Array.isArray(res.products) ? res.products : [];
+      writeProducts(nextProducts);
       setProductsNotice('');
+      void updateOfflineFieldCache(user.id, { products: nextProducts })
+        .catch(error => console.warn('[offline] could not save product catalogue', error));
     } catch (e) {
       if (!isCurrent()) return;
       const status = (e as { status?: number }).status ?? 0;
@@ -270,7 +277,24 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     let active = true;
     const generation = getSessionGeneration();
     const isCurrent = () => active && mounted.current && currentUserId.current === user.id && getSessionGeneration() === generation;
-    void refresh();
+    setSummary(null); setVisits([]); writeCustomers([]); writeProducts([]);
+    listOwnerRef.current = null; productsOwnerRef.current = null;
+    void (async () => {
+      try {
+        const cached = await getOfflineFieldCache(user.id);
+        if (cached && isCurrent()) {
+          setSummary(cached.summary);
+          setVisits(cached.visits);
+          writeCustomers(cached.customers);
+          writeProducts(cached.products);
+          listOwnerRef.current = user.id;
+          productsOwnerRef.current = user.id;
+        }
+      } catch (error) {
+        console.warn('[offline] could not restore field cache', error);
+      }
+      if (isCurrent()) await refresh();
+    })();
     void checkGpsSaveNotice();
     void refreshQueuedVisits().catch(() => undefined);
     const timer = setInterval(() => {
@@ -308,7 +332,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       }
     }).catch(() => { if (isCurrent()) setSyncNotice('تعذر قراءة أو مزامنة البيانات المحفوظة على الهاتف. حالة المزامنة غير مؤكدة؛ لا تمسح بيانات التطبيق واطلب المساعدة.'); });
     return () => { active = false; clearInterval(timer); };
-  }, [user, refresh, checkGpsSaveNotice, refreshQueuedVisits]);
+  }, [user, refresh, checkGpsSaveNotice, refreshQueuedVisits, writeCustomers, writeProducts]);
 
   /**
    * Restart the position watcher for a shift that is already open.

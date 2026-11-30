@@ -13,6 +13,7 @@ const quantity = z.number().finite().positive().max(100_000);
 const cents = (n: number) => Math.round(n * 100);
 const milli = (n: number) => Math.round(n * 1000);
 const exact = (n: number, scale: number) => hasDecimalPrecision(n, scale === 100 ? 2 : 3);
+const OPTIONS_PAGE_SIZE = 50;
 const bodySale = z.object({ id, customerId:entityId, warehouseId:entityId, orderId:entityId.optional(), repId:entityId.nullable().optional(), paid:money,
   lines:z.array(z.object({productId:entityId,qty:quantity,price:money,productSnapshot:z.object({name:z.string(),unit:z.string(),unitSize:z.string()}).strict().optional()}).strict()).max(100).default([]) }).strict();
 const bodyEntry = z.object({id,customerId:entityId,amount:money}).strict();
@@ -62,19 +63,79 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     };
     return errors[code] || 'تعذر تسجيل العملية.';
   };
+  const optionPage = (list:string, query:string, offset:number, limit=OPTIONS_PAGE_SIZE) => {
+    const needle=foldSearch(query);
+    if(list==='customers'||list==='statementCustomers'){
+      const active=list==='customers';
+      const condition=active?'c.active=1':'1=1';
+      const search=`(instr(${searchColumn('c.name')},?)>0 OR instr(${searchColumn('c.phone')},?)>0 OR instr(${searchColumn('c.id')},?)>0)`;
+      const where=`${condition} AND (?='' OR ${search})`;
+      const args=active?[needle,needle,needle,needle]:[needle,needle,needle,needle];
+      const total=Number(store.get(`SELECT COUNT(*) AS n FROM customers c WHERE ${where}`,...args)?.n||0);
+      const rows=active
+        ?store.all(`SELECT c.id,c.name,c.phone,c.price_tier_id AS priceTierId,EXISTS(SELECT 1 FROM office_debts_v1 d WHERE d.customer_id=c.id) AS hasOpening FROM customers c WHERE ${where} ORDER BY c.name COLLATE NOCASE,c.id LIMIT ? OFFSET ?`,...args,limit,offset)
+        :store.all(`SELECT c.id,c.name,c.phone,c.active FROM customers c WHERE ${where} ORDER BY c.name COLLATE NOCASE,c.id LIMIT ? OFFSET ?`,...args,limit,offset);
+      return {items:rows,total};
+    }
+    if(list==='products'){
+      const where=`active=1 AND (?='' OR instr(${searchColumn('name')},?)>0 OR instr(${searchColumn('unit')},?)>0 OR instr(${searchColumn('unit_size')},?)>0 OR instr(${searchColumn('id')},?)>0)`;
+      const args=[needle,needle,needle,needle,needle];
+      const total=Number(store.get(`SELECT COUNT(*) AS n FROM products WHERE ${where}`,...args)?.n||0);
+      const items=store.all(`SELECT id,name,unit,unit_size AS unitSize FROM products WHERE ${where} ORDER BY name COLLATE NOCASE,id LIMIT ? OFFSET ?`,...args,limit,offset);
+      return {items,total};
+    }
+    if(list==='warehouses'){
+      const where=`id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1) AND (?='' OR instr(${searchColumn('name')},?)>0 OR instr(${searchColumn('id')},?)>0)`;
+      const args=[needle,needle,needle];
+      const total=Number(store.get(`SELECT COUNT(*) AS n FROM warehouses WHERE ${where}`,...args)?.n||0);
+      const items=store.all(`SELECT id,name FROM warehouses WHERE ${where} ORDER BY name COLLATE NOCASE,id LIMIT ? OFFSET ?`,...args,limit,offset);
+      return {items,total};
+    }
+    if(list==='reps'){
+      const where=`role='rep' AND active=1 AND (?='' OR instr(${searchColumn('name')},?)>0 OR instr(${searchColumn('region')},?)>0 OR instr(${searchColumn('id')},?)>0)`;
+      const args=[needle,needle,needle,needle];
+      const total=Number(store.get(`SELECT COUNT(*) AS n FROM users WHERE ${where}`,...args)?.n||0);
+      const items=store.all(`SELECT id,name,region FROM users WHERE ${where} ORDER BY name COLLATE NOCASE,id LIMIT ? OFFSET ?`,...args,limit,offset);
+      return {items,total};
+    }
+    if(list==='orders'){
+      const match=`(?='' OR instr(${searchColumn('c.name')},?)>0 OR instr(${searchColumn('COALESCE(u.name,o.rep_name_snapshot)')},?)>0 OR instr(${searchColumn('o.id')},?)>0 OR instr(${searchColumn('o.customer_id')},?)>0 OR instr(${searchColumn('o.recommendation')},?)>0)`;
+      const where=`o.status IN ('sent','priced') AND c.active=1 AND NOT EXISTS (SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AND ${match}`;
+      const args=[needle,needle,needle,needle,needle,needle];
+      const total=Number(store.get(`SELECT COUNT(*) AS n FROM orders o JOIN customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.user_id WHERE ${where}`,...args)?.n||0);
+      const orders=store.all(`SELECT o.id,o.customer_id AS customerId,c.name AS customerName,c.price_tier_id AS priceTierId,o.status,o.notes,o.recommendation,o.total,o.sent_at AS sentAt,o.priced_at AS pricedAt,COALESCE(u.name,o.rep_name_snapshot) AS repName
+        FROM orders o JOIN customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.user_id WHERE ${where} ORDER BY o.sent_at,o.id LIMIT ? OFFSET ?`,...args,limit,offset) as Array<Record<string,any>>;
+      if(!orders.length)return {items:[],total};
+      const orderIds=orders.map(order=>String(order.id));
+      const placeholders=orderIds.map(()=>'?').join(',');
+      const lines=store.all(`SELECT order_id AS orderId,product_id AS productId,product_name AS name,unit,unit_size AS unitSize,qty,price,notes FROM order_lines WHERE order_id IN (${placeholders}) ORDER BY order_id,position`,...orderIds);
+      const linesByOrder=new Map<string,typeof lines>();
+      for(const line of lines){const key=String(line.orderId);const group=linesByOrder.get(key)||[];group.push(line);linesByOrder.set(key,group);}
+      return {items:orders.map(order=>({...order,lines:linesByOrder.get(String(order.id))||[]})),total};
+    }
+    throw new Error('unknown sales option list');
+  };
+  router.get('/options/:list', (req,res) => {
+    const list=String(req.params.list);
+    if(!['customers','statementCustomers','products','warehouses','reps','orders'].includes(list)){res.status(404).json({error:'القائمة غير موجودة.'});return;}
+    const query=typeof req.query.q==='string'?req.query.q:'';
+    const offset=Number(req.query.offset??0),limit=Number(req.query.limit??OPTIONS_PAGE_SIZE);
+    if(query.length>120||!Number.isSafeInteger(offset)||offset<0||offset>10000000||!Number.isSafeInteger(limit)||limit<1||limit>OPTIONS_PAGE_SIZE){res.status(400).json({error:'راجع صفحة الاختيارات.'});return;}
+    const page=optionPage(list,query,offset,limit);
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({...page,offset,limit,hasMore:offset+page.items.length<page.total});
+  });
   router.get('/options', (_req,res) => {
-    const customers=store.all("SELECT c.id,c.name,c.phone,c.price_tier_id AS priceTierId,EXISTS(SELECT 1 FROM office_debts_v1 d WHERE d.customer_id=c.id) AS hasOpening FROM customers c WHERE c.active=1 ORDER BY c.name COLLATE NOCASE,c.id");
-    const statementCustomers=store.all('SELECT id,name,phone,active FROM customers ORDER BY name COLLATE NOCASE,id');
-    const products=store.all("SELECT id,name,unit,unit_size AS unitSize FROM products WHERE active=1 ORDER BY name COLLATE NOCASE,id");
-    const warehouses=store.all('SELECT id,name FROM warehouses WHERE id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1) ORDER BY name COLLATE NOCASE,id');
-    const reps=store.all("SELECT id,name,region FROM users WHERE role='rep' AND active=1 ORDER BY name COLLATE NOCASE,id");
+    const customers=optionPage('customers','',0).items;
+    const statementCustomers=optionPage('statementCustomers','',0).items;
+    const products=optionPage('products','',0).items;
+    const orders=optionPage('orders','',0).items;
+    const warehouses=optionPage('warehouses','',0).items;
+    const reps=optionPage('reps','',0).items;
     const prices=store.all('SELECT product_id AS productId,tier_id AS tierId,price FROM product_prices');
-    const orders=store.all(`SELECT o.id,o.customer_id AS customerId,c.name AS customerName,o.status,o.notes,o.recommendation,o.total,o.sent_at AS sentAt,o.priced_at AS pricedAt,COALESCE(u.name,o.rep_name_snapshot) AS repName
-      FROM orders o JOIN customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.user_id WHERE o.status IN ('sent','priced') AND c.active=1
-      AND NOT EXISTS (SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) ORDER BY o.sent_at,o.id`);
-    const pendingOrders=orders.map(order=>({...order,lines:store.all('SELECT product_id AS productId,product_name AS name,unit,unit_size AS unitSize,qty,price,notes FROM order_lines WHERE order_id=? ORDER BY position',order.id)}));
     const tiers=store.all('SELECT id,name,active FROM price_tiers ORDER BY position,name COLLATE NOCASE');
-    res.json({customers,statementCustomers,products,warehouses,reps,prices,tiers,orders:pendingOrders});
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({customers,statementCustomers,products,warehouses,reps,prices,tiers,orders});
   });
   // Ranking is computed across the full company book before search/pagination. Ties share a
   // class, zero-value customers remain unclassified, and all arithmetic stays in piasters.

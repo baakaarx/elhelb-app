@@ -36,6 +36,7 @@ test('a used session slides forward instead of expiring at the twelve-hour mark'
   const me = await client.get('/api/auth/me').set('Authorization', `Bearer ${token}`);
   assert.equal(me.status, 200);
   const expiry = Number(store.get('SELECT expires_at FROM sessions WHERE token_hash=?', tokenHash(token))!.expires_at);
+  assert.equal(Number(me.headers['x-mandoub-session-expires-at']), expiry);
   assert.ok(expiry > almostDone, 'the session was extended');
   assert.ok(expiry > Date.now() + SESSION_MS - 120000, 'and by a full session, not by a little');
 });
@@ -43,7 +44,8 @@ test('a used session slides forward instead of expiring at the twelve-hour mark'
 test('a fresh session is not rewritten on every request', async () => {
   const token = await signedIn();
   const before = Number(store.get('SELECT expires_at FROM sessions WHERE token_hash=?', tokenHash(token))!.expires_at);
-  await client.get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+  const first = await client.get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+  assert.equal(Number(first.headers['x-mandoub-session-expires-at']), before);
   await client.get('/api/auth/me').set('Authorization', `Bearer ${token}`);
   const after = Number(store.get('SELECT expires_at FROM sessions WHERE token_hash=?', tokenHash(token))!.expires_at);
   assert.equal(after, before, 'a session issued a moment ago is already fresh');
