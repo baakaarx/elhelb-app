@@ -71,7 +71,7 @@ export default function Login({ onLogin }: { onLogin: (user: User) => void }) {
             <p>مهندسو Android يستخدمون APK، ومهندسو iPhone يستخدمون موقع المهندس. هذه اللوحة لحسابات المكتب والمخازن؛ اطلب رابط موقع المهندس من مسؤول الشركة.</p>
           </div>
           <div className="login-hint">
-            <p className="muted small">🔒 الموقع بيتجمع أثناء المهمة بموافقة المهندس، وبيُحذف بعد مدة الاحتفاظ.</p>
+            <p className="muted small">🔒 نقاط الموقع تُجمع أثناء المهمة بموافقة المهندس وتُحذف بعد مدة الاحتفاظ؛ قد تبقى إحداثيات بدء الوردية في سجل التدقيق.</p>
           </div>
         </div>
       </div>

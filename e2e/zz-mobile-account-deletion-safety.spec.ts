@@ -45,9 +45,11 @@ test('an item arriving after the empty check survives deletion', async ({ page }
     await route.fulfill({status: 200, json: {ok:true}});
   });
   const dialogs: string[] = [];
+  await expect(page.getByText(/سجل التدقيق يبقى بلا حذف تلقائي/)).toBeVisible();
   page.on('dialog', async d => { dialogs.push(d.message()); await d.accept(); });
   await page.getByRole('button', { name: 'حذف حسابي نهائيًا' }).click();
   await expect(page.getByPlaceholder('rep@company.com')).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem('mandoub.outbox'))).toBe(arrived);
   expect(dialogs.some(message => message.includes('لم نمسحها'))).toBe(true);
+  expect(dialogs.some(message => message.includes('سجل التدقيق يفضل بلا حذف تلقائي'))).toBe(true);
 });

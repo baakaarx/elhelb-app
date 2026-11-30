@@ -44,6 +44,7 @@ test.describe('المتابعة الحية والفريق', () => {
     await page.getByRole('button', { name: /هويتي/ }).click();
     await expect(page.getByRole('heading', { name: 'الخصوصية والاحتفاظ' })).toBeVisible();
     await expect(page.getByText(/لا يبدأ التتبع إلا بعد موافقة/)).toBeVisible();
+    await expect(page.getByText(/سجل تدقيق بلا حذف تلقائي/)).toBeVisible();
   });
 
   test('a manager creates an engineer account from the team page', async ({ page }) => {

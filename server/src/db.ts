@@ -837,7 +837,8 @@ export class Store {
     const cutoff = Date.now() - retentionDays * 86400000;
     this.run('DELETE FROM locations WHERE recorded_at < ?', cutoff);
     this.run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
-    this.run('DELETE FROM audit_log WHERE created_at < ?', cutoff);
+    // Audit history has no automatic retention cutoff. It can contain sensitive metadata;
+    // the operator must protect it and provision storage independently of RETENTION_DAYS.
     this.run('DELETE FROM mock_location_events WHERE created_at < ?', cutoff);
     this.run('DELETE FROM shifts WHERE ended_at IS NOT NULL AND ended_at < ? AND NOT EXISTS (SELECT 1 FROM locations WHERE locations.shift_id = shifts.id)', cutoff);
     this.run('DELETE FROM reports WHERE created_at < ?', cutoff);
