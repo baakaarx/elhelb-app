@@ -1,6 +1,7 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import { getToken, setToken, clearTokenIfMatches } from './storage';
+import { getToken, setToken, clearTokenIfMatches, getOfflineSession, saveOfflineSession, updateOfflineSessionExpiry } from './storage';
+import { canUseOfflineSession } from './offlineSessionPolicy';
 import { isConfirmedOrderResponse } from './orderDelivery';
 import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedReport } from './actionConfirmation';
 import { networkMessage } from './networkMessage';
@@ -43,15 +44,27 @@ export const UNCONFIGURED = API_BASE === '' && Platform.OS !== 'web';
 let boundToken: string | null | undefined;
 // Distinguishes even two logins to the same account; old asynchronous work must not own the new session.
 let sessionGeneration = 0;
+const sessionInvalidationListeners = new Set<(token: string | null) => void>();
+const sessionExpiryListeners = new Set<(expiresAt: number) => void>();
+let lastVerifiedSession: { token: string; expiresAt: number } | null = null;
 export const getSessionGeneration = () => sessionGeneration;
+export const onSessionExpiryUpdated = (listener: (expiresAt: number) => void) => {
+  sessionExpiryListeners.add(listener);
+  return () => { sessionExpiryListeners.delete(listener); };
+};
+export const onSessionInvalidated = (listener: (token: string | null) => void) => {
+  sessionInvalidationListeners.add(listener);
+  return () => { sessionInvalidationListeners.delete(listener); };
+};
 export async function clearCurrentSession(): Promise<void> {
   const generation = ++sessionGeneration;
   const expected = boundToken === undefined ? await getToken() : boundToken;
   if (generation !== sessionGeneration) return;
   boundToken = null;
+  lastVerifiedSession = null;
   await clearTokenIfMatches(expected);
 }
-async function request<T>(path: string, init: RequestInit = {}, expectedToken?: string, options: { safeWriteDeadline?: boolean } = {}): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, expectedToken?: string, options: { safeWriteDeadline?: boolean; readDeadlineMs?: number } = {}): Promise<T> {
   const generation = sessionGeneration;
   const loginRequest = path === '/api/auth/login' || path === '/api/auth/oauth';
   const current = await getToken();
@@ -60,6 +73,16 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
   if (!loginRequest && current !== boundToken) throw new ApiError('الجلسة اتغيرت في تبويب آخر. سجّل الدخول من جديد قبل المتابعة.', 401, 'SESSION_CHANGED');
   if (expectedToken !== undefined && (current !== expectedToken || boundToken !== expectedToken)) throw new ApiError('الجلسة اتغيرت؛ البيانات محفوظة لحسابها ولم تُرسل.', 401, 'SESSION_CHANGED');
   const token = loginRequest ? null : boundToken;
+  if (token) {
+    const savedSession = await getOfflineSession(token);
+    if (savedSession && !canUseOfflineSession(savedSession, token, Date.now())) {
+      await clearTokenIfMatches(token);
+      if (boundToken === token) boundToken = null;
+      lastVerifiedSession = null;
+      for (const listener of sessionInvalidationListeners) listener(token ?? null);
+      throw new ApiError('انتهت مدة الجلسة. اتصل بالإنترنت وسجّل الدخول من جديد.', 401, 'SESSION_EXPIRED');
+    }
+  }
   const headers: Record<string, string> = { Accept: 'application/json', 'X-Mandoub-Client': 'rep', ...(init.headers as Record<string, string> | undefined) };
   if (token) headers['X-Mandoub-Token'] = token;
   if (init.body) headers['Content-Type'] = 'application/json';
@@ -73,7 +96,7 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
       return { response, body: isJson ? await response.json().catch(() => null) : null };
     };
     const method = (init.method || 'GET').toUpperCase();
-    const result = method === 'GET' || method === 'HEAD' || options.safeWriteDeadline ? await readWithDeadline(signal => read(signal)) : await read();
+    const result = method === 'GET' || method === 'HEAD' || options.safeWriteDeadline ? await readWithDeadline(signal => read(signal), options.readDeadlineMs) : await read();
     res = result.response; body = result.body;
   } catch {
     throw new ApiError(networkMessage(path, init.method), 0);
@@ -86,9 +109,19 @@ async function request<T>(path: string, init: RequestInit = {}, expectedToken?: 
       await clearTokenIfMatches(token ?? null);
       if (generation !== sessionGeneration || boundToken !== token) throw new ApiError('الرد يخص جلسة سابقة؛ راجع العملية قبل تكرارها.', 0, 'STALE_SESSION_RESPONSE');
       boundToken = null;
+      for (const listener of sessionInvalidationListeners) listener(token ?? null);
     }
     const code = typeof body?.code === 'string' ? body.code : undefined;
     throw new ApiError(body?.error || `فشل الطلب (${res.status})`, res.status, code);
+  }
+  if (!loginRequest && token) {
+    const expiresAt = Number(res.headers.get('X-Mandoub-Session-Expires-At'));
+    if (Number.isSafeInteger(expiresAt) && expiresAt > Date.now()) {
+      lastVerifiedSession = { token, expiresAt };
+      try { await updateOfflineSessionExpiry(token, expiresAt); }
+      catch (error) { console.warn('[session] could not persist the verified expiry', error); }
+      for (const listener of sessionExpiryListeners) listener(expiresAt);
+    }
   }
   return body as T;
 }
@@ -123,13 +156,25 @@ export const orderInvoiceNotices = () => get<{ notices: OrderInvoiceNotice[] }>(
 export const readOrderInvoiceNotice = (orderId:string) => post<{ok:true}>(`/api/me/order-invoice-notices/${encodeURIComponent(orderId)}/read`, {});
 
 export async function login(email: string, password: string) {
-  const res = await post<{ token: string; user: User }>('/api/auth/login', { email: email.trim().toLowerCase(), password });
+  const res = await post<{ token: string; expiresAt: number; user: User }>('/api/auth/login', { email: email.trim().toLowerCase(), password });
   ++sessionGeneration;
   boundToken = res.token;
   await setToken(res.token);
+  lastVerifiedSession = { token: res.token, expiresAt: res.expiresAt };
+  for (const listener of sessionExpiryListeners) listener(res.expiresAt);
+  try { await saveOfflineSession(res.user, res.token, res.expiresAt); }
+  catch (error) { console.warn('[session] could not persist the offline session', error); }
   return res.user;
 }
-export const me = () => get<{ user: User }>('/api/auth/me').then(r => r.user);
+export async function me() {
+  const result = await request<{ user: User }>('/api/auth/me', { method: 'GET' }, undefined, { readDeadlineMs: 5000 });
+  const token = await getToken();
+  if (token && lastVerifiedSession?.token === token) {
+    try { await saveOfflineSession(result.user, token, lastVerifiedSession.expiresAt); }
+    catch (error) { console.warn('[session] could not persist the verified session', error); }
+  }
+  return result.user;
+}
 /** A queued action may only travel with a token verified for its saved owner. */
 export async function verifiedOwnerToken(owner: string): Promise<string> {
   const token = await getToken();
@@ -159,10 +204,14 @@ export const authProviders = () =>
  * already exist on the server, so a personal Google account cannot create itself access.
  */
 export async function oauthLogin(provider: 'google' | 'apple', idToken: string, name?: string) {
-  const res = await post<{ token: string; user: User }>('/api/auth/oauth', { provider, idToken, name });
+  const res = await post<{ token: string; expiresAt: number; user: User }>('/api/auth/oauth', { provider, idToken, name });
   ++sessionGeneration;
   boundToken = res.token;
   await setToken(res.token);
+  lastVerifiedSession = { token: res.token, expiresAt: res.expiresAt };
+  for (const listener of sessionExpiryListeners) listener(res.expiresAt);
+  try { await saveOfflineSession(res.user, res.token, res.expiresAt); }
+  catch (error) { console.warn('[session] could not persist the offline session', error); }
   return res.user;
 }
 // Used only by the durable GPS outbox. A timed-out batch stays queued with its original point IDs.

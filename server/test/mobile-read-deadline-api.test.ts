@@ -8,7 +8,8 @@ import { build } from 'esbuild';
 const mocks:Record<string,string> = {
   'expo-constants':'export default {expoConfig:{extra:{apiUrl:"https://test.invalid"}}};',
   'react-native':'export const Platform={OS:"web"};',
-  './storage':'export const getToken=async()=>globalThis.__token;export const setToken=async v=>{globalThis.__token=v};export const clearTokenIfMatches=async v=>{if(globalThis.__token===v)globalThis.__token=null};',
+  './storage':'export const getToken=async()=>globalThis.__token;export const setToken=async v=>{globalThis.__token=v};export const clearTokenIfMatches=async v=>{if(globalThis.__token===v)globalThis.__token=null};export const getOfflineSession=async token=>globalThis.__offlineSession?.token===token?globalThis.__offlineSession:null;export const updateOfflineSessionExpiry=async(token,expiresAt)=>{if(globalThis.__offlineSession?.token===token)globalThis.__offlineSession.expiresAt=expiresAt};export const saveOfflineSession=async(user,token,expiresAt)=>{globalThis.__offlineSession={user,token,expiresAt}};',
+  './offlineSessionPolicy':'export function canUseOfflineSession(session,token,now){return !!session&&!!token&&session.token===token&&Number.isSafeInteger(session.expiresAt)&&now<session.expiresAt}',
   './readDeadline':readFileSync(fileURLToPath(new URL('../../mobile/src/readDeadline.ts',import.meta.url)),'utf8').replace('30_000','15'),
 };
 const bundle=await build({entryPoints:[fileURLToPath(new URL('../../mobile/src/api.ts',import.meta.url))],bundle:true,platform:'node',format:'cjs',write:false,plugins:[{name:'mocks',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:a.path==='./readDeadline'?'ts':'js'}));}}]});
@@ -36,6 +37,22 @@ test('a slow write is not aborted or automatically retried by the read deadline'
 test('a read with headers but a stalled body still times out',async()=>{
   const c=load(async()=>({ok:true,status:200,headers:new Headers({'content-type':'application/json'}),json:()=>new Promise(()=>{})} as unknown as Response));
   await assert.rejects(c.module.exports.get('/api/example'),(e:any)=>e.status===0);
+});
+
+test('authenticated responses retain the server-verified expiry for offline access',async()=>{
+  const expiry=Date.now()+900000;
+  const c=load(async()=>new Response('{"ok":true}',{headers:new Headers({'content-type':'application/json','X-Mandoub-Session-Expires-At':String(expiry)})}));
+  c.__offlineSession={token:'saved-token',expiresAt:Date.now()+500000,user:{id:'owner'}};
+  await c.module.exports.get('/api/example');
+  assert.equal(c.__offlineSession.expiresAt,expiry);
+});
+
+test('an expired cached session blocks requests instead of permitting offline reuse',async()=>{
+  let calls=0;
+  const c=load(async()=>{calls++;return new Response('{}');});
+  c.__offlineSession={token:'saved-token',expiresAt:Date.now()-1,user:{id:'owner'}};
+  const error=await c.module.exports.get('/api/example').catch((e:unknown)=>e);
+  assert.equal(error.status,401);assert.equal(error.code,'SESSION_EXPIRED');assert.equal(calls,0);assert.equal(c.__token,null);
 });
 
 test('an order timeout is uncertain, keeps the original ID for its outbox caller, and ignores late 401',async()=>{

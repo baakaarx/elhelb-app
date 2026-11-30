@@ -8,7 +8,7 @@ import { createReplayBackoff } from './replayBackoff';
 import { deliverOrderSafely, type OrderDelivery } from './orderDelivery';
 import { deliverReportSafely, type ReportDelivery } from './reportDelivery';
 import { deliverVisitSafely, type VisitDelivery } from './visitDelivery';
-import { getActiveUserId, getOutboxOwner, getGpsSaveWarning, setGpsSaveWarning, setActiveUserId } from './storage';
+import { getActiveUserId, getOutboxOwner, getGpsSaveWarning, hasActiveOfflineSession, setGpsSaveWarning, setActiveUserId } from './storage';
 import type { DailyReportInput, GeoPoint, OutboxItem, ReportInput, VisitInput } from './types';
 
 let queuePromise: Promise<Outbox> | null = null;
@@ -37,6 +37,7 @@ async function addOutboxItem(kind: OutboxItem['kind'], payload: unknown, request
   const queue = await outbox();
   const ownerId = requestedOwnerId ?? await ownerForCurrentSession();
   if (!ownerId) throw new Error('انتهت الجلسة؛ سجّل الدخول من جديد قبل حفظ بيانات للمزامنة.');
+  if (!await hasActiveOfflineSession(ownerId)) throw new Error('انتهت مدة الجلسة؛ لا يمكن حفظ بيانات جديدة قبل الاتصال بالإنترنت وتسجيل الدخول.');
   await queue.addOwned(kind, payload, ownerId, await getOutboxOwner());
 }
 

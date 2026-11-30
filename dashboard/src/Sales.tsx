@@ -14,9 +14,11 @@ import SaleCorrection, {type CorrectionPayload} from './SaleCorrection';
 type Customer = { id:string;name:string;phone:string;priceTierId:string|null;hasOpening:number };
 type Product = { id:string;name:string;unit:string;unitSize:string };
 type OrderLine = {productId:string;name:string;qty:number;price:number|null;unit:string;unitSize:string;notes:string};
-type Options = {customers:Customer[];statementCustomers:{id:string;name:string;phone:string;active:number}[];products:Product[];warehouses:{id:string;name:string}[];reps:{id:string;name:string;region:string}[];prices:{productId:string;tierId:string;price:number}[];tiers:{id:string;name:string;active:number}[];orders:{id:string;customerId:string;customerName:string;status:'sent'|'priced';notes:string;recommendation:string;total:number|null;sentAt:number;pricedAt:number|null;repName:string;lines:OrderLine[]}[]};
+type Options = {customers:Customer[];statementCustomers:{id:string;name:string;phone:string;active:number}[];products:Product[];warehouses:{id:string;name:string}[];reps:{id:string;name:string;region:string}[];prices:{productId:string;tierId:string;price:number}[];tiers:{id:string;name:string;active:number}[];orders:{id:string;customerId:string;customerName:string;priceTierId:string|null;status:'sent'|'priced';notes:string;recommendation:string;total:number|null;sentAt:number;pricedAt:number|null;repName:string;lines:OrderLine[]}[]};
 type Report = {count:number;sales:number;collected:number;due:number;credit:number;creditors:{id:string;name:string;credit:number}[];debtors:{id:string;name:string;phone:string;due:number}[];latest:{id:string;invoiceNumber:number;orderId:string|null;customerName:string;warehouseName:string;total:number;paid:number;createdAt:number;corrected:number}[];payments:{customerName:string;amount:number;createdAt:number;corrected:number}[];soldItems:{name:string;unit:string;unitSize:string;qty:number;amount:number}[];stock:{warehouseId:string;warehouseName:string;productId:string;productName:string;unit:string;unitSize:string;qty:number|null}[]};
 type Statement={customer:{name:string;phone:string};opening:{amount:number;actorName:string;createdAt:number}|null;balance:number;due:number;credit:number;moreSales:boolean;moreReceipts:boolean;salesOffset:number;receiptsOffset:number;sales:{id:string;invoiceNumber:number;total:number;paid:number;warehouseName:string;actorName:string;repName:string;repSource:string;repDeleted:number;createdAt:number;corrected:boolean;lines:{name:string;unit:string;unitSize:string;qty:number;price:number;amount:number}[]}[];receipts:{id:string;amount:number;actorName:string;createdAt:number;corrected:boolean}[]};
+type OptionList='customers'|'statementCustomers'|'products'|'warehouses'|'reps'|'orders';
+type OptionPage={offset:number;total:number;hasMore:boolean};
 type Line = {key:string;productId:string;qty:string;price:string;priceEdited:boolean};
 const emptyLine=():Line=>({key:crypto.randomUUID(),productId:'',qty:'',price:'',priceEdited:false});
 const parse = (text:string) => {const s=normalizeDecimal(text);return /^\d+(\.\d+)?$/.test(s)?Number(s):NaN;};
@@ -72,11 +74,51 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
   const statementRequest=useRef(0),currentStatementCustomer=useRef(statementCustomer);currentStatementCustomer.current=statementCustomer;
   const [detail,setDetail]=useState<Detail|null>(null),[detailMode,setDetailMode]=useState<'invoice'|'correction'|'return'|null>(null);
   const [ordersCheckedVersion,setOrdersCheckedVersion]=useState(ordersVersion);
+  const requestedOrderLookup=useRef('');
   const [priceProduct,setPriceProduct]=useState(''),[priceTier,setPriceTier]=useState(''),[priceInput,setPriceInput]=useState('');
   // Filtering the choices never clears a selected value or an in-progress amount/price draft.
   const [choiceSearch,setChoiceSearch]=useState<Record<string,string>>({});
+  const [optionPages,setOptionPages]=useState<Partial<Record<OptionList,OptionPage>>>({});
+  const optionPagesRef=useRef(optionPages);optionPagesRef.current=optionPages;
+  const optionQueries=useRef<Partial<Record<OptionList,string>>>({});
+  const optionRequests=useRef<Partial<Record<OptionList,number>>>({});
+  const optionTimers=useRef<Record<string,ReturnType<typeof setTimeout>>>({});
   const choice = (key:string) => choiceSearch[key] ?? '';
-  const choiceField = (key:string,label:string) => <label className="field"><span>{label}</span><input type="search" value={choice(key)} onChange={e=>{const value=e.target.value;setChoiceSearch(previous=>({...previous,[key]:value}));}} placeholder="اكتب للتصفية" />{choice(key)&&<small className="muted">الاختيار المحدد يظل ظاهرًا حتى لو لم يطابق التصفية.</small>}</label>;
+  const optionListForChoice=(key:string):OptionList|null=>key==='saleCustomer'||key==='opening'?'customers':key==='statementCustomer'?'statementCustomers':key==='order'?'orders':key==='priceProduct'||key.startsWith('product:')?'products':key==='warehouse'?'warehouses':key==='rep'?'reps':null;
+  const selectedOptionIds=(list:OptionList)=>list==='customers'?[customerId,openingCustomer]:list==='statementCustomers'?[statementCustomer]:list==='products'?[priceProduct,...lines.map(line=>line.productId)]:list==='orders'?[orderId]:list==='warehouses'?[warehouseId]:[repChoice];
+  const loadOptionPage=async(key:string,query:string,append=false)=>{
+    const list=optionListForChoice(key);
+    if(!list)return;
+    const sameQuery=optionQueries.current[list]===query;
+    const offset=append&&sameQuery?(optionPagesRef.current[list]?.offset??0):0;
+    const request=(optionRequests.current[list]??0)+1;optionRequests.current[list]=request;
+    optionQueries.current[list]=query;
+    try{
+      const page=await api<{items:Array<{id:string}>;total:number;offset:number;hasMore:boolean}>(`/api/sales/options/${list}?q=${encodeURIComponent(query)}&offset=${offset}`);
+      if(optionRequests.current[list]!==request)return;
+      const selected=new Set(selectedOptionIds(list).filter(Boolean));
+      setOptions(previous=>{
+        if(!previous)return previous;
+        const existing=previous[list] as Array<{id:string}>;
+        const rows=append&&sameQuery?[...existing,...page.items]:[...existing.filter(item=>selected.has(item.id)),...page.items];
+        const unique=[...new Map(rows.map(item=>[item.id,item])).values()];
+        return {...previous,[list]:unique} as Options;
+      });
+      const next={offset:offset+page.items.length,total:page.total,hasMore:page.hasMore};
+      optionPagesRef.current={...optionPagesRef.current,[list]:next};
+      setOptionPages(previous=>({...previous,[list]:next}));
+    }catch(error){showError(err(error));}
+  };
+  const scheduleOptionSearch=(key:string,value:string)=>{
+    const list=optionListForChoice(key);if(!list)return;
+    clearTimeout(optionTimers.current[key]);
+    optionTimers.current[key]=setTimeout(()=>{void loadOptionPage(key,value);},250);
+  };
+  useEffect(()=>()=>{Object.values(optionTimers.current).forEach(clearTimeout);for(const list of ['customers','statementCustomers','products','warehouses','reps','orders'] as OptionList[])optionRequests.current[list]=(optionRequests.current[list]??0)+1;},[]);
+  const choiceField = (key:string,label:string) => {
+    const list=optionListForChoice(key);
+    return <><label className="field"><span>{label}</span><input type="search" value={choice(key)} onChange={e=>{const value=e.target.value;setChoiceSearch(previous=>({...previous,[key]:value}));scheduleOptionSearch(key,value);}} placeholder="اكتب للبحث" />{choice(key)&&<small className="muted">الاختيار المحدد يظل ظاهرًا حتى لو لم يطابق التصفية.</small>}</label>{list&&optionQueries.current[list]===choice(key)&&optionPages[list]?.hasMore&&<button type="button" className="btn ghost sm" onClick={()=>void loadOptionPage(key,choice(key),true)}>تحميل نتائج إضافية ({optionPages[list]?.total-optionPages[list]?.offset})</button>}</>;
+  };
   const saleRequest=useRef(''),receiptRequest=useRef(''),openingRequest=useRef('');
   const load=useCallback(async()=>{
     const request=++salesRequest.current, version=refreshVersion.current;
@@ -86,6 +128,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
       if(request===salesRequest.current){
         if(!refreshIsCurrent(version)){setNeedsRefresh(true);return;}
         setOptions(o);setReport(r);setNeedsRefresh(false);setError('');
+          optionPagesRef.current={};optionQueries.current={};setOptionPages({});
       }
     } catch(e){if(request===salesRequest.current){setNeedsRefresh(true);showError(err(e));}}
     finally{if(request===salesRequest.current)setLoading(false);}
@@ -101,7 +144,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
   const duplicateProducts=new Set(selectedProducts).size!==selectedProducts.length;
   const paidValue=parse(paid);
   const changeLine=(key:string, patch:Partial<Line>)=>{saleRequest.current='';setLines(prev=>prev.map(line=>line.key===key?{...line,...patch}:line));};
-  const suggested=(productId:string,customer:string)=>{const tier=options?.customers.find(c=>c.id===customer)?.priceTierId;const value=options?.prices.find(p=>p.productId===productId&&p.tierId===tier)?.price;return value===undefined?'':String(value);};
+  const suggested=(productId:string,customer:string,tierOverride?:string|null)=>{const tier=tierOverride??options?.customers.find(c=>c.id===customer)?.priceTierId??(selectedOrder?.customerId===customer?selectedOrder.priceTierId:undefined);const value=options?.prices.find(p=>p.productId===productId&&p.tierId===tier)?.price;return value===undefined?'':String(value);};
   // A link from the order card opens only the exact still-pending order. Never replace a
   // saved uncertain operation or use stale options when another office already invoiced it.
   useEffect(()=>{
@@ -109,9 +152,14 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
     if(pendingRaw!==null){onOrderRequestHandled?.();return;}
     if(!options || !report || loading || needsRefresh || busy) return;
     const order=options.orders.find(o=>o.id===requestedOrderId);
+    if(!order&&requestedOrderLookup.current!==requestedOrderId){
+      requestedOrderLookup.current=requestedOrderId;
+      void loadOptionPage('order',requestedOrderId);
+      return;
+    }
     onOrderRequestHandled?.();
     if(!order){showError('الطلبية لم تعد متاحة للفاتورة. قد تكون اتسجلت لها فاتورة أو العميل موقوف؛ راجع الطلبيات وحدّث البيانات.');return;}
-    const tier=options.customers.find(c=>c.id===order.customerId)?.priceTierId;
+    const tier=options.customers.find(c=>c.id===order.customerId)?.priceTierId??order.priceTierId;
     setMode('order');setOrderId(order.id);setCustomerId(order.customerId);setShowSale(true);setView('summary');
     setLines(!order.recommendation?order.lines.map(l=>({key:l.productId,productId:l.productId,qty:String(l.qty),price:String(options.prices.find(p=>p.productId===l.productId&&p.tierId===tier)?.price??''),priceEdited:false})):[emptyLine()]);
     saleRequest.current='';
@@ -124,6 +172,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
       if(request===salesRequest.current){
         if(!refreshIsCurrent(version)){setNeedsRefresh(true);return;}
         setOptions(o);setReport(r);setNeedsRefresh(false);
+          optionPagesRef.current={};optionQueries.current={};setOptionPages({});
       }
     } catch{if(request===salesRequest.current){setNeedsRefresh(true);showError(`${success} لكن الشاشة ما اتحدّثتش. لازم تحدّث الأرقام قبل عملية جديدة.`);}}
   };
@@ -264,7 +313,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
       <div className="filters"><button className="btn primary" disabled={busy} onClick={()=>void confirmReview()}>تأكيد وحفظ</button><button className="btn ghost" disabled={busy} onClick={()=>{setReview(null);setError('');}}>رجوع للتعديل</button></div>
     </div>:detail&&detailMode==='invoice'?<div className="reveal-target" tabIndex={-1} ref={operationPanel.ref}><SaleInvoice key={detail.version} detail={detail} timezone={timezone} onRefresh={setDetail} onBack={()=>{setDetail(null);setDetailMode(null);}}/></div>:detail&&(detailMode==='correction'||detailMode==='return')?<div className="reveal-target" tabIndex={-1} ref={operationPanel.ref}><SaleCorrection key={`${detailMode}:${detail.type}:${detail.record.id}:${detail.revision}`} detail={detail} timezone={timezone} busy={busy} returnMode={detailMode==='return'} onBack={()=>{setDetail(null);setDetailMode(null);}} onSave={saveCorrection}/></div>:view==='advanced'?<><button className="btn ghost sm" onClick={()=>{setView('prices');void load();}}>رجوع للتسعير</button><Products timezone={timezone} /></>:view==='prices'?<>
       <form className="panel" onSubmit={savePrice}><h3>تعديل سعر صنف</h3><div className="work-form">
-        {choiceField('priceProduct','تصفية الأصناف للتسعير')}<label className="field"><span>الصنف</span><select required value={priceProduct} onChange={e=>selectPrice(e.target.value,priceTier)}><option value="">اختار الصنف</option>{options.products.filter(p=>p.id===priceProduct||matchesSearch(choice('priceProduct'),p.name,p.unit,p.unitSize,p.id)).map(p=><option key={p.id} value={p.id}>{p.name} · {p.unit} {p.unitSize}</option>)}</select></label>
+        {choiceField('priceProduct','تصفية الأصناف للتسعير')}<label className="field"><span>الصنف</span><select required value={priceProduct} onFocus={()=>void loadOptionPage('priceProduct',choice('priceProduct'))} onChange={e=>selectPrice(e.target.value,priceTier)}><option value="">اختار الصنف</option>{options.products.filter(p=>p.id===priceProduct||matchesSearch(choice('priceProduct'),p.name,p.unit,p.unitSize,p.id)).map(p=><option key={p.id} value={p.id}>{p.name} · {p.unit} {p.unitSize}</option>)}</select></label>
         <label className="field"><span>نوع السعر</span><select required value={priceTier} onChange={e=>selectPrice(priceProduct,e.target.value)}><option value="">اختار نوع السعر</option>{options.tiers.filter(t=>t.active).map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
         <label className="field"><span>سعر العبوة (ج.م)</span><input required inputMode="decimal" value={priceInput} onChange={e=>setPriceInput(e.target.value)} placeholder="اكتب السعر" /></label>
         <button className="btn primary" disabled={busy}>حفظ السعر</button>
@@ -274,19 +323,19 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
       {showSale&&<form className="panel" onSubmit={saveSale}><h3>تسجيل فاتورة</h3><p className="muted small">تأكيد الفاتورة بيسجّل البيع وبيخصم الكمية من المخزن. فريق المبيعات يحدد الأسعار هنا. الأرصدة المعروضة من آخر تحديث وقد تتغير؛ السيرفر يتحقق منها عند الحفظ.</p><div className="work-form">
         <label className="field"><span>نوع الفاتورة</span><select value={mode} onChange={e=>{setMode(e.target.value as typeof mode);setOrderId('');setCustomerId('');setRepChoice('');setLines([emptyLine()]);saleRequest.current='';}}><option value="direct">فاتورة مباشرة</option><option value="order">من طلبية مرسلة</option></select></label>
         {mode==='order'&&choiceField('order','تصفية الطلبات المرسلة')}
-        {mode==='order'&&<label className="field"><span>الطلبية</span><select required value={orderId} onChange={e=>{const o=options.orders.find(x=>x.id===e.target.value);setOrderId(e.target.value);setCustomerId(o?.customerId||'');setLines(o&&!o.recommendation?o.lines.map(l=>({key:l.productId,productId:l.productId,qty:String(l.qty),price:suggested(l.productId,o.customerId),priceEdited:false})):[emptyLine()]);saleRequest.current='';}}><option value="">اختار طلبية</option>{options.orders.filter(o=>o.id===orderId||matchesSearch(choice('order'),o.customerName,o.repName,o.id,o.recommendation)).map(o=><option key={o.id} value={o.id}>{o.customerName} · {o.repName} · {dateTimeText(o.sentAt,timezone)} · مرسلة · {o.id.slice(-8)}</option>)}</select></label>}
+        {mode==='order'&&<label className="field"><span>الطلبية</span><select required value={orderId} onFocus={()=>void loadOptionPage('order',choice('order'))} onChange={e=>{const o=options.orders.find(x=>x.id===e.target.value);setOrderId(e.target.value);setCustomerId(o?.customerId||'');setLines(o&&!o.recommendation?o.lines.map(l=>({key:l.productId,productId:l.productId,qty:String(l.qty),price:suggested(l.productId,o.customerId,o.priceTierId),priceEdited:false})):[emptyLine()]);saleRequest.current='';}}><option value="">اختار طلبية</option>{options.orders.filter(o=>o.id===orderId||matchesSearch(choice('order'),o.customerName,o.repName,o.id,o.recommendation)).map(o=><option key={o.id} value={o.id}>{o.customerName} · {o.repName} · {dateTimeText(o.sentAt,timezone)} · مرسلة · {o.id.slice(-8)}</option>)}</select></label>}
         {mode==='direct'&&choiceField('saleCustomer','تصفية أسماء المشترين للفاتورة')}
-        <label className="field"><span>العميل</span><select required value={customerId} disabled={mode==='order'} onChange={e=>{setCustomerId(e.target.value);setLines(ls=>ls.map(l=>l.priceEdited?l:{...l,price:suggested(l.productId,e.target.value)}));saleRequest.current='';}}><option value="">اختار العميل</option>{options.customers.filter(c=>c.id===customerId||matchesSearch(choice('saleCustomer'),c.name,c.phone,c.id)).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)}</option>)}</select></label>
+        <label className="field"><span>العميل</span><select required value={customerId} disabled={mode==='order'} onFocus={()=>mode==='direct'&&void loadOptionPage('saleCustomer',choice('saleCustomer'))} onChange={e=>{setCustomerId(e.target.value);setLines(ls=>ls.map(l=>l.priceEdited?l:{...l,price:suggested(l.productId,e.target.value)}));void loadOptionPage('order',e.target.value);saleRequest.current='';}}><option value="">اختار العميل</option>{options.customers.filter(c=>c.id===customerId||matchesSearch(choice('saleCustomer'),c.name,c.phone,c.id)).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)}</option>)}</select></label>
         {mode==='direct'&&choiceField('rep','تصفية أسماء الفريق')}
-        {mode==='direct'?<label className="field"><span>المهندس المسؤول</span><select required value={repChoice} onChange={e=>{setRepChoice(e.target.value);saleRequest.current='';}}><option value="">اختار المهندس أو بدون مهندس</option><option value="none">بدون مهندس</option>{options.reps.filter(r=>r.id===repChoice||matchesSearch(choice('rep'),r.name,r.region,r.id)).map(r=><option key={r.id} value={r.id}>{r.name} · {r.region} · {r.id.slice(-6)}</option>)}</select></label>:selectedOrder&&<p><strong>مهندس الطلبية:</strong> {selectedOrder.repName}</p>}
+        {mode==='direct'?<label className="field"><span>المهندس المسؤول</span><select required value={repChoice} onFocus={()=>void loadOptionPage('rep',choice('rep'))} onChange={e=>{setRepChoice(e.target.value);saleRequest.current='';}}><option value="">اختار المهندس أو بدون مهندس</option><option value="none">بدون مهندس</option>{options.reps.filter(r=>r.id===repChoice||matchesSearch(choice('rep'),r.name,r.region,r.id)).map(r=><option key={r.id} value={r.id}>{r.name} · {r.region} · {r.id.slice(-6)}</option>)}</select></label>:selectedOrder&&<p><strong>مهندس الطلبية:</strong> {selectedOrder.repName}</p>}
         {choiceField('warehouse','تصفية أماكن التخزين')}
-        <label className="field"><span>المخزن</span><select required value={warehouseId} onChange={e=>{setWarehouseId(e.target.value);saleRequest.current='';}}><option value="">اختار المخزن</option>{options.warehouses.filter(w=>w.id===warehouseId||matchesSearch(choice('warehouse'),w.name,w.id)).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
+        <label className="field"><span>المخزن</span><select required value={warehouseId} onFocus={()=>void loadOptionPage('warehouse',choice('warehouse'))} onChange={e=>{setWarehouseId(e.target.value);saleRequest.current='';}}><option value="">اختار المخزن</option>{options.warehouses.filter(w=>w.id===warehouseId||matchesSearch(choice('warehouse'),w.name,w.id)).map(w=><option key={w.id} value={w.id}>{w.name}</option>)}</select></label>
       </div>
       {mode==='direct'&&customerId&&options.orders.some(o=>o.customerId===customerId)&&<p className="notice">للعميل طلبية منتظرة. لو الفاتورة دي لها، اختار «من طلبية مرسلة» بدل المباشرة.</p>}
       {mode==='order'&&selectedOrder?.recommendation&&<><p className="notice">ترشيح المهندس الأصلي: {selectedOrder.recommendation}</p>{selectedOrder.notes&&<p className="notice">ملاحظة المهندس: {selectedOrder.notes}</p>}<p className="muted small">اختار أصناف الفاتورة وكمياتها وأسعارها بعد مراجعة ترشيح المهندس المكتوب.</p></>}
       {mode==='direct'||!!selectedOrder?.recommendation?<div className="stack">{lines.map((l,i)=><div className="sale-line" key={l.key}>
         {choiceField(`product:${l.key}`,`تصفية الأصناف للسطر ${formatNumber(i+1)}`)}
-        <label className="field"><span>الصنف {formatNumber(i+1)}</span><select required value={l.productId} onChange={e=>changeLine(l.key,{productId:e.target.value,price:suggested(e.target.value,customerId),priceEdited:false})}><option value="">اختار الصنف</option>{options.products.filter(p=>p.id===l.productId||((!warehouseId || report.stock.some(s=>s.warehouseId===warehouseId && s.productId===p.id)) && matchesSearch(choice(`product:${l.key}`),p.name,p.unit,p.unitSize,p.id))).map(p=>{const balance=report.stock.find(s=>s.warehouseId===warehouseId&&s.productId===p.id);return <option key={p.id} value={p.id}>{p.name} · {p.unit} {p.unitSize}{warehouseId ? balance ? ` · رصيد آخر تحديث ${qtyText(balance.qty!)}` : ' · غير مسجّل في المخزن' : ''}</option>;})}</select></label>
+        <label className="field"><span>الصنف {formatNumber(i+1)}</span><select required value={l.productId} onFocus={()=>void loadOptionPage(`product:${l.key}`,choice(`product:${l.key}`))} onChange={e=>changeLine(l.key,{productId:e.target.value,price:suggested(e.target.value,customerId),priceEdited:false})}><option value="">اختار الصنف</option>{options.products.filter(p=>p.id===l.productId||((!warehouseId || report.stock.some(s=>s.warehouseId===warehouseId && s.productId===p.id)) && matchesSearch(choice(`product:${l.key}`),p.name,p.unit,p.unitSize,p.id))).map(p=>{const balance=report.stock.find(s=>s.warehouseId===warehouseId&&s.productId===p.id);return <option key={p.id} value={p.id}>{p.name} · {p.unit} {p.unitSize}{warehouseId ? balance ? ` · رصيد آخر تحديث ${qtyText(balance.qty!)}` : ' · غير مسجّل في المخزن' : ''}</option>;})}</select></label>
         <label className="field"><span>الكمية</span><input required inputMode="decimal" value={l.qty} onChange={e=>changeLine(l.key,{qty:e.target.value})} /></label>
         <label className="field"><span>سعر الوحدة (ج.م)</span><input required inputMode="decimal" value={l.price} onChange={e=>changeLine(l.key,{price:e.target.value,priceEdited:true})} /></label>
         {lines.length>1&&<button type="button" className="btn ghost sm" onClick={()=>{setLines(v=>v.filter(x=>x.key!==l.key));saleRequest.current='';}}>إزالة الصنف</button>}
@@ -313,11 +362,12 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
       <p className="muted small">الأرقام تشمل ما سُجّل هنا فقط. لو العميل عليه رصيد قديم، سجّله بعد مراجعته عشان حسابه يكون كاملًا.</p>
       <div className="panel"><h3>الباقي على العملاء</h3>{report.debtors.length===0?<p className="muted">مفيش مبالغ متبقية من العمليات المسجلة.</p>:<SearchableList label="الباقي على العملاء" items={report.debtors} text={c=>[c.name,c.phone,c.id,c.due]}>{rows=><div className="kpi-table-wrap"><table className="kpi-table sales-table"><thead><tr><th>العميل</th><th>الباقي</th><th></th></tr></thead><tbody>{rows.map(c=><tr key={c.id}><td>{c.name}{c.phone&&<small> · {c.phone}</small>} <small>· رقم {c.id.slice(-6)}</small></td><td>{cash(c.due)}</td><td><button className="btn ghost sm" onClick={()=>{setReceiptCustomer(c.id);receiptRequest.current='';document.getElementById('sales-receipt')?.scrollIntoView({behavior:'smooth',block:'center'});}}>تسجيل دفعة</button></td></tr>)}</tbody></table></div>}</SearchableList>}
       <form id="sales-receipt" onSubmit={e=>void entry(e,'receipt')}><h4>تسجيل دفعة</h4><div className="work-form">{choiceField('receipt','تصفية أسماء المشترين للدفعة')}<label className="field"><span>العميل</span><select required value={receiptCustomer} onChange={e=>{setReceiptCustomer(e.target.value);receiptRequest.current='';}}><option value="">اختار العميل</option>{report.debtors.filter(c=>c.id===receiptCustomer||matchesSearch(choice('receipt'),c.name,c.phone,c.id,c.due)).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)} · {cash(c.due)}</option>)}</select></label><label className="field"><span>المبلغ (ج.م)</span><input required inputMode="decimal" value={receiptAmount} onChange={e=>{setReceiptAmount(e.target.value);receiptRequest.current='';}} /></label><button className="btn primary sm" disabled={busy}>مراجعة الدفعة</button></div></form>
-      <details><summary>تسجيل مديونية قديمة</summary><p className="muted small">اكتب الرصيد القديم مرة واحدة لكل عميل بعد مراجعته، من غير البيعات المسجلة هنا. ما ينفعش تعدّله بعد الحفظ.</p><form onSubmit={e=>void entry(e,'opening')}><div className="work-form">{choiceField('opening','تصفية أسماء المشترين للرصيد السابق')}<label className="field"><span>العميل للمديونية القديمة</span><select required value={openingCustomer} onChange={e=>{setOpeningCustomer(e.target.value);openingRequest.current='';}}><option value="">اختار العميل</option>{options.customers.filter(c=>!c.hasOpening&&(c.id===openingCustomer||matchesSearch(choice('opening'),c.name,c.phone,c.id))).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)}</option>)}</select></label><label className="field"><span>الرصيد القديم (ج.م)</span><input required inputMode="decimal" value={openingAmount} onChange={e=>{setOpeningAmount(e.target.value);openingRequest.current='';}} /></label><button className="btn primary sm" disabled={busy}>مراجعة المديونية</button></div></form></details></div>
+      <details><summary>تسجيل مديونية قديمة</summary><p className="muted small">اكتب الرصيد القديم مرة واحدة لكل عميل بعد مراجعته، من غير البيعات المسجلة هنا. ما ينفعش تعدّله بعد الحفظ.</p><form onSubmit={e=>void entry(e,'opening')}><div className="work-form">{choiceField('opening','تصفية أسماء المشترين للرصيد السابق')}<label className="field"><span>العميل للمديونية القديمة</span><select required value={openingCustomer} onFocus={()=>void loadOptionPage('opening',choice('opening'))} onChange={e=>{setOpeningCustomer(e.target.value);openingRequest.current='';}}><option value="">اختار العميل</option>{options.customers.filter(c=>!c.hasOpening&&(c.id===openingCustomer||matchesSearch(choice('opening'),c.name,c.phone,c.id))).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)}</option>)}</select></label><label className="field"><span>الرصيد القديم (ج.م)</span><input required inputMode="decimal" value={openingAmount} onChange={e=>{setOpeningAmount(e.target.value);openingRequest.current='';}} /></label><button className="btn primary sm" disabled={busy}>مراجعة المديونية</button></div></form></details></div>
       {report.credit>0&&<div className="panel"><h3>أرصدة لصالح العملاء: {cash(report.credit)}</h3><p>رصيد العميل بعد التصحيحات قد يكون لصالحه؛ ليس مبلغًا تم رده تلقائيًا.</p><SearchableList label="الأرصدة لصالح العملاء" items={report.creditors} text={c=>[c.name,c.id,c.credit]}>{rows=><ul>{rows.map(c=><li key={c.id}>{c.name} · رقم {c.id.slice(-6)} · {cash(c.credit)}</li>)}</ul>}</SearchableList></div>}
       <div className="panel"><h3>مراجعة حساب عميل</h3><p className="muted small">شوف المديونية القديمة والبيعات والدفعات المسجلة هنا بالتفصيل.</p><div className="work-form">
-        <label className="field"><span>بحث عن عميل لمراجعة الحساب</span><input type="search" value={statementSearch} onChange={e=>{setStatementSearch(e.target.value);statementRequest.current++;setStatementBusy(false);setStatementCustomer('');setStatement(null);}} placeholder="الاسم أو الهاتف أو رقم العميل" /></label>
-        <label className="field"><span>العميل لمراجعة الحساب</span><select value={statementCustomer} onChange={e=>{statementRequest.current++;setStatementBusy(false);setStatementCustomer(e.target.value);setStatement(null);}}><option value="">اختار العميل</option>{options.statementCustomers.filter(c=>c.id===statementCustomer||matchesSearch(statementSearch,c.name,c.phone,c.id)).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)}{c.active?'':' · موقوف'}</option>)}</select></label>
+        <label className="field"><span>بحث عن عميل لمراجعة الحساب</span><input type="search" value={statementSearch} onChange={e=>{const value=e.target.value;setStatementSearch(value);statementRequest.current++;setStatementBusy(false);setStatementCustomer('');setStatement(null);scheduleOptionSearch('statementCustomer',value);}} placeholder="الاسم أو الهاتف أو رقم العميل" /></label>
+        <label className="field"><span>العميل لمراجعة الحساب</span><select value={statementCustomer} onFocus={()=>void loadOptionPage('statementCustomer',statementSearch)} onChange={e=>{statementRequest.current++;setStatementBusy(false);setStatementCustomer(e.target.value);setStatement(null);}}><option value="">اختار العميل</option>{options.statementCustomers.filter(c=>c.id===statementCustomer||matchesSearch(statementSearch,c.name,c.phone,c.id)).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)}{c.active?'':' · موقوف'}</option>)}</select></label>
+        {optionQueries.current.statementCustomers===statementSearch&&optionPages.statementCustomers?.hasMore&&<button type="button" className="btn ghost sm" onClick={()=>void loadOptionPage('statementCustomer',statementSearch,true)}>تحميل عملاء إضافيين ({optionPages.statementCustomers.total-optionPages.statementCustomers.offset})</button>}
         <button className="btn ghost sm" disabled={!statementCustomer||statementBusy} onClick={()=>void showStatement()}>عرض الحساب</button></div>
         {statement&&<div aria-label="حساب العميل"><h4>{statement.customer.name} {statement.customer.phone}</h4><p><strong>{statement.credit>0?`رصيد لصالح العميل: ${cash(statement.credit)}`:`الباقي المسجّل: ${cash(statement.due)}`}</strong></p>
         <p>{statement.opening?`المديونية القديمة: ${cash(statement.opening.amount)} · ${statement.opening.actorName} · ${dateTimeText(statement.opening.createdAt,timezone)}`:'لا يوجد رصيد افتتاحي مسجّل.'}</p>

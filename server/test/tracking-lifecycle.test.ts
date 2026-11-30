@@ -10,7 +10,7 @@ const mocks: Record<string,string> = {
  'expo-battery': `export async function getBatteryLevelAsync(){if(globalThis.__track.delayBattery) await new Promise(resolve=>globalThis.__track.releaseBattery=resolve);return 1}`,
  'expo-location': `export const Accuracy={High:1}; export const watchPositionAsync=(_opts,callback)=>new Promise((resolve,reject)=>{if(globalThis.__track.failWatch){reject(Error('watch failed'));return}globalThis.__track.callback=callback;globalThis.__track.release=()=>{globalThis.__track.watcher=true;resolve({remove(){if(globalThis.__track.failRemove)throw Error('remove failed');globalThis.__track.watcher=false}})}}); export const getForegroundPermissionsAsync=async()=>({status:'granted'}); export const getBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const requestForegroundPermissionsAsync=getForegroundPermissionsAsync; export const requestBackgroundPermissionsAsync=getForegroundPermissionsAsync; export const hasStartedLocationUpdatesAsync=async()=>{if(globalThis.__track.failStatus)throw Error('status failed');return globalThis.__track.background}; export const startLocationUpdatesAsync=async()=>{globalThis.__track.background=true}; export const stopLocationUpdatesAsync=async()=>{if(globalThis.__track.failStop)throw Error('OS stop failed');globalThis.__track.background=false}`,
  'expo-task-manager': `export const isTaskDefined=()=>false;export const defineTask=(_,fn)=>{globalThis.__task=fn}`,
- './storage': `export async function setActiveShift(id){if(id===null && globalThis.__track.delayStop) await new Promise(resolve=>{globalThis.__track.releaseStop=resolve}); globalThis.__track.shift=id} export async function getActiveShift(){return globalThis.__track.shift} export async function getActiveUserId(){return globalThis.__track.owner} export async function getTrackingBinding(){return globalThis.__track.binding} export async function setTrackingBinding(binding){if(globalThis.__track.failBinding)throw Error('binding storage failed');globalThis.__track.binding=binding}`,
+ './storage': `export async function setActiveShift(id){if(id===null && globalThis.__track.delayStop) await new Promise(resolve=>{globalThis.__track.releaseStop=resolve}); globalThis.__track.shift=id} export async function getActiveShift(){return globalThis.__track.shift} export async function getActiveUserId(){return globalThis.__track.owner} export async function getTrackingBinding(){return globalThis.__track.binding} export async function setTrackingBinding(binding){if(globalThis.__track.failBinding)throw Error('binding storage failed');globalThis.__track.binding=binding} export async function hasActiveOfflineSession(_owner){return globalThis.__track.activeSession!==false} export async function lockExpiredDeviceSession(owner){if(owner!==globalThis.__track.owner||globalThis.__track.activeSession!==false)return false;globalThis.__track.lockedOwner=owner;globalThis.__track.binding=null;globalThis.__track.shift=null;globalThis.__track.owner=null;return true}`,
  './reports': `export async function enqueueLocation(point,owner){await Promise.resolve();globalThis.__track.points.push({...point,owner:owner??globalThis.__track.owner})} export async function flushOutbox(){}`,
  './location': `export const MAX_ACCURACY_M=120;export const metersBetween=()=>0`,
  './trackingAccuracy': `export const queueableAccuracy=()=>true`,
@@ -94,6 +94,32 @@ test('an explicitly stopped binding does not fall back to stale legacy hints',as
  const c=await load('trackingTask'); c.__track.binding=null;c.__track.shift='old-shift';c.__track.owner='old-user';
  await c.__task({data:{locations:[{timestamp:Date.now(),coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}}]},error:null});
  assert.equal(c.__track.points.length,0);
+});
+
+test('an expired owner is locked and background tracking stops before a fix is queued',async()=>{
+ const c=await load('trackingTask');
+ c.__track.binding={shiftId:'old-shift',ownerId:'old-user'};
+ c.__track.shift='old-shift';c.__track.owner='old-user';c.__track.background=true;c.__track.activeSession=false;
+ await c.__task({data:{locations:[{timestamp:Date.now(),coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}}]},error:null});
+ assert.equal(c.__track.points.length,0);
+ assert.equal(c.__track.lockedOwner,'old-user');
+ assert.equal(c.__track.background,false);
+ assert.equal(c.__track.owner,null);
+});
+
+test('a session expiring during a background batch blocks the remaining fixes',async()=>{
+ const c=await load('trackingTask');
+ c.__track.binding={shiftId:'old-shift',ownerId:'old-user'};
+ c.__track.shift='old-shift';c.__track.owner='old-user';c.__track.background=true;c.__track.delayBattery=true;
+ const pending=c.__task({data:{locations:[
+  {timestamp:Date.now(),coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}},
+  {timestamp:Date.now()+1,coords:{latitude:31,longitude:30,accuracy:10,speed:0,heading:0}},
+ ]},error:null});
+ while(!c.__track.releaseBattery) await new Promise(r=>setImmediate(r));
+ c.__track.activeSession=false;c.__track.releaseBattery();await pending;
+ assert.equal(c.__track.points.length,0);
+ assert.equal(c.__track.lockedOwner,'old-user');
+ assert.equal(c.__track.background,false);
 });
 
 
