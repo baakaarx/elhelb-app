@@ -44,3 +44,27 @@ test('a fetch that honors abort is still reported as a timeout',async()=>{
   const c=load(async (_path,init)=>new Promise((_resolve,reject)=>init?.signal?.addEventListener('abort',()=>reject(new DOMException('aborted','AbortError')))));
   await assert.rejects(c.api.api('/api/overview'),(error:any)=>error.code==='READ_TIMEOUT');
 });
+
+test('download deadline covers headers and ignores a late unauthorized response',async()=>{
+ let release!:(response:Response)=>void;
+ const c=load(async()=>new Promise(resolve=>{release=resolve;}));
+ const pending=c.api.apiBlob('/api/sales/period-report.pdf');
+ await assert.rejects(Promise.race([pending,new Promise((_resolve,reject)=>setTimeout(()=>reject(new Error('download remained stuck')),100))]),(error:any)=>error.code==='READ_TIMEOUT');
+ release(new Response('{"error":"expired"}',{status:401,headers:{'content-type':'application/json'}}));
+ await new Promise(resolve=>setTimeout(resolve,10));
+ assert.equal(c.values.get('mandoub.token'),'owner');assert.deepEqual(c.events,[]);
+});
+
+test('download deadline includes file body and preserves explicit cancellation',async()=>{
+ let calls=0;
+ const c=load(async()=>{calls++;return {ok:true,status:200,headers:new Headers({'content-type':'application/pdf'}),blob:()=>new Promise(()=>{})} as unknown as Response;});
+ await assert.rejects(Promise.race([c.api.apiBlob('/api/report.pdf'),new Promise((_resolve,reject)=>setTimeout(()=>reject(new Error('body remained stuck')),100))]),(error:any)=>error.code==='READ_TIMEOUT');
+ const controller=new AbortController(),pending=c.api.apiBlob('/api/report.pdf',{signal:controller.signal});controller.abort();
+ await assert.rejects(Promise.race([pending,new Promise((_resolve,reject)=>setTimeout(()=>reject(new Error('cancellation remained stuck')),100))]),(error:any)=>error.name==='AbortError');
+ const already=new AbortController();already.abort();await assert.rejects(c.api.apiBlob('/api/report.pdf',{signal:already.signal}),(error:any)=>error.name==='AbortError');assert.equal(calls,2);
+});
+
+test('download helper does not impose a read timeout on a non-read request',async()=>{
+ let calls=0;const c=load(async()=>{calls++;await new Promise(resolve=>setTimeout(resolve,35));return new Response('ok');});
+ const blob=await c.api.apiBlob('/api/example',{method:'POST'});assert.equal(await blob.text(),'ok');assert.equal(calls,1);
+});

@@ -18,3 +18,19 @@ test('تنزيل تقرير المبيعات الشهري والسنوي مع م
  await page.setViewportSize({width:390,height:844});
  const dimensions=await page.evaluate(()=>({width:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));expect(dimensions.scroll).toBeLessThanOrEqual(dimensions.width+1);
 });
+
+test('إغلاق التقرير لا ينزل ردًا متأخرًا ولا ينشئ رابط ملف ضائعًا',async({page})=>{
+ await signInAsManager(page);await page.getByRole('button',{name:'المبيعات',exact:true}).click();
+ const panel=page.getByRole('region',{name:'تقرير المبيعات الشهري والسنوي'});await expect(panel).toBeVisible();
+ await page.evaluate(()=>{
+  const w=window as any, originalFetch=window.fetch.bind(window),originalCreate=URL.createObjectURL.bind(URL);
+  w.exportDownloads=0;URL.createObjectURL=(blob)=>{w.exportDownloads++;return originalCreate(blob);};
+  window.fetch=(input,init)=>String(input).includes('/api/sales/period-report.xlsx')
+   ? new Promise(resolve=>{w.resolveExport=()=>resolve(new Response('late-file',{status:200,headers:{'content-type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}}));})
+   :originalFetch(input,init);
+ });
+ await panel.getByRole('button',{name:'تنزيل Excel'}).click();await page.waitForFunction(()=>typeof (window as any).resolveExport==='function');
+ await page.getByRole('button',{name:'تعديل الأسعار'}).click();await expect(panel).toHaveCount(0);
+ await page.evaluate(()=>(window as any).resolveExport());
+ await page.waitForTimeout(300);expect(await page.evaluate(()=>(window as any).exportDownloads)).toBe(0);
+});

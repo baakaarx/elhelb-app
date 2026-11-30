@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {apiBlob} from './api';
 import {localMonth} from './dates';
 
@@ -9,18 +9,24 @@ export default function SalesPeriodExport({timezone}:{timezone?:string}){
  const [year,setYear]=useState(()=>localMonth(timezone).slice(0,4));
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
  const [file,setFile]=useState<{url:string;name:string}|null>(null);
+ const request=useRef<AbortController|null>(null);
+ useEffect(()=>()=>{request.current?.abort();request.current=null;},[]);
  useEffect(()=>()=>{if(file)URL.revokeObjectURL(file.url);},[file]);
  const period=kind==='month'?month:year;
  async function download(format:'xlsx'|'pdf'){
   if(!/^\d{4}(-\d{2})?$/.test(period)){setError('اختار شهرًا أو سنة صحيحة.');return;}
+  if(request.current)return;
+  const controller=new AbortController();request.current=controller;
   setBusy(true);setError('');setFile(null);
   try{
-   const blob=await apiBlob(`/api/sales/period-report.${format}?period=${encodeURIComponent(period)}`,{},'تعذر تنزيل التقرير.');
+   const blob=await apiBlob(`/api/sales/period-report.${format}?period=${encodeURIComponent(period)}`,{signal:controller.signal},'تعذر تنزيل التقرير.');
+   if(controller.signal.aborted)return;
    const expected=format==='pdf'?'application/pdf':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
    if(blob.type.split(';')[0]!==expected)throw new Error('تعذر تنزيل ملف صالح. حاول مرة أخرى.');
    const url=URL.createObjectURL(blob),name=`elhelb-sales-${period}.${format}`;setFile({url,name});
    const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
-  }catch(e){setError(e instanceof Error?e.message:'تعذر تنزيل التقرير.');}finally{setBusy(false);}
+  }catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:'تعذر تنزيل التقرير.');}
+  finally{if(request.current===controller){request.current=null;setBusy(false);}}
  }
  return <section className="panel" aria-label="تقرير المبيعات الشهري والسنوي">
   <h3>تقرير المبيعات الشهري والسنوي</h3>
