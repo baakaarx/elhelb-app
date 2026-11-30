@@ -26,7 +26,7 @@ if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
       if (!ownerId || !shiftId || await getActiveUserId() !== ownerId) return;
     }
     if (!ownerId || !shiftId) return;
-    if (await getActiveUserId() !== ownerId || !await hasActiveOfflineSession(ownerId)) {
+    if (!await hasActiveOfflineSession(ownerId)) {
       if (await lockExpiredDeviceSession(ownerId)) {
         await Location.stopLocationUpdatesAsync(BACKGROUND_TASK).catch(error => console.warn('[tracking] could not stop expired background tracking', error));
       }
@@ -39,7 +39,7 @@ if (!TaskManager.isTaskDefined(BACKGROUND_TASK)) {
     const batteryLevel = await currentBattery();
     const positions = [...data.locations].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
     for (const position of positions) {
-      if (await getActiveUserId() !== ownerId || !await hasActiveOfflineSession(ownerId)) {
+      if (!await hasActiveOfflineSession(ownerId)) {
         if (await lockExpiredDeviceSession(ownerId)) {
           await Location.stopLocationUpdatesAsync(BACKGROUND_TASK).catch(error => console.warn('[tracking] could not stop expired background tracking', error));
         }
