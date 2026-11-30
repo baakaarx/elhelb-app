@@ -1,4 +1,5 @@
 import type { Store } from '../../db.js';
+import { AgentInputError } from '../errors.js';
 import { dayBounds, localDate, distanceMeters } from '../../geo.js';
 
 export function summarizeDay(store: Store, opts: { repId?: string; date?: string; timezone: string }) {
@@ -9,7 +10,7 @@ export function summarizeDay(store: Store, opts: { repId?: string; date?: string
     ? store.all("SELECT id, name, color FROM users WHERE id=? AND role='rep'", opts.repId)
     : store.all("SELECT id, name, color FROM users WHERE role='rep' AND active=1");
 
-  if (opts.repId && reps.length === 0) throw new Error('المهندس غير موجود');
+  if (opts.repId && reps.length === 0) throw new AgentInputError('REP_NOT_FOUND');
 
   const results = reps.map(rep => {
     const repId = String(rep.id);
