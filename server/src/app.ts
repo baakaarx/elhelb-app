@@ -2033,7 +2033,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     let offline = false;
     if (data.recordedAt !== undefined) {
       const at = Number(data.recordedAt);
-      const insideShift = store.get('SELECT id FROM shifts WHERE user_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY started_at DESC LIMIT 1',
+      const insideShift = store.get('SELECT id FROM shifts WHERE user_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY started_at DESC,id DESC LIMIT 1',
         res.locals.user.id, at, at);
       const reason = at > now + 60000 ? 'الوقت المرسل في المستقبل.'
         : at < now - OFFLINE_WINDOW_MS ? 'الزيارة أقدم من ٧ أيام، مش ممكن تتسجل بأثر رجعي.'
@@ -2060,10 +2060,9 @@ export function createApp(overrides: Partial<Config> = {}) {
       return;
     }
     /*
-     * A replayed visit that arrives while another visit is open is already over: it is stored
-     * closed with the automatic marker, which is exactly the "missing result" row the engineer
-     * can finish from the visits screen. Refusing it would silently delete a customer visit that
-     * really happened.
+     * A replayed visit arriving while another visit is open, or after its own shift ended, is
+     * stored closed with the automatic marker and no invented departure time. The engineer can
+     * provide the missing result; refusing it would discard a visit that really happened.
      */
     // The book is the only source of a customer's name: the visit is written with the name the office
     // typed, so «محمود» on a phone and «مزرعة محمود» in the dashboard cannot become two ledgers for one
@@ -2095,8 +2094,8 @@ export function createApp(overrides: Partial<Config> = {}) {
         replay = true; return;
       }
       const shift = offline
-        ? store.get('SELECT id FROM shifts WHERE user_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) LIMIT 1', res.locals.user.id, checkedInAt, checkedInAt)
-        : store.get('SELECT id FROM shifts WHERE user_id=? AND ended_at IS NULL LIMIT 1', res.locals.user.id);
+        ? store.get('SELECT id,ended_at FROM shifts WHERE user_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY started_at DESC,id DESC LIMIT 1', res.locals.user.id, checkedInAt, checkedInAt)
+        : store.get('SELECT id,ended_at FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC,id DESC LIMIT 1', res.locals.user.id);
       if (!shift) throw Object.assign(new Error(offline ? 'الزيارة المتأخرة مرفوضة: مفيش وردية مسجلة في الوقت ده.' : 'ابدأ الوردية أولًا قبل تسجيل الزيارة.'), { statusCode: offline ? 422 : 409, code: offline ? 'OFFLINE_VISIT_REJECTED' : undefined, visitGate: true });
       const lockedOpen = store.get("SELECT id FROM visits WHERE user_id=? AND status='open'", res.locals.user.id);
       if (lockedOpen && !offline) throw Object.assign(new Error('لديك زيارة مفتوحة. أنهِها قبل بدء زيارة جديدة.'), { statusCode: 409, openVisitId: lockedOpen.id, visitGate: true });
@@ -2104,13 +2103,15 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (!lockedCustomer) throw Object.assign(new Error('العميل ده مش في قائمة الشركة.'), { statusCode: 400, code: 'CUSTOMER_NOT_FOUND', visitGate: true });
       if (lockedCustomer.repId !== res.locals.user.id) throw Object.assign(new Error('العميل ده مش من قائمتك — المكتب هو اللي بيحدد مين يخدم كل عميل.'), { statusCode: 403, code: 'CUSTOMER_NOT_YOURS', visitGate: true });
       if (!lockedCustomer.active) throw Object.assign(new Error('العميل متوقف. لو لازم يتزار، خلّي المكتب يرجّعه من شاشة العملاء.'), { statusCode: 409, code: 'CUSTOMER_INACTIVE', visitGate: true });
-      const closedOnArrival = Boolean(lockedOpen);
+      // A historical visit cannot still be open if its own shift has ended, even when the
+      // engineer already started a different shift. Preserve it as awaiting its real result.
+      const closedOnArrival = Boolean(lockedOpen) || (offline && shift.ended_at !== null);
       store.run(`INSERT INTO visits(id,user_id,customer_name,customer_id,governorate,district,village,phone,purpose,notes,status,checked_in_at,checked_out_at,duration_seconds,auto_closed,recorded_offline,outcome,in_lat,in_lng,in_accuracy,created_at)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, data.id, res.locals.user.id, String(lockedCustomer.name), lockedCustomer.id,
         data.governorate || String(lockedCustomer.governorate || ''), data.district || String(lockedCustomer.district || ''),
         data.village || String(lockedCustomer.village || ''), data.phone || String(lockedCustomer.phone || ''), data.purpose, data.notes,
-        closedOnArrival ? 'closed' : 'open', checkedInAt, closedOnArrival ? checkedInAt : null,
-        closedOnArrival ? 0 : null, closedOnArrival ? 1 : 0, offline ? 1 : 0,
+        closedOnArrival ? 'closed' : 'open', checkedInAt, null,
+        null, closedOnArrival ? 1 : 0, offline ? 1 : 0,
         closedOnArrival ? AUTO_CLOSED_OUTCOME : '', data.location.lat, data.location.lng, data.location.accuracy ?? null, now);
       store.audit(res.locals.user.id, offline ? 'visit.check_in_offline' : 'visit.check_in',
         { visitId: data.id, purpose: data.purpose, customerId: lockedCustomer.id, ...(offline ? { recordedAt: checkedInAt } : {}) });
