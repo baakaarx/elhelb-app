@@ -13,7 +13,7 @@ test('warns for both documented and legacy sample manager emails, but not real a
   assert.equal(example,'manager@your-company.com');
   for(const email of [example,' ADMIN@YOUR-COMPANY.COM ']){
    messages.length=0;process.env.ADMIN_EMAIL=email;const config=readConfig();
-   assert.equal(config.adminEmail,email.trim().toLowerCase());assert.equal(messages.length,1);assert.match(messages[0],/ADMIN_EMAIL.*template value/);assert.ok(messages[0].includes(config.adminEmail));
+   assert.equal(config.adminEmail,email.trim().toLowerCase());assert.equal(messages.length,1);assert.match(messages[0],/ADMIN_EMAIL.*template value/);assert.ok(messages[0].includes(config.adminEmail));assert.ok(!messages[0].includes(process.env.ADMIN_PASSWORD!));
   }
   messages.length=0;process.env.ADMIN_EMAIL='manager@actual-company.test';assert.equal(readConfig().adminEmail,'manager@actual-company.test');assert.deepEqual(messages,[]);
  }finally{
