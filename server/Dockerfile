@@ -12,6 +12,7 @@ RUN npm ci --workspace=server --workspace=dashboard --workspace=mobile --include
 COPY dashboard dashboard
 COPY mobile mobile
 COPY server server
+COPY skills skills
 RUN npm run build
 
 FROM node:24-bookworm-slim AS runtime
@@ -23,6 +24,8 @@ COPY dashboard/package.json dashboard/package.json
 COPY mobile/package.json mobile/package.json
 RUN npm ci --workspace=server --omit=dev --include-workspace-root && mkdir -p /data && chown node:node /data
 COPY --from=build /app/server/dist server/dist
+COPY --from=build /app/server/assets server/assets
+COPY --from=build /app/skills skills
 COPY --from=build /app/dashboard/dist dashboard/dist
 COPY --from=build /app/mobile/dist mobile/dist
 USER node
