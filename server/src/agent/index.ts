@@ -1,6 +1,7 @@
 import type { Store } from '../db.js';
 import type { AgentRunInput, AgentResult, AgentStatus, Skill } from './types.js';
 import { loadSkills } from './skills.js';
+import { AgentInputError } from './errors.js';
 import { localDate } from '../geo.js';
 import { reviewDailyReports } from './tasks/reviewDailyReports.js';
 import { summarizeDay } from './tasks/summarizeDay.js';
@@ -49,7 +50,7 @@ export class ElHelpAgent {
         break;
       }
       case 'analyze-route': {
-        if (!input.repId) throw new Error('repId مطلوب لتحليل المسار');
+        if (!input.repId) throw new AgentInputError('REP_REQUIRED');
         const r = analyzeRoute(this.store, { repId: input.repId, date: input.date, timezone: this.timezone });
         result = { summary: r.summary, details: r.details, suggestions: r.suggestions, skill: 'elhelp-tracking' };
         break;

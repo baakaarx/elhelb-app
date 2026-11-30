@@ -1,11 +1,12 @@
 import type { Store } from '../../db.js';
+import { AgentInputError } from '../errors.js';
 import { dayBounds, distanceMeters, haversine, localDate } from '../../geo.js';
 
 export function analyzeRoute(store: Store, opts: { repId: string; date?: string; timezone: string }) {
   const date = opts.date || localDate(opts.timezone);
   const bounds = dayBounds(date, opts.timezone);
   const rep = store.get("SELECT id, name, color FROM users WHERE id=? AND role='rep'", opts.repId);
-  if (!rep) throw new Error('المهندس غير موجود');
+  if (!rep) throw new AgentInputError('REP_NOT_FOUND');
 
   const points = store.all(
     'SELECT lat,lng,accuracy,speed,recorded_at AS recordedAt FROM locations WHERE user_id=? AND recorded_at>=? AND recorded_at<? ORDER BY recorded_at',

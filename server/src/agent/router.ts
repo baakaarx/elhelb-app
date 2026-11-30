@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Store } from '../db.js';
 import type { Config } from '../config.js';
 import { ElHelpAgent } from './index.js';
+import { AgentInputError } from './errors.js';
 
 export function createAgentRouter(store: Store, config: Config) {
   const agent = new ElHelpAgent(store, config.timezone, { retentionDays: config.retentionDays });
@@ -75,14 +76,22 @@ export function createAgentRouter(store: Store, config: Config) {
         parsed.data.repId = uid;
       }
     }
+    if (parsed.data.date && (parsed.data.task === 'summarize-day' || parsed.data.task === 'analyze-route')) {
+      const date = new Date(`${parsed.data.date}T12:00:00Z`);
+      if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0,10) !== parsed.data.date) {
+        res.status(400).json({error:'التاريخ غير صحيح.'}); return;
+      }
+    }
     try {
       const result = await agent.run(parsed.data as any);
       // audit
       const userId = (res.locals as any)?.user?.id || 'anonymous';
       try { store.audit(userId, `agent.run:${result.task}`, { task: result.task, skill: result.skill }); } catch {}
       res.json({ result });
-    } catch (e: any) {
-      res.status(400).json({ error: e.message || 'فشل تنفيذ المهمة' });
+    } catch (error) {
+      if (error instanceof AgentInputError) {res.status(400).json({error:error.message});return;}
+      console.error('[agent] task failed:',error);
+      res.status(500).json({error:'تعذر تنفيذ المهمة. حاول مرة أخرى.'});
     }
   });
 
