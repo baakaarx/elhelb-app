@@ -394,6 +394,8 @@ export function createApp(overrides: Partial<Config> = {}) {
   // workbook ask for the same rows seconds apart, so the result is reused — and any change the
   // manager could be looking for (a visit, a report, an account) clears it immediately.
   const KPI_CACHE_MS = 30000;
+  // Process-local: startup must complete its cleanup, and a later failure remains visible until a successful retry.
+  let cleanupFailed = false;
   const kpiCache = new Map<string, { at: number; rows: ReturnType<typeof kpiRows> }>();
   function invalidateKpis() { kpiCache.clear(); }
   // A leaked password list is replayed from many addresses, so the per-IP limiter alone is not
@@ -524,7 +526,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       + ((store.get("SELECT COUNT(*) AS c FROM daily_reports WHERE status='new'")?.c as number) || 0);
     // The dashboard needs the same staleness threshold the alerts use, otherwise the map and
     // the alert list disagree about who lost their signal.
-    return { reps, serverTime: Date.now(), timezone: config.timezone, retentionDays: config.retentionDays, newReports, sentOrders, latestOrderNoticeId, latestOrderNoticeOrderId, latestOrderNoticeSold, staleGpsMinutes: config.staleGpsMinutes };
+    return { reps, serverTime: Date.now(), timezone: config.timezone, retentionDays: config.retentionDays, cleanupFailed, newReports, sentOrders, latestOrderNoticeId, latestOrderNoticeOrderId, latestOrderNoticeSold, staleGpsMinutes: config.staleGpsMinutes };
   }
   function reportRow(id: string) {
     return store.get(`SELECT r.id, r.user_id AS userId, r.shift_id AS shiftId, r.type, r.title, r.body, r.customer, r.amount,
@@ -3378,11 +3380,12 @@ export function createApp(overrides: Partial<Config> = {}) {
   });
   store.cleanup(config.retentionDays);
   const cleanupTimer = setInterval(() => {
-    const cleaned = runCleanup(store, config.retentionDays);
+    cleanupFailed = !runCleanup(store, config.retentionDays);
+    // Cleanup consists of multiple statements and may have changed data before a later failure.
+    // Never retain a derived value from before the sweep, even when it only partially completed.
     dayStatsCache.clear();
-    // A successful sweep may have erased old fixes (and their derived totals), so neither cache
-    // may serve values computed before the retention boundary was applied.
-    if (cleaned) { dayDistanceCache.clear(); invalidateKpis(); }
+    dayDistanceCache.clear();
+    invalidateKpis();
   }, 3600000);
   cleanupTimer.unref();
   async function close() {

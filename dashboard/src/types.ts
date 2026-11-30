@@ -137,6 +137,8 @@ export interface Overview {
   serverTime: number;
   timezone: string;
   retentionDays: number;
+  /** Last scheduled retention sweep in this server process failed; absent on older servers. */
+  cleanupFailed?: boolean;
   newReports: number;
   /** Sent orders waiting for the office to price them — the badge on the orders tab. */
   sentOrders?: number;
