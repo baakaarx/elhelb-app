@@ -19,7 +19,7 @@
  *      (أو npm run build قبلها لو dist مش موجود)
  *   2) في مجلد تاني أو نفس المجلد:
  *        BASE_URL=http://localhost:3001 ADMIN_EMAIL=admin@loadtest.local \
- *        ADMIN_PASSWORD='LoadTest12345!' ALLOW_WRITE_TEST=yes node loadtest.mjs
+ *        ADMIN_PASSWORD='LoadTest12345!' ALLOW_WRITE_TEST=yes node loadtest-fixed.mjs
  *
  * متغيرات البيئة:
  *   BASE_URL          رابط سيرفر الاختبار (مطلوب؛ مثال http://localhost:3001)
@@ -32,9 +32,12 @@
  *   LOGIN_DELAY_MS    تأخير بين كل تسجيل دخول وقت الإعداد، عشان حد محاولات الدخول (15/دقيقة لكل IP)
  *                     ما يتلمش (افتراضي 4500)
  *   ALLOW_WRITE_TEST  لازم تكون "yes" صراحةً، وإلا السكريبت يرفض يشتغل
+ *   ALLOW_REMOTE_WRITE_TEST  لازم "yes" بالإضافة للمتغير السابق إن كان الهدف غير محلي.
+ * حتى localhost قد يستخدم قاعدة حقيقية؛ تحقق من أن قاعدة الاختبار مستقلة وفارغة قبل التشغيل.
  */
+import {createLoadtestPassword,validateLoadtestTarget} from './scripts/lib/loadtest-target.mjs';
 
-const BASE_URL = (process.env.BASE_URL || '').replace(/\/$/, '');
+const RAW_BASE_URL = process.env.BASE_URL || '';
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const REP_COUNT = Number(process.env.REP_COUNT || 30);
@@ -48,7 +51,14 @@ if (process.env.ALLOW_WRITE_TEST !== 'yes') {
   console.error('هذا السكريبت يكتب بيانات حقيقية. شغّله على نسخة تجربة فقط، ثم أعد التشغيل مع ALLOW_WRITE_TEST=yes.');
   process.exit(1);
 }
-if (!BASE_URL) { console.error('لازم تحدد BASE_URL لسيرفر اختبار منفصل.'); process.exit(1); }
+if (!RAW_BASE_URL) { console.error('لازم تحدد BASE_URL لسيرفر اختبار منفصل.'); process.exit(1); }
+let target;
+try {target=validateLoadtestTarget(RAW_BASE_URL,process.env.ALLOW_REMOTE_WRITE_TEST==='yes');}
+catch(error){console.error((error instanceof Error ? error.message : 'عنوان الاختبار غير صالح.'));process.exit(1);}
+const BASE_URL=target.base;
+console.warn('تحذير: الاختبار ينشئ بيانات وحسابات ولا يحذفها؛ تأكد أن قاعدة الاختبار مستقلة، حتى للعنوان المحلي.');
+if(target.remote)console.warn('تحذير إضافي: الهدف غير محلي. لا تستخدم سيرفر الشركة أو نسخة إنتاجية قيد الاستخدام.');
+if(target.remote && BASE_URL.startsWith('http:'))console.warn('تحذير: HTTP غير مشفر وقد يكشف بيانات الدخول.');
 if (!ADMIN_EMAIL || !ADMIN_PASSWORD) {
   console.error('لازم ADMIN_EMAIL و ADMIN_PASSWORD لحساب مدير كامل موجود بالفعل على السيرفر.');
   process.exit(1);
@@ -105,6 +115,8 @@ async function call(op, method, path, token, body) {
   try {
     const res = await fetch(BASE_URL + path, {
       method,
+      // Never follow a redirect to a different or unintended database with credentials.
+      redirect: 'error',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
@@ -140,7 +152,7 @@ async function setup() {
   const reps = [];
   for (let i = 0; i < REP_COUNT; i++) {
     const email = `rep-${RUN_ID}-${i}@loadtest.local`;
-    const password = 'LoadTest12345!';
+    const password = createLoadtestPassword();
     const res = await call('setup.createRep', 'POST', '/api/reps', adminToken, {
       name: `مهندس تجربة ${i + 1}`, email, password, region: pick(['الجيزة', 'البحيرة', 'المنيا', 'الإسماعيلية']),
     });
@@ -153,7 +165,7 @@ async function setup() {
   console.log(`[setup] إنشاء ${SALES_COUNT} حساب مبيعات و${WAREHOUSE_COUNT} حساب مخازن...`);
   const salesStaff = [];
   for (let i = 0; i < SALES_COUNT; i++) {
-    const email = `sales-${RUN_ID}-${i}@loadtest.local`, password = 'LoadTest12345!';
+    const email = `sales-${RUN_ID}-${i}@loadtest.local`, password = createLoadtestPassword();
     const res = await call('setup.createStaff', 'POST', '/api/staff/', adminToken, {
       name: `مبيعات تجربة ${i + 1}`, email, password, accessScope: 'full',
     });
@@ -162,7 +174,7 @@ async function setup() {
   }
   const warehouseStaff = [];
   for (let i = 0; i < WAREHOUSE_COUNT; i++) {
-    const email = `wh-${RUN_ID}-${i}@loadtest.local`, password = 'LoadTest12345!';
+    const email = `wh-${RUN_ID}-${i}@loadtest.local`, password = createLoadtestPassword();
     const res = await call('setup.createStaff', 'POST', '/api/staff/', adminToken, {
       name: `مخازن تجربة ${i + 1}`, email, password, accessScope: 'warehouse',
     });
