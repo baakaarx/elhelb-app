@@ -63,6 +63,22 @@ export function createWarehouseRouter(store: Store) {
     }
     res.json({ product: product(String(current.id)) });
   });
+  // Fence an identity only while holding the same write lock as both stock entry routes.
+  // An existing identity is not proof that its content matches the pending request.
+  router.post('/settle-rejection',(req,res)=>{
+    const parsed=z.object({id:z.uuid()}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'معرّف الحركة غير صحيح.'});return;}
+    const requestId=parsed.data.id,actor=res.locals.user;
+    let state:'recorded'|'cancelled'='cancelled';
+    try{store.transaction(()=>{
+      if(store.get('SELECT 1 FROM inventory_movements WHERE id=?',requestId) || store.get('SELECT 1 FROM warehouse_item_requests_v1 WHERE id=?',requestId)){state='recorded';return;}
+      const guard=store.get('SELECT actor_id FROM cancelled_warehouse_requests_v1 WHERE id=?',requestId);
+      if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
+      store.run('INSERT INTO cancelled_warehouse_requests_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
+      store.audit(actor.id,'warehouse.request_cancelled',{requestId});
+    });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
+    res.json({ok:true,state,requestId});
+  });
   // Create a catalogue item and its first balance together, in the explicitly chosen warehouse.
   // A persisted request ID makes a retry after a lost response safe.
   router.post('/stock-items', (req, res) => {
@@ -76,6 +92,7 @@ export function createWarehouseRouter(store: Store) {
       store.transaction(()=>{
         // Check only after acquiring the write lock: another server process may have committed
         // the same request while this one was waiting for BEGIN IMMEDIATE.
+        if(store.get('SELECT 1 FROM cancelled_warehouse_requests_v1 WHERE id=?',data.id))throw Error('REQUEST_CANCELLED');
         const old=store.get('SELECT actor_id,request_json,product_id FROM warehouse_item_requests_v1 WHERE id=?',data.id);
         if (old) {
           if (old.actor_id!==actor.id || old.request_json!==request) throw Error('REQUEST_CONFLICT');
@@ -91,6 +108,7 @@ export function createWarehouseRouter(store: Store) {
         store.audit(actor.id,'warehouse.product.create',{productId,warehouseId:data.warehouseId});
       });
     } catch(e) {
+      if ((e as Error).message==='REQUEST_CANCELLED') {res.status(409).json({error:'العملية دي اتوقفت قبل التسجيل؛ راجع المخزن قبل المحاولة.',code:'REQUEST_CANCELLED'});return;}
       if ((e as Error).message==='WAREHOUSE') {res.status(400).json({error:'اختار مخزن موجود.'});return;}
       if ((e as Error).message==='DAMAGED_READ_ONLY') {res.status(409).json({error:'مخزن التالف للعرض واستقبال المرتجعات المسجلة على الفواتير فقط.',code:'DAMAGED_READ_ONLY'});return;}
       if ((e as Error).message==='REQUEST_CONFLICT') {res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}
@@ -161,6 +179,9 @@ export function createWarehouseRouter(store: Store) {
     };
     const existing = duplicate();
     if (existing) { res.status(existing === 1 ? 200 : 409).json(existing === 1 ? {ok:true, duplicate:true, requestId:m.id} : {error:'معرّف الحركة مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'}); return; }
+    // Also check early so a saved fence remains confirmable even if referenced data changed.
+    // The authoritative check is repeated under the write lock below.
+    if (store.get('SELECT 1 FROM cancelled_warehouse_requests_v1 WHERE id=?',m.id)) {res.status(409).json({error:'الحركة دي اتوقفت قبل التسجيل؛ راجع المخزن قبل المحاولة.',code:'REQUEST_CANCELLED'});return;}
     // Older clients could submit excess precision; a recorded movement remains retryable above.
     if (!hasDecimalPrecision(m.qty,3)) { res.status(400).json({ error: 'الكمية تقبل لحد ٣ أرقام بعد العلامة العشرية.' }); return; }
     if (m.kind !== 'opening' && milli < 1) { res.status(400).json({ error: 'اكتب كمية أكبر من صفر للحركة؛ الصفر مسموح للرصيد الافتتاحي فقط.' }); return; }
@@ -170,7 +191,8 @@ export function createWarehouseRouter(store: Store) {
     let replay = false;
     try {
       store.transaction(() => {
-        // Another process can commit the request after the initial check but before this lock.
+        // Another process can commit the request or fence after the initial check but before this lock.
+        if(store.get('SELECT 1 FROM cancelled_warehouse_requests_v1 WHERE id=?',m.id))throw Error('REQUEST_CANCELLED');
         const previous = duplicate();
         if (previous === 1) { replay = true; return; }
         if (previous === -1) throw new Error('REQUEST_CONFLICT');
@@ -198,6 +220,7 @@ export function createWarehouseRouter(store: Store) {
         store.audit(res.locals.user.id, 'warehouse.movement', { movementId:m.id, kind:m.kind, productId:m.productId, from, to, qty:m.qty });
       });
     } catch (e) {
+      if ((e as Error).message === 'REQUEST_CANCELLED') { res.status(409).json({ error:'الحركة دي اتوقفت قبل التسجيل؛ راجع المخزن قبل المحاولة.',code:'REQUEST_CANCELLED' });return; }
       if ((e as Error).message === 'REQUEST_CONFLICT') { res.status(409).json({ error: 'معرّف الحركة مستخدم لبيانات مختلفة.', code:'REQUEST_CONFLICT' }); return; }
       if ((e as Error).message === 'PRODUCT_MISSING') { res.status(404).json({ error: 'الصنف غير موجود.' }); return; }
       if ((e as Error).message === 'PRODUCT_CHANGED') { res.status(409).json({ error: 'بيانات الصنف اتغيرت. الحركة لم تُسجّل؛ حدّث الأرصدة وراجع الاسم والوحدة والعبوة قبل المحاولة.', code:'PRODUCT_CHANGED' }); return; }
