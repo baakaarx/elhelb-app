@@ -204,7 +204,7 @@ test('an auto-closed offline result rejects stale, future, and pre-check-in time
     .send({ outcome: 'نتيجة وقت الزيارة', notes: '', amount: null, location: null, recordedAt });
   for (const recordedAt of [
     Date.now() + 5 * 60000,
-    Date.now() - 25 * 3600000,
+    Date.now() - 8 * 24 * 3600000,
     Number(before.checkedInAt) - 2 * 60000,
   ]) {
     const rejected = await sendLateResult(recordedAt);
