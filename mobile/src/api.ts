@@ -330,7 +330,7 @@ export interface CheckOutBody {
   recordedAt?: number; requestId?: string; requestCapturedAt?: number;
 }
 export async function checkOutVisit(id: string, body: CheckOutBody, expectedToken?: string) {
-  const result = await post<{ visit: Visit; duplicate: boolean; recordedLate?: boolean }>(`/api/visits/${id}/check-out`, body, expectedToken);
+  const result = await request<{ visit: Visit; duplicate: boolean; recordedLate?: boolean }>(`/api/visits/${id}/check-out`, { method: 'POST', body: JSON.stringify(body) }, expectedToken, { safeWriteDeadline: true });
   if (!confirmedCheckOut(id, body, result)) throw new ApiError('تعذر التأكد من حفظ نتيجة الزيارة. لا تكررها، وراجع المكتب.', 503, 'ACTION_CONFIRMATION_UNCERTAIN');
   return result;
 }
