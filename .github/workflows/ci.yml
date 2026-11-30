@@ -54,18 +54,34 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          name="elhelp-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          prefix="elhelp-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           cleanup() {
-            docker logs "$name" || true
-            docker rm -fv "$name" || true
+            for name in "${prefix}-default" "${prefix}-custom"; do
+              docker logs "$name" || true
+              docker rm -fv "$name" || true
+            done
           }
           trap cleanup EXIT
-          docker run -d --name "$name" \
-            -e ADMIN_EMAIL=ci-docker@example.test \
-            -e ADMIN_PASSWORD=DockerCiPassword123! \
-            elhelp-ci-image
-          docker exec -i -e CI_DOCKER_SMOKE=1 "$name" \
-            node --input-type=module < scripts/docker-runtime-smoke.mjs
+          for setting in default custom; do
+            name="${prefix}-${setting}"
+            port=3000
+            if [ "$setting" = custom ]; then port=3107; fi
+            docker run -d --name "$name" \
+              -e PORT="$port" -e ADMIN_EMAIL=ci-docker@example.test \
+              -e ADMIN_PASSWORD=DockerCiPassword123! \
+              elhelp-ci-image
+            docker exec -i -e CI_DOCKER_SMOKE=1 "$name" \
+              node --input-type=module < scripts/docker-runtime-smoke.mjs
+            # Inspect Docker's own health result, not merely a separate HTTP request.
+            healthy=false
+            for attempt in $(seq 1 40); do
+              state=$(docker inspect --format '{{.State.Health.Status}}' "$name")
+              if [ "$state" = healthy ]; then healthy=true; break; fi
+              if [ "$state" = unhealthy ]; then break; fi
+              sleep 2
+            done
+            if [ "$healthy" != true ]; then echo "Docker healthcheck failed for port $port: $state" >&2; exit 1; fi
+          done
 
   e2e:
     name: browser tests

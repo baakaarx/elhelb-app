@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { submitLogin } from './helpers';
+import {selectSalesOption,submitLogin} from './helpers';
 import { E2E_ADMIN } from './fixtures';
 
 test('مرتجع فاتورة يميز السليم عن التالف ويحدث الحساب والمخزنين مرة واحدة',async({page})=>{
@@ -14,7 +14,7 @@ test('مرتجع فاتورة يميز السليم عن التالف ويحدث
  await send('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:p.id,toWarehouseId:w.id,qty:10});
  const sale=randomUUID();await send('/api/sales',{id:sale,customerId:c.id,warehouseId:w.id,paid:500,lines:[{productId:p.id,qty:5,price:100}]});
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);
  await page.getByRole('button',{name:'عرض الحساب'}).click();
  const statement=page.getByLabel('حساب العميل');await statement.locator('summary').first().click();
  await statement.getByRole('button',{name:'تسجيل مرتجع',exact:true}).click();
@@ -28,7 +28,7 @@ test('مرتجع فاتورة يميز السليم عن التالف ويحدث
  const list=await (await page.request.get('/api/warehouse/warehouses',{headers})).json();const damaged=list.warehouses.find((x:{damaged:boolean})=>x.damaged);expect(damaged).toBeTruthy();
  const getQty=async(id:string)=>(await (await page.request.get(`/api/warehouse/stock?warehouseId=${id}`,{headers})).json()).stock.find((x:{id:string})=>x.id===p.id).qty;
  expect(await getQty(w.id)).toBe(6);expect(await getQty(damaged.id)).toBe(2);
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();await expect(statement).toContainText('رصيد لصالح العميل');
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();await expect(statement).toContainText('رصيد لصالح العميل');
  await statement.locator('summary').first().click();await statement.getByRole('button',{name:'عرض الفاتورة'}).click();await expect(page.locator('.invoice-print')).toContainText('تالف إلى');
  // A previous financial correction can be followed by physical receipt without correcting twice.
  await send(`/api/sales/corrections/sale/${sale}`,{id:randomUUID(),reason:'تصحيح سابق قبل الاستلام',balancePiasters:d.balancePiasters,revision:d.revision,lines:[{lineId:d.lines[0].id,correctedMilli:1000,returnedMilli:0,stockKind:null}],cash:null});
@@ -57,7 +57,7 @@ test('رد نجاح غير مؤكد لا يمسح طلب المرتجع ولا �
  const path=`/api/sales/corrections/sale/${sale}`;
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
  const openReturn=async()=>{
-  await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
+  await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
   const statement=page.getByLabel('حساب العميل');await statement.locator('summary').first().click();await statement.getByRole('button',{name:'تسجيل مرتجع',exact:true}).click();
   await expect(page.getByText(`مخزن الفاتورة (وجهة السليم):`,{exact:false})).toContainText(w.name);
  };
@@ -80,7 +80,7 @@ test('رد نجاح غير مؤكد لا يمسح طلب المرتجع ولا �
   if(iteration==='1')await openReturn();
  }
  const detail=await (await page.request.get(path,{headers})).json();expect(detail.balancePiasters).toBe(0);expect(detail.lines[0].returned).toBe(2000);
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
  const statement=page.getByLabel('حساب العميل');await statement.locator('summary').first().click();await statement.getByRole('button',{name:'عرض الفاتورة'}).click();
  const invoice=page.locator('.invoice-print');await expect(invoice).toContainText('تالف إلى');await expect(invoice).not.toContainText('رجعت لمخزن الفاتورة: ٠');
 });

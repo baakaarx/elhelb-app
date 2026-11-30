@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
-import {submitLogin} from './helpers';
+import {selectSalesOption,submitLogin} from './helpers';
 import {E2E_ADMIN} from './fixtures';
 
 async function setup(page:Page,type:'sale'|'receipt'='sale'){
@@ -14,7 +14,7 @@ async function setup(page:Page,type:'sale'|'receipt'='sale'){
  await post('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:product.id,toWarehouseId:warehouse.id,qty:10});
  const sale=randomUUID();await post('/api/sales',{id:sale,customerId:customer.id,warehouseId:warehouse.id,paid:30,lines:[{productId:product.id,qty:2,price:50}]});
  const receipt=randomUUID();await post('/api/sales/receipts',{id:receipt,customerId:customer.id,amount:20});
- await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(customer.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
+ await page.getByRole('button',{name:'المبيعات',exact:true}).click();await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',customer.id,'العميل لمراجعة الحساب',customer.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
  const statement=page.getByLabel('حساب العميل');
  if(type==='sale'){
   await statement.locator('summary').first().click();await statement.getByRole('button',{name:'تصحيح أو تسجيل مرتجع'}).click();

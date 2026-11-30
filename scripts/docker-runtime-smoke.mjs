@@ -8,7 +8,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 if (process.env.CI_DOCKER_SMOKE !== '1' || !process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) {
   throw new Error('Refusing to run: use only a disposable container, with CI_DOCKER_SMOKE=1 and test admin credentials.');
 }
-const base='http://127.0.0.1:3000';
+const base=`http://127.0.0.1:${Number(process.env.PORT || 3000)}`;
 let ready=false;
 for(let i=0;i<60;i++){
   try {const r=await fetch(`${base}/api/health`,{signal:AbortSignal.timeout(1000)});if(r.ok && (await r.json()).ok===true){ready=true;break;}}catch { /* server may still be starting */ }

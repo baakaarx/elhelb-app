@@ -12,6 +12,9 @@ test('CI builds the runtime image and runs smoke inside an isolated container',(
  assert.match(workflow,/docker exec -i -e CI_DOCKER_SMOKE=1/);
  assert.match(workflow,/docker rm -fv/);
  assert.match(workflow,/scripts\/docker-runtime-smoke\.mjs/);
+ assert.match(workflow,/for setting in default custom/);
+ assert.match(workflow,/-e PORT="\$port"/);
+ assert.match(workflow,/docker inspect --format '\{\{\.State.Health.Status\}\}'/);
 });
 test('Docker smoke refuses to run without explicit disposable-container opt-in',()=>{
  const env={...process.env,CI_DOCKER_SMOKE:'',ADMIN_EMAIL:'ci@example.test',ADMIN_PASSWORD:'irrelevant'};

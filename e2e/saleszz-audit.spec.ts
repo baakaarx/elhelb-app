@@ -59,7 +59,7 @@ test('تغيّر حساب العميل أثناء مراجعة التصحيح ي
  const p=(await send('/api/warehouse/products',{name:`صنف سباق تصحيح ${Date.now()}`,category:'other',unit:'عبوة'})).product;
  const {randomUUID}=await import('node:crypto');await send('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:p.id,toWarehouseId:w.id,qty:10});
  const sale=randomUUID();await send('/api/sales',{id:sale,customerId:c.id,warehouseId:w.id,paid:30,lines:[{productId:p.id,qty:2,price:50}]});
- await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
+ await page.getByRole('button',{name:'المبيعات',exact:true}).click();await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
  const statement=page.getByLabel('حساب العميل');await statement.locator('summary').first().click();await statement.getByRole('button',{name:'تصحيح أو تسجيل مرتجع'}).click();
  await page.getByRole('textbox',{name:`كمية إضافية لتصحيح البيع - ${p.name}`}).fill('1');await page.getByRole('textbox',{name:'سبب التصحيح'}).fill('تصحيح بيانات مسجلة بالخطأ');await page.getByRole('button',{name:'مراجعة التصحيح'}).click();
  await send('/api/sales/receipts',{id:randomUUID(),customerId:c.id,amount:5});
