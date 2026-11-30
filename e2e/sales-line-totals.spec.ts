@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
-import {signInAsManager} from './helpers';
+import {selectSalesOption,signInAsManager} from './helpers';
 
 test('الفاتورة توضح وحدة الصنف وحجمه وتنبه لتكرار الصنف',async({page})=>{
  await signInAsManager(page);
@@ -16,7 +16,8 @@ test('الفاتورة توضح وحدة الصنف وحجمه وتنبه لتك
  await form.getByRole('combobox',{name:'العميل',exact:true}).selectOption(customer.id);await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(warehouse.id);await form.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption('none');
  for(const [index,qty] of ['100','5','10','200'].entries()){
   if(index) await form.getByRole('button',{name:'إضافة صنف'}).click();
-  await form.locator('select').filter({has:page.locator(`option[value="${productId}"]`)}).nth(index).selectOption(productId);
+  const lineNumber=(index+1).toLocaleString('ar-EG');
+  await selectSalesOption(page,`تصفية الأصناف للسطر ${lineNumber}`,productId,`الصنف ${lineNumber}`,productId);
   await form.getByLabel('الكمية',{exact:true}).nth(index).fill(qty);await form.getByLabel('سعر الوحدة (ج.م)').nth(index).fill('100');
  }
  await expect(form.locator('.sale-unit')).toHaveText(Array(4).fill('وحدة الكمية: عبوة · حجم الوحدة: ١ لتر'));
@@ -24,7 +25,7 @@ test('الفاتورة توضح وحدة الصنف وحجمه وتنبه لتك
  await form.getByLabel('المدفوع دلوقتي (ج.م)').fill('0');await form.getByRole('button',{name:'مراجعة الفاتورة'}).click();await expect(page.getByRole('heading',{name:'راجع البيانات قبل الحفظ'})).toHaveCount(0);
  for(let n=0;n<3;n++) await form.getByRole('button',{name:'إزالة الصنف'}).last().click();
  await expect(form.getByRole('alert')).toHaveCount(0);await expect(form).toContainText('الإجمالي: ١٠٬٠٠٠ ج.م');
- await form.getByRole('combobox',{name:'الصنف ١'}).selectOption(sackId);
+ await selectSalesOption(page,'تصفية الأصناف للسطر ١',sackId,'الصنف ١',sackId);
  await form.getByLabel('سعر الوحدة (ج.م)').fill('100');
  await expect(form.locator('.sale-unit')).toHaveText('وحدة الكمية: شكارة · حجم الوحدة: ٥٠ كجم');
  await form.getByRole('button',{name:'مراجعة الفاتورة'}).click();await expect(page.getByLabel('مراجعة العملية')).toContainText('١٠٠ شكارة ٥٠ كجم');await expect(page.getByLabel('مراجعة العملية')).toContainText('١٠٬٠٠٠ ج.م');
