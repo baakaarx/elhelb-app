@@ -3028,7 +3028,11 @@ export function createApp(overrides: Partial<Config> = {}) {
    */
   const VISIT_HEADER = ['التاريخ', 'المهندس', 'العميل', 'النوع', 'الدخول', 'الخروج', 'المدة (دقيقة)', 'النتيجة', 'ملاحظات', 'من غير شبكة', 'بدون نتيجة'];
   const VISIT_WIDTHS = [12, 22, 26, 12, 18, 18, 14, 40, 30, 12, 12];
-  function visitExportRows(from: string, to: string): unknown[][] {
+  const visitExportLabels = new Map<string,string>([
+    ['visit','زيارة'],['order','طلبية'],['collection','تحصيل ميداني قديم'],
+    ['note','ملاحظة'],['issue','مشكلة'],['other','أخرى'],
+  ]);
+  function visitExportRows(from: string, to: string, arabicLabels: boolean): unknown[][] {
     const start = dayBounds(from, config.timezone).start;
     const end = dayBounds(to, config.timezone).end;
     const rows = store.all(`${VISIT_SELECT} WHERE v.checked_in_at>=? AND v.checked_in_at<? ORDER BY v.checked_in_at`, start, end);
@@ -3040,7 +3044,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       localDate(config.timezone, Number(row.checkedInAt)),
       row.repName,
       row.customerName,
-      row.purpose,
+      arabicLabels ? (visitExportLabels.get(String(row.purpose)) ?? row.purpose) : row.purpose,
       clock.format(Number(row.checkedInAt)),
       row.checkedOutAt ? clock.format(Number(row.checkedOutAt)) : '',
       row.durationSeconds === null ? '' : Math.round(Number(row.durationSeconds) / 60),
@@ -3072,10 +3076,11 @@ export function createApp(overrides: Partial<Config> = {}) {
     sendCsv(res, `elhelb-${name.replace('.csv', '')}-${from}_${to}.csv`, table.header, table.rows);
   }
   app.get('/api/visits.csv', adminOnly, (req, res) => {
-    exportRange(req, res, 'visits.csv', (from, to) => ({ header: VISIT_HEADER, rows: visitExportRows(from, to), widths: VISIT_WIDTHS }));
+    // Keep machine-readable codes for existing CSV integrations; humans can opt in to labels.
+    exportRange(req, res, 'visits.csv', (from, to) => ({ header: VISIT_HEADER, rows: visitExportRows(from, to, req.query.labels === 'ar'), widths: VISIT_WIDTHS }));
   });
   app.get('/api/visits.xlsx', adminOnly, (req, res) => {
-    exportRange(req, res, 'visits.xlsx', (from, to) => ({ header: VISIT_HEADER, rows: visitExportRows(from, to), widths: VISIT_WIDTHS }));
+    exportRange(req, res, 'visits.xlsx', (from, to) => ({ header: VISIT_HEADER, rows: visitExportRows(from, to, true), widths: VISIT_WIDTHS }));
   });
   const IDLE_HEADER = ['التاريخ', 'المهندس', 'السبب', 'مدة السكون (دقيقة)'];
   app.get('/api/idle-reports.csv', adminOnly, (req, res) => {
