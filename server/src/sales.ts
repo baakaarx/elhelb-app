@@ -239,6 +239,22 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     if(!result){res.status(404).json({error:'العملية غير موجودة.'});return;}
     res.setHeader('Cache-Control','private, no-store');res.json(result);
   });
+  // A delayed correction can alter both the account and stock. Settle its identity while
+  // holding the same write lock as creation; a recorded ID is not proof of matching content.
+  router.post('/corrections/settle-rejection',(req,res)=>{
+    const parsed=z.object({id:z.uuid()}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'معرّف التصحيح غير صحيح.'});return;}
+    const requestId=parsed.data.id,actor=res.locals.user;
+    let state:'recorded'|'cancelled'='cancelled';
+    try{store.transaction(()=>{
+      if(store.get('SELECT 1 FROM office_corrections_v1 WHERE id=?',requestId)){state='recorded';return;}
+      const guard=store.get('SELECT actor_id FROM cancelled_corrections_v1 WHERE id=?',requestId);
+      if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
+      store.run('INSERT INTO cancelled_corrections_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
+      store.audit(actor.id,'sales.correction_cancelled',{correctionId:requestId});
+    });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
+    res.json({ok:true,state,requestId});
+  });
   router.post('/corrections/:type/:targetId',(req,res)=>{
     const type=String(req.params.type),targetId=String(req.params.targetId), parsed=correctionBody.safeParse(req.body);
     if(!parsed.success || (type!=='sale'&&type!=='receipt')){res.status(400).json({error:'راجع بيانات التصحيح وسببه.'});return;}
@@ -247,6 +263,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     if(old){res.status(old===1?200:409).json(old===1?{ok:true,duplicate:true,requestId:data.id}:{error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}
     let replay=false;
     try {store.transaction(()=>{
+      if(store.get('SELECT 1 FROM cancelled_corrections_v1 WHERE id=?',data.id))throw Error('REQUEST_CANCELLED');
       const locked=duplicate('office_corrections_v1',data.id,request,actor.id);
       if(locked===1){replay=true;return;} if(locked===-1)throw Error('REQUEST_CONFLICT');
       const current=detail(type,targetId);if(!current)throw Error('NOT_FOUND');
@@ -290,7 +307,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
         }
       }
       store.audit(actor.id,'sales.correction',{correctionId:data.id,type,targetId});
-    });}catch(e){const code=(e as Error).message;const errors:Record<string,string>={REQUEST_CONFLICT:'رقم العملية مستخدم لبيانات مختلفة.',NOT_FOUND:'العملية غير موجودة.',STALE:'الحساب أو التصحيحات اتغيرت؛ افتح العملية وراجعها من جديد.',LINES:'راجع أصناف التصحيح.',EMPTY:'حدد تغييرًا واحدًا على الأقل.',CASH:'المبلغ أكبر من المدفوع المتبقي في العملية.',QUANTITY:'الكمية أكبر من المسموح أو البضاعة المرتجعة أكبر من الكمية المصححة.',STOCK:'تعذر إضافة المرتجع للمخزن؛ راجع المسؤول.'};if(errors[code]){res.status(409).json({error:errors[code],code});return;}throw e;}
+    });}catch(e){const code=(e as Error).message;const errors:Record<string,string>={REQUEST_CANCELLED:'التصحيح ده اتوقف قبل التسجيل؛ راجع المكتب قبل إنشاء تصحيح آخر.',REQUEST_CONFLICT:'رقم العملية مستخدم لبيانات مختلفة.',NOT_FOUND:'العملية غير موجودة.',STALE:'الحساب أو التصحيحات اتغيرت؛ افتح العملية وراجعها من جديد.',LINES:'راجع أصناف التصحيح.',EMPTY:'حدد تغييرًا واحدًا على الأقل.',CASH:'المبلغ أكبر من المدفوع المتبقي في العملية.',QUANTITY:'الكمية أكبر من المسموح أو البضاعة المرتجعة أكبر من الكمية المصححة.',STOCK:'تعذر إضافة المرتجع للمخزن؛ راجع المسؤول.'};if(errors[code]){res.status(409).json({error:errors[code],code});return;}throw e;}
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
   });

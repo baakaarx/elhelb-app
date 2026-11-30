@@ -273,6 +273,10 @@ export class Store {
         CHECK((sale_id IS NULL) <> (receipt_id IS NULL)),
         CHECK((cash_kind IS NULL AND cash_piasters=0) OR (cash_kind IS NOT NULL AND cash_piasters>0))
       );
+      -- Permanent fence for rejected corrections, including returned stock and refunds.
+      CREATE TABLE IF NOT EXISTS cancelled_corrections_v1 (
+        id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS office_corrections_sale ON office_corrections_v1(sale_id);
       CREATE INDEX IF NOT EXISTS office_corrections_receipt ON office_corrections_v1(receipt_id);
       CREATE TABLE IF NOT EXISTS office_correction_lines_v1 (
