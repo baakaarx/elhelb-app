@@ -2,7 +2,9 @@ import { Router } from 'express';
 import { hasDecimalPrecision } from './decimal.js';
 import { foldSearch, searchColumn } from './search.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { invoicePdf } from './invoicePdf.js';
+import { invoicePdf, salesPeriodPdf } from './invoicePdf.js';
+import { salesPeriodReport, salesPeriodXlsx } from './salesPeriodReport.js';
+import { XLSX_CONTENT_TYPE } from './xlsx.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 
@@ -24,6 +26,25 @@ const correctionBody=z.object({id,reason:z.string().trim().min(5).max(500),balan
 /** Office-only confirmed sales; a priced order is not itself a sale or a payment. */
 export function createSalesRouter(store: Store, timezone:string, onOrderSold:(orderId:string)=>void = ()=>{}) {
   const router = Router();
+  // Full office authorization is applied by the parent router. Every export is generated from
+  // the same confirmed-sales calculation, and never returns a silently truncated report.
+  for(const format of ['json','xlsx','pdf'] as const) router.get(format==='json'?'/period-report':`/period-report.${format}`,async(req,res)=>{
+    if(typeof req.query.period!=='string'){res.status(400).json({error:'اختار شهرًا أو سنة صحيحة.'});return;}
+    try{
+      const data=salesPeriodReport(store,timezone,req.query.period);
+      res.setHeader('Cache-Control','private, no-store');
+      if(format==='json'){res.json(data);return;}
+      if(format==='pdf'&&(data.items.length>5000||data.reps.length>5000)){res.status(413).json({error:'التقرير كبير جدًا لملف PDF؛ اختار شهرًا بدل السنة أو تواصل مع المسؤول.'});return;}
+      const bytes=format==='xlsx'?salesPeriodXlsx(data):await salesPeriodPdf(data);
+      res.setHeader('Content-Type',format==='xlsx'?XLSX_CONTENT_TYPE:'application/pdf');
+      res.setHeader('Content-Disposition',`attachment; filename="elhelb-sales-${data.period}.${format}"`);
+      res.setHeader('Content-Length',String(bytes.length));res.send(bytes);
+    }catch(error){
+      const status=(error as {statusCode?:number}).statusCode;
+      if(status===400||status===413){res.status(status).json({error:(error as Error).message});return;}
+      console.error('[sales period export]',error);res.status(500).json({error:'تعذر إنشاء تقرير المبيعات. حاول مرة أخرى.'});
+    }
+  });
   const warehouseHasUpdatedAt = store.all('PRAGMA table_info(warehouses)').some(column => column.name === 'updated_at');
   // Called only within the correction transaction; never reclassify an existing real warehouse.
   const damagedWarehouse = (now: number): string => {
