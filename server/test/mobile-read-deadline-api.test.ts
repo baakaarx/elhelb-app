@@ -79,8 +79,8 @@ test('an order timeout is uncertain, keeps the original ID for its outbox caller
 });
 
 test('other write endpoints are not opted into the order deadline',async()=>{
-  let calls=0;const c=load(async()=>{calls++;await new Promise(resolve=>setTimeout(resolve,30));return new Response('{"ok":true}',{headers:{'content-type':'application/json'}});});
-  const result=await c.module.exports.stopShift();assert.equal(result.ok,true);assert.equal(calls,1);
+  let calls=0;const c=load(async(_url,init)=>{calls++;assert.deepEqual(JSON.parse(String(init?.body)),{shiftId:'shift-1'});await new Promise(resolve=>setTimeout(resolve,30));return new Response('{"ok":true,"shiftId":"shift-1"}',{headers:{'content-type':'application/json'}});});
+  const result=await c.module.exports.stopShift('shift-1');assert.equal(result.ok,true);assert.equal(calls,1);
 });
 
 test('a GPS batch times out without invalidating the session on a late response',async()=>{
@@ -108,3 +108,11 @@ for (const [method, input] of [
     await new Promise(resolve=>setTimeout(resolve,10));assert.equal(c.__token,'saved-token');
   });
 }
+
+test('shift stop requires confirmation for the requested shift before the phone stops tracking',async()=>{
+  for (const value of [{ok:true}, {ok:true,shiftId:'another-shift'}, null]) {
+    const c=load(async()=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}}));
+    const error=await c.module.exports.stopShift('shift-1').catch((e:unknown)=>e);
+    assert.equal(error.code,'SHIFT_CONFIRMATION_UNCERTAIN');
+  }
+});

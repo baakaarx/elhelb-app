@@ -98,6 +98,9 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   const [offlineNotice, setOfflineNotice] = useState('');
   const [backgroundNotice, setBackgroundNotice] = useState('');
   const trackingActiveRef = useRef(false);
+  // A cached shift can start tracking before a newer server state arrives. A boolean alone
+  // cannot tell whether the active watcher belongs to the shift currently on screen.
+  const trackingShiftRef = useRef<string | null>(null);
   const mounted = useRef(true);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customersLoading, setCustomersLoading] = useState(false);
@@ -171,6 +174,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         let stopUncertain = false;
         await stopTracking(isCurrent).catch(() => { stopUncertain = true; });
         if (!isCurrent()) return;
+        trackingShiftRef.current = null;
         setTrackingActive(false);
         setError(stopUncertain
           ? 'الوردية اتقفلت، لكن تعذر تأكيد إيقاف الموقع على الهاتف. أوقف الموقع من إعدادات الهاتف واطلب المساعدة.'
@@ -268,6 +272,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
 
   useEffect(() => {
     if (!user) {
+      trackingShiftRef.current = null;
       setTrackingActive(false); setSummary(null); setVisits([]); setQueuedVisits({starts:[],finished:[]}); setBusy(false); setError(''); setGpsSaveNotice('');
       writeCustomers([]); listOwnerRef.current = null;
       writeProducts([]); productsOwnerRef.current = null;
@@ -360,6 +365,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         await stopTracking(isCurrent);
         throw new Error(BACKGROUND_START_FAILED);
       }
+      trackingShiftRef.current = shift.id;
       setTrackingActive(true);
       setBackgroundNotice('');
       await refresh();
@@ -371,28 +377,42 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   // When the app comes back and permission is still granted, re-attach without asking anything.
   useEffect(() => {
     const shift = summary?.shift;
-    if (!shift || trackingActive || busy) return;
+    if (!shift || (trackingActive && trackingShiftRef.current === shift.id) || busy) return;
     let cancelled = false;
     const generation = getSessionGeneration();
     const isCurrent = () => !cancelled && mounted.current && currentUserId.current === user?.id && getSessionGeneration() === generation;
     (async () => {
       const outboxState = await outboxOwnerStatus(user?.id ?? null);
-      if (outboxState.blockedByOwner) {
-        if (!cancelled) setError(outboxState.notice || 'بيانات معلّقة لحساب آخر؛ لا يمكن استئناف التتبع قبل حلها.');
+      if (outboxState.blockedByOwner)
+        throw new Error(outboxState.notice || 'بيانات معلّقة لحساب آخر؛ لا يمكن استئناف التتبع قبل حلها.');
+      if (!(await hasForegroundPermission())) {
+        if (trackingActive) throw new Error('إذن الموقع غير متاح؛ تعذر تسجيل الوردية الحالية.');
         return;
       }
-      if (!(await hasForegroundPermission())) return;
       const background = await hasBackgroundPermission();
       if (!isCurrent()) return;
       requireOwnedShift(shift, user?.id);
       const tracking = await startTracking(shift.id, { background, startedAt: Number(shift.started_at), isCurrent, ownerId: user?.id });
       if (isCurrent()) {
+        trackingShiftRef.current = shift.id;
         setTrackingActive(true);
         // The shift is already open, so a missing background permission cannot block here —
         // warn persistently instead of going quiet until the screen locks.
         setBackgroundNotice(Platform.OS !== 'web' && !tracking.backgroundRunning ? BACKGROUND_NOTICE : '');
       }
-    })().catch(error => { if (isCurrent()) setError(error instanceof Error ? error.message : 'تعذر استئناف تتبع الموقع. راجع إعدادات الهاتف.'); });
+    })().catch(async error => {
+      if (!isCurrent()) return;
+      // If switching away from an old cached shift failed, do not claim its watcher is tracking
+      // the new shift. Stop it and expose any uncertainty about the operating-system service.
+      let stopUncertain = false;
+      if (trackingActive && trackingShiftRef.current !== shift.id)
+        await stopTracking(isCurrent).catch(() => { stopUncertain = true; });
+      if (!isCurrent()) return;
+      trackingShiftRef.current = null;
+      setTrackingActive(false);
+      setError(stopUncertain ? 'تعذر تأكيد إيقاف خدمة الموقع. أوقف الموقع من إعدادات الهاتف واطلب المساعدة.'
+        : error instanceof Error ? error.message : 'تعذر استئناف تتبع الموقع. راجع إعدادات الهاتف.');
+    });
     return () => { cancelled = true; };
   }, [summary?.shift?.id, summary?.shift?.started_at, trackingActive, busy, user?.id]);
 
@@ -421,12 +441,14 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         const tracking = await startTracking(res.shift.id, { background: background && permission.background, startedAt: res.shift.started_at, isCurrent, ownerId: user?.id });
         if (!isCurrent()) return;
         if (background && !tracking.backgroundRunning) throw new Error(BACKGROUND_START_FAILED);
+        trackingShiftRef.current = res.shift.id;
         setTrackingActive(true);
         setBackgroundNotice('');
       } catch (e) {
         let stopError: unknown;
         await stopTracking(isCurrent).catch(error => { stopError = error; });
         if (!isCurrent()) return;
+        trackingShiftRef.current = null;
         setTrackingActive(false);
         // The server may already have opened the shift. Refresh its state rather than
         // pretending it didn't, and let the engineer retry from the consent sheet.
@@ -465,21 +487,26 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     setBusy(true); setError('');
     try {
       if (!isCurrent()) return;
-      await stopShift();
+      // Stop the shift visible when the action was initiated, not whichever shift happens to be
+      // current when a delayed request reaches the server.
+      const shift = requireOwnedShift(summary?.shift ?? (await shiftState()).shift, user?.id);
+      if (!isCurrent()) return;
+      await stopShift(shift.id);
       if (!isCurrent()) return;
       try { await stopTracking(isCurrent); }
       catch (error) {
-        if (isCurrent()) { setTrackingActive(false); await refresh().catch(() => undefined); }
+        if (isCurrent()) { trackingShiftRef.current = null; setTrackingActive(false); await refresh().catch(() => undefined); }
         throw error;
       }
       if (!isCurrent()) return;
+      trackingShiftRef.current = null;
       setTrackingActive(false);
       setBackgroundNotice('');
       await flushOutbox(user?.id);
       await refresh();
     } catch (e) { setError((e as Error).message); throw e; }
     finally { setBusy(false); }
-  }, [refresh, user?.id]);
+  }, [refresh, summary?.shift, user?.id]);
 
   /**
    * The visit is the one record the whole product exists for, and a farm with no bars used to
