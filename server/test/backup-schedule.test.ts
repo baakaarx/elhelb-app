@@ -71,7 +71,11 @@ test('a failed new snapshot never prunes an older backup',()=>{
  const dir=mkdtempSync(join(tmpdir(),'elhelp-schedule-fail-'));try{
   const root=join(dir,'backups'),daily=join(root,'daily');mkdirSync(daily,{recursive:true});
   const old=join(daily,'mandoub-2020-01-01_0230-old001.db.gz');writeFileSync(old,'previous backup');utimesSync(old,new Date(2020,0,1),new Date(2020,0,1));
-  assert.throws(()=>execFileSync('bash',[schedule,'daily'],{env:env(join(dir,'missing.db'),root),stdio:'pipe'}));
+  assert.throws(()=>execFileSync('bash',[schedule,'daily'],{env:env(join(dir,'missing.db'),root),stdio:'pipe'}),error=>{
+   const stderr=(error as NodeJS.ErrnoException & {stderr?:Buffer}).stderr?.toString()??'';
+   assert.match(stderr,/backup_failed mode=daily status=1 at=\d{4}-\d{2}-\d{2}T/);
+   return true;
+  });
   assert.equal(readFileSync(old,'utf8'),'previous backup');
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
