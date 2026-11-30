@@ -12,10 +12,9 @@ export async function deliverReportSafely<T extends { id: string }>(report: T, o
     if (code === 'ACTION_CONFIRMATION_UNCERTAIN' || code === 'REPORT_DELETED') return { status: 'queued', reason: 'confirmation' };
     if (status === 401) return { status: 'queued', reason: 'session' };
     if (status === 0 || status === 408 || status === 429 || status >= 500) return { status: 'queued', reason: 'connection' };
-    // The initial request was refused. The editable form remains intact after a successful removal.
-    try { await ops.remove(report.id); }
-    catch { return { status: 'queued', reason: 'storage' }; }
-    throw error;
+    // A 4xx can come from a proxy even after forwarding the request. Preserve the original ID
+    // until replay confirms it; persistent refusals stay saved and require manual review.
+    return { status: 'queued', reason: 'confirmation' };
   }
   try { await ops.remove(report.id); }
   catch { return { status: 'queued', reason: 'storage' }; }

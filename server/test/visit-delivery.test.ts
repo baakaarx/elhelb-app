@@ -22,13 +22,15 @@ test('failed save prevents network; interruption and uncertain outcomes retain o
   assert.equal(result.status,'queued');assert.deepEqual(saved,{...visit,recordedAt:123});assert.equal(removed,false);
  }
 });
-test('conflicts and uncertain confirmations stay saved; definitive input rejection stays editable',async()=>{
+test('conflicts and client-error responses never erase the original visit',async()=>{
  for(const code of ['ACTION_CONFIRMATION_UNCERTAIN','VISIT_ID_IN_USE']){
   let removed=false;const result=await deliverVisitSafely(visit,{async save(){},async send(){throw Object.assign(Error('uncertain'),{status:code==='VISIT_ID_IN_USE'?409:503,code});},async remove(){removed=true;}});
   assert.deepEqual(result,{status:'queued',reason:'confirmation'});assert.equal(removed,false);
  }
- let removed=false;
- await assert.rejects(deliverVisitSafely(visit,{async save(){},async send(){throw Object.assign(Error('invalid'),{status:422});},async remove(){removed=true;}}),/invalid/);assert.equal(removed,true);
+ for(const status of [400,403,409,422]){
+  let saved:any,removed=false;
+  const result=await deliverVisitSafely(visit,{async save(value){saved=value;},async send(){throw Object.assign(Error('invalid'),{status});},async remove(){removed=true;}},123);
+  assert.deepEqual(result,{status:'queued',reason:'confirmation'});assert.deepEqual(saved,{...visit,recordedAt:123});assert.equal(removed,false);
+ }
  assert.deepEqual(await deliverVisitSafely(visit,{async save(){},async send(){},async remove(){throw Error('full');}}),{status:'queued',reason:'storage'});
- assert.deepEqual(await deliverVisitSafely(visit,{async save(){},async send(){throw Object.assign(Error('invalid'),{status:400});},async remove(){throw Error('full');}}),{status:'queued',reason:'storage'});
 });

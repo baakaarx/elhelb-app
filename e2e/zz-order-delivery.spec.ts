@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { E2E_ADMIN, E2E_API, E2E_REPS, E2E_REP_PASSWORD } from './fixtures';
 import { submitLogin } from './helpers';
 
-test('حفظ الطلب قبل الإرسال واستعادة تأكيد مفقود بدون طلبية أو تنبيه مكرر', async ({ page }) => {
+for (const gatewayStatus of [503, 400]) test(`حفظ الطلب قبل الإرسال واستعادة رد وسيط ${gatewayStatus} بدون طلبية أو تنبيه مكرر`, async ({ page }) => {
   const manager = await page.context().newPage();
   await manager.goto('/');
   await submitLogin(manager, E2E_ADMIN.email, E2E_ADMIN.password);
@@ -39,7 +39,7 @@ test('حفظ الطلب قبل الإرسال واستعادة تأكيد مفق
       const upstream = await route.fetch();
       expect(upstream.status()).toBe(201);
       // The server committed, but a gateway replaced the confirmation with an error.
-      return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'gateway failure' }) });
+      return route.fulfill({ status: gatewayStatus, contentType: 'application/json', body: JSON.stringify({ error: 'gateway failure' }) });
     }
     if (!allowReplay) return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
     return route.continue();
