@@ -151,6 +151,8 @@ test('a replayed visit that arrives while another is open is kept as a missing r
   assert.equal(res.body.visit.status, 'closed', 'it does not steal the open slot');
   assert.equal(res.body.visit.outcome, AUTO_CLOSED_OUTCOME);
   assert.equal(res.body.visit.pendingResult, true, 'and it asks for its result');
+  assert.equal(res.body.visit.checkedOutAt, null, 'no invented departure time');
+  assert.equal(res.body.visit.durationSeconds, null, 'no invented duration');
 
   // The rest of the queued pair writes the result and the real duration.
   const closed = await visit(rep.token, id, { outcome: 'اتقفلت من غير شبكة', notes: '', amount: null, location: null, recordedAt: outAt });
@@ -345,4 +347,42 @@ test('a six-day outbox replays visit, result and linked order in order; lost rep
  const retry=await replayOutboxActions([...pending.values()],queue,send);assert.equal(retry.sent,1);assert.equal(pending.size,0);
  assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM visits WHERE id=?',visitId)?.c),1);assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE id=?',order.id)?.c),1);
  assert.equal(Number(store.get('SELECT checked_in_at AS time FROM visits WHERE id=?',visitId)?.time),at);assert.equal(Number(store.get('SELECT sent_at AS time FROM orders WHERE id=?',order.id)?.time),at+120000);
+});
+
+test('a late start belonging to a closed shift is pending, not a ghost open visit that blocks the next shift',async()=>{
+ for(const freshAlreadyOpen of [false,true]){
+  const rep=await makeRep(`old-shift-${freshAlreadyOpen}`),oldShift=await openShiftSince(rep,4*24*HOUR),now=Date.now();
+  store.run('UPDATE shifts SET ended_at=? WHERE id=?',now-24*HOUR,oldShift);
+  if(freshAlreadyOpen)await openShiftSince(rep,0);
+  const id=randomUUID(),inAt=now-2*24*HOUR;
+  const start=await checkIn(rep.token,{id,customerName:'زيارة في وردية منتهية',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:inAt});
+  assert.equal(start.status,201,JSON.stringify(start.body));
+  assert.equal(start.body.visit.status,'closed','the ended shift cannot produce an ongoing visit');
+  assert.equal(start.body.visit.autoClosed,true);assert.equal(start.body.visit.pendingResult,true);
+  assert.equal(start.body.visit.checkedOutAt,null,'no claimed departure time without the result');assert.equal(start.body.visit.durationSeconds,null);
+  assert.equal(store.get("SELECT id FROM visits WHERE user_id=? AND status='open'",rep.id),undefined);
+  if(!freshAlreadyOpen)await openShiftSince(rep,0);
+  const liveId=randomUUID(),live=await checkIn(rep.token,{id:liveId,customerName:'زيارة الوردية الحالية',location:{lat:31.2,lng:29.9,accuracy:8}});
+  assert.equal(live.status,201,JSON.stringify(live.body));assert.equal(live.body.visit.status,'open');
+  const body={outcome:'نتيجة الزيارة السابقة',notes:'',amount:null,location:null,recordedAt:inAt+3600000};
+  const result=await visit(rep.token,id,body);assert.equal(result.status,200,JSON.stringify(result.body));
+  assert.equal(result.body.visit.outcome,body.outcome);assert.equal(result.body.visit.checkedOutAt,body.recordedAt);
+  assert.equal(result.body.visit.durationSeconds,3600);assert.equal(result.body.visit.autoClosed,true);
+  const retry=await visit(rep.token,id,body);assert.equal(retry.status,200,JSON.stringify(retry.body));assert.equal(retry.body.duplicate,true);
+  assert.equal(store.get('SELECT status FROM visits WHERE id=?',liveId)?.status,'open');
+ }
+});
+
+test('shift closure between validation and the write lock cannot leave a ghost visit open',async()=>{
+ const rep=await makeRep('shift-close-race'),shiftId=await openShiftSince(rep,3*HOUR),now=Date.now(),id=randomUUID();
+ const original=store.transaction.bind(store);let intercepted=false;
+ store.transaction=((work:()=>unknown)=>{
+  if(!intercepted){intercepted=true;store.run('UPDATE shifts SET ended_at=? WHERE id=?',now-HOUR,shiftId);}
+  return original(work);
+ }) as typeof store.transaction;
+ try{
+  const r=await checkIn(rep.token,{id,customerName:'زيارة سباق الوردية',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:now-2*HOUR});
+  assert.equal(r.status,201,JSON.stringify(r.body));assert.equal(r.body.visit.status,'closed');assert.equal(r.body.visit.pendingResult,true);
+  assert.equal(r.body.visit.checkedOutAt,null);assert.equal(r.body.visit.durationSeconds,null);
+ }finally{store.transaction=original;}
 });
