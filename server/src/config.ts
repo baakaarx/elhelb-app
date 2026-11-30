@@ -5,12 +5,9 @@ import { fileURLToPath } from 'node:url';
 const envFile = resolve(fileURLToPath(new URL('..', import.meta.url)), '.env');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
-/**
- * The value shipped in `.env.example`. Starting the server with it means the first
- * administrator was created under a placeholder address that nobody owns, so the warning
- * below spells out what to do instead of failing silently.
- */
+/** Recognize both the current template and the placeholder used by older guides. */
 export const EXAMPLE_ADMIN_EMAIL = 'admin@your-company.com';
+const EXAMPLE_ADMIN_EMAILS = new Set([EXAMPLE_ADMIN_EMAIL, 'manager@your-company.com']);
 /** Minimum length of an administrator password; enforced at every start, not only in production. */
 export const MIN_ADMIN_PASSWORD_LENGTH = 12;
 /**
@@ -115,11 +112,11 @@ export function readConfig(): Config {
     throw new Error('IDLE_REASON_MINUTES must be an integer from 15 to 240 (minutes).');
   }
   const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-  if (adminEmail === EXAMPLE_ADMIN_EMAIL) {
+  if (EXAMPLE_ADMIN_EMAILS.has(adminEmail)) {
     // The first administrator is created from this value, so the template address means
     // nobody can sign in with the account they think they created.
     console.warn(
-      `[config] ADMIN_EMAIL is still the template value (${EXAMPLE_ADMIN_EMAIL}). ` +
+      `[config] ADMIN_EMAIL is still the template value (${adminEmail}). ` +
       `Replace it with the manager's real address before the first start.`,
     );
   }
