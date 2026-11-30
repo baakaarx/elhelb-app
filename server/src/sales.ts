@@ -174,7 +174,20 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     const paid=Number(store.get('SELECT COALESCE(SUM(paid_piasters),0) AS n FROM office_sales_v1')?.n||0);
     const receipts=Number(store.get('SELECT COALESCE(SUM(amount_piasters),0) AS n FROM office_receipts_v1')?.n||0);
     const cashCorrections=Number(store.get('SELECT COALESCE(SUM(cash_piasters),0) AS n FROM office_corrections_v1')?.n||0);
-    const accounts=store.all('SELECT id,name,phone FROM customers').map(c=>({...c,balance:balance(String(c.id))}));
+    // Aggregate each source independently before joining: joining the underlying rows directly
+    // would multiply invoices, receipts and correction lines, changing financial balances.
+    // Preserve the same six terms and integer-piaster arithmetic as balance(customerId).
+    const accounts=store.all(`WITH
+      debts AS (SELECT customer_id,SUM(amount_piasters) AS amount FROM office_debts_v1 GROUP BY customer_id),
+      sales AS (SELECT customer_id,SUM(total_piasters-paid_piasters) AS amount FROM office_sales_v1 GROUP BY customer_id),
+      receipts AS (SELECT customer_id,SUM(amount_piasters) AS amount FROM office_receipts_v1 GROUP BY customer_id),
+      line_corrections AS (SELECT s.customer_id,SUM(cl.amount_piasters) AS amount FROM office_correction_lines_v1 cl JOIN office_corrections_v1 x ON x.id=cl.correction_id JOIN office_sales_v1 s ON s.id=x.sale_id GROUP BY s.customer_id),
+      sale_cash AS (SELECT s.customer_id,SUM(x.cash_piasters) AS amount FROM office_sales_v1 s JOIN office_corrections_v1 x ON x.sale_id=s.id GROUP BY s.customer_id),
+      receipt_cash AS (SELECT r.customer_id,SUM(x.cash_piasters) AS amount FROM office_receipts_v1 r JOIN office_corrections_v1 x ON x.receipt_id=r.id GROUP BY r.customer_id)
+      SELECT c.id,c.name,c.phone,COALESCE(d.amount,0)+COALESCE(s.amount,0)-COALESCE(r.amount,0)-COALESCE(l.amount,0)+COALESCE(sc.amount,0)+COALESCE(rc.amount,0) AS balance
+      FROM customers c LEFT JOIN debts d ON d.customer_id=c.id LEFT JOIN sales s ON s.customer_id=c.id
+      LEFT JOIN receipts r ON r.customer_id=c.id LEFT JOIN line_corrections l ON l.customer_id=c.id
+      LEFT JOIN sale_cash sc ON sc.customer_id=c.id LEFT JOIN receipt_cash rc ON rc.customer_id=c.id ORDER BY c.rowid`).map(c=>({...c,balance:Number(c.balance)}));
     const debtors=accounts.filter(c=>c.balance>0).sort((a,b)=>b.balance-a.balance);
     const creditors=accounts.filter(c=>c.balance<0).sort((a,b)=>a.balance-b.balance);
     const latest=store.all(`SELECT s.id,(SELECT number FROM office_invoice_numbers_v1 n WHERE n.sale_id=s.id) AS invoiceNumber,s.order_id AS orderId,c.name AS customerName,w.name AS warehouseName,
