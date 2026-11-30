@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
-import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift, checkInVisit, checkOutVisit } from './api';
-import { sendOrderWithOutbox, enqueueVisitCheckIn, enqueueVisitCheckOut, flushOutbox, outboxOwnerStatus, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
+import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift, checkOutVisit } from './api';
+import { sendOrderWithOutbox, sendVisitWithOutbox, enqueueVisitCheckOut, flushOutbox, outboxOwnerStatus, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
 import { hasBackgroundPermission, hasForegroundPermission, isBackgroundTracking, requestPermissions, startTracking, stopTracking, randomUUID } from './tracking';
 import { captureOnce, locationIssueMessage } from './location';
 import { confirmShiftState, requireOwnedShift } from './shiftReconciliation';
@@ -262,7 +262,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
 
   useEffect(() => {
     if (!user) {
-      setTrackingActive(false); setSummary(null); setVisits([]); setQueuedVisits({starts:[],finished:[]}); setError(''); setGpsSaveNotice('');
+      setTrackingActive(false); setSummary(null); setVisits([]); setQueuedVisits({starts:[],finished:[]}); setBusy(false); setError(''); setGpsSaveNotice('');
       writeCustomers([]); listOwnerRef.current = null;
       writeProducts([]); productsOwnerRef.current = null;
       return;
@@ -465,30 +465,30 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
    * outbox that carries the positions.
    */
   const checkIn = useCallback(async (input: VisitInput) => {
+    const generation = getSessionGeneration();
+    const isCurrent = () => mounted.current && currentUserId.current === user?.id && getSessionGeneration() === generation;
     setBusy(true); setError('');
     try {
-      const local = user?.id ? await queuedVisitState(user.id) : {starts:[], finished:[]};
-      if (local.starts.length || local.finished.length) throw new Error('هناك زيارة محفوظة تنتظر المزامنة؛ أكملها أو زامنها قبل بدء زيارة أخرى.');
-      try {
-        await checkInVisit(input);
-      } catch (e) {
-        if (!shouldQueue(e)) throw e;
-        await enqueueVisitCheckIn({ ...input, recordedAt: Date.now() }, user?.id);
-        await refreshQueuedVisits();
-        setOfflineNotice('الزيارة محفوظة على الهاتف ولم نتأكد من وصولها. سيحاول التطبيق مزامنتها أثناء فتحه؛ لا تكررها.');
-        const result = await flushOutbox(user?.id).catch(() => null);
+      if (!user?.id) throw new Error('انتهت الجلسة؛ سجّل الدخول قبل تسجيل الزيارة.');
+      const result = await sendVisitWithOutbox(input, user.id);
+      if (!isCurrent()) return;
+      if (result.status === 'queued') {
+        // A failed read after a successful save must not send the user back to a fresh form.
         await refreshQueuedVisits().catch(() => undefined);
-        if (result && mounted.current) {
-          setPending(result.pending);
-          setSyncNotice(result.notice ?? '');
-          setOfflineNotice(pendingVisitNotice(result.pendingVisits, result.pendingOrders));
-        }
+        if (!isCurrent()) return;
+        setPending(value => value + 1);
+        setOfflineNotice(result.reason === 'session'
+          ? 'الزيارة محفوظة على الهاتف لكن الجلسة انتهت؛ سجّل بنفس الحساب لمزامنتها، ولا تكررها.'
+          : result.reason === 'storage' || result.reason === 'confirmation'
+            ? 'الزيارة محفوظة لكن تعذر التأكد من وصولها أو تحديث المزامنة؛ راجع المكتب ولا تكررها.'
+            : 'الزيارة محفوظة على الهاتف ولم نتأكد من وصولها. ستتم محاولة مزامنتها أثناء فتح التطبيق؛ لا تكررها.');
+        if (result.reason === 'session') onSessionExpired();
         return;
       }
       await refresh();
-    } catch (e) { setError((e as Error).message); throw e; }
-    finally { setBusy(false); }
-  }, [refresh, user?.id, refreshQueuedVisits]);
+    } catch (e) { if (isCurrent()) setError((e as Error).message); throw e; }
+    finally { if (isCurrent()) setBusy(false); }
+  }, [refresh, user?.id, refreshQueuedVisits, onSessionExpired]);
 
   /**
    * An order is a quantities-only record: no GPS, no shift, no open-visit lock — the office priced

@@ -252,11 +252,12 @@ export async function myProducts(): Promise<{ products: Product[] }> {
 }
 export const myRoute = (userId: string, date?: string) => get<RouteResponse>(`/api/reps/${userId}/route${date ? `?date=${date}` : ''}`);
 /**
- * `recordedAt` is the instant the visit was recorded. It is only sent when the phone had no
- * signal and kept the visit: a live request lets the server stamp its own clock.
+ * `recordedAt` is the instant the visit was recorded; replay sends it after a saved attempt.
+ * A live request lets the server stamp its own clock. Both paths save first, so a timeout can
+ * safely leave the same ID on the phone for confirmation and retry.
  */
 export async function checkInVisit(visit: VisitInput & { recordedAt?: number }, expectedToken?: string) {
-  const result = await post<{ visit: Visit; duplicate: boolean; recordedOffline?: boolean }>('/api/visits/check-in', visit, expectedToken);
+  const result = await request<{ visit: Visit; duplicate: boolean; recordedOffline?: boolean }>('/api/visits/check-in', { method: 'POST', body: JSON.stringify(visit) }, expectedToken, { safeWriteDeadline: true });
   if (!confirmedCheckIn(visit, result)) throw new ApiError('تعذر التأكد من تسجيل الزيارة. لا تكررها، وراجع المكتب.', 503, 'ACTION_CONFIRMATION_UNCERTAIN');
   return result;
 }
