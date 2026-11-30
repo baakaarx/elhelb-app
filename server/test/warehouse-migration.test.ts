@@ -53,6 +53,23 @@ test('legacy warehouse and movement schema is preserved and new actions work', a
   } finally { await instance.close(); rmSync(dir, { recursive:true, force:true }); }
 });
 
+test('lightweight migrations add and verify important legacy columns', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'important-columns-migration-'));
+  const dbPath = join(dir, 'app.db');
+  let store = new Store(dbPath);
+  try {
+    store.db.exec('ALTER TABLE users DROP COLUMN access_scope');
+    store.db.exec('ALTER TABLE visits DROP COLUMN recorded_offline');
+    store.close();
+    store = new Store(dbPath);
+    assert.ok(store.all('PRAGMA table_info(users)').some(column => column.name === 'access_scope'));
+    assert.ok(store.all('PRAGMA table_info(visits)').some(column => column.name === 'recorded_offline'));
+  } finally {
+    store.close();
+    rmSync(dir, { recursive:true, force:true });
+  }
+});
+
 test('prior inventory ledger is copied once without losing balances or reimporting rows', () => {
   const dir = mkdtempSync(join(tmpdir(), 'warehouse-v1-'));
   const dbPath = join(dir, 'app.db');

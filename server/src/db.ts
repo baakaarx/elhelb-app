@@ -610,24 +610,37 @@ export class Store {
       }
     }
     // Lightweight migrations for international/enterprise requirements
-    for (const sql of [
-      "ALTER TABLE shifts ADD COLUMN device_id TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE shifts ADD COLUMN device_name TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE shifts ADD COLUMN start_lat REAL",
-      "ALTER TABLE shifts ADD COLUMN start_lng REAL",
-      "ALTER TABLE shifts ADD COLUMN start_accuracy REAL",
-      "ALTER TABLE users ADD COLUMN oauth_provider TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE users ADD COLUMN oauth_subject TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'",
-      "ALTER TABLE users ADD COLUMN device_id TEXT NOT NULL DEFAULT ''",
-      "ALTER TABLE users ADD COLUMN access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full','warehouse'))",
-      "ALTER TABLE visits ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE visits ADD COLUMN recorded_offline INTEGER NOT NULL DEFAULT 0",
-      "ALTER TABLE visits ADD COLUMN customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL",
+    for (const migration of [
+      { table:'shifts', column:'device_id', sql:"ALTER TABLE shifts ADD COLUMN device_id TEXT NOT NULL DEFAULT ''" },
+      { table:'shifts', column:'device_name', sql:"ALTER TABLE shifts ADD COLUMN device_name TEXT NOT NULL DEFAULT ''" },
+      { table:'shifts', column:'start_lat', sql:'ALTER TABLE shifts ADD COLUMN start_lat REAL' },
+      { table:'shifts', column:'start_lng', sql:'ALTER TABLE shifts ADD COLUMN start_lng REAL' },
+      { table:'shifts', column:'start_accuracy', sql:'ALTER TABLE shifts ADD COLUMN start_accuracy REAL' },
+      { table:'users', column:'oauth_provider', sql:"ALTER TABLE users ADD COLUMN oauth_provider TEXT NOT NULL DEFAULT ''" },
+      { table:'users', column:'oauth_subject', sql:"ALTER TABLE users ADD COLUMN oauth_subject TEXT NOT NULL DEFAULT ''" },
+      { table:'users', column:'approval_status', sql:"ALTER TABLE users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'" },
+      { table:'users', column:'device_id', sql:"ALTER TABLE users ADD COLUMN device_id TEXT NOT NULL DEFAULT ''" },
+      { table:'users', column:'access_scope', sql:"ALTER TABLE users ADD COLUMN access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full','warehouse'))" },
+      { table:'visits', column:'auto_closed', sql:'ALTER TABLE visits ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0' },
+      { table:'visits', column:'recorded_offline', sql:'ALTER TABLE visits ADD COLUMN recorded_offline INTEGER NOT NULL DEFAULT 0' },
+      { table:'visits', column:'customer_id', sql:'ALTER TABLE visits ADD COLUMN customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL' },
       // The buyer type a customer is quoted at. Nullable, and null means «nobody decided yet» rather
       // than «جملة by default»: an order for such a customer is priced by hand.
-      "ALTER TABLE customers ADD COLUMN price_tier_id TEXT REFERENCES price_tiers(id) ON DELETE SET NULL",
-    ]) { try { this.db.exec(sql); } catch {} }
+      { table:'customers', column:'price_tier_id', sql:'ALTER TABLE customers ADD COLUMN price_tier_id TEXT REFERENCES price_tiers(id) ON DELETE SET NULL' },
+    ]) {
+      const columns = new Set(this.all(`PRAGMA table_info(${migration.table})`).map(column => String(column.name)));
+      if (columns.has(migration.column)) continue;
+      try {
+        this.db.exec(migration.sql);
+      } catch (error) {
+        this.db.close();
+        throw new Error(`تعذر ترقية قاعدة البيانات: فشل إضافة ${migration.table}.${migration.column}. راجع النسخة الاحتياطية وأصلح المخطط قبل تشغيل السيرفر.`, { cause:error });
+      }
+      if (!this.all(`PRAGMA table_info(${migration.table})`).some(column => String(column.name) === migration.column)) {
+        this.db.close();
+        throw new Error(`تعذر ترقية قاعدة البيانات: عمود ${migration.table}.${migration.column} غير موجود بعد محاولة الترقية.`);
+      }
+    }
     // Some old installations have an unrelated table called orders. Do not alter it; the existing
     // schema diagnostics explain how to repair it. Only migrate our own recognizable order schema.
     const orderColumns = new Set(this.all('PRAGMA table_info(orders)').map(column => String(column.name)));
