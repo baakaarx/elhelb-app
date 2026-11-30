@@ -17,3 +17,7 @@ test('agent skills are copied into build and runtime at the path the agent loads
  assert.match(build,/^COPY skills skills\s*$/m);
  assert.match(runtime,/^COPY --from=build \/app\/skills skills\s*$/m);
 });
+test('runtime image exposes a health check for the API endpoint',()=>{
+ assert.match(runtime,/^HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3/m);
+ assert.match(runtime,/http:\/\/127\.0\.0\.1:3000\/api\/health/);
+});

@@ -87,6 +87,7 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
   ...(data.events.length?[text('تنبيه: سُجّلت تصحيحات على هذه البيعة، وتفاصيلها بالأسفل.',480,{bold:true,color:'#9b381b',margin:[0,0,0,5]})]:[]),
   section('بيانات الفاتورة'),
   label('رقم الفاتورة',r.invoiceNumber),label('تاريخ البيع',date(r.createdAt,timezone)),
+  label('مسؤول التسجيل',r.actorName),
   label(data.snapshot?'العميل':'العميل (البيانات الحالية)',c.customerName),label('الهاتف',c.phone),
   label('العنوان',[c.governorate,c.district,c.village].filter(Boolean).join(' · ')),
   section(data.events.length?'الأصناف قبل التصحيح':'الأصناف'),

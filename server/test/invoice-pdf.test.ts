@@ -33,6 +33,7 @@ test('invoice PDF is private, valid, contains all rows, accurate numbers and spa
   for(const item of items){const x=item.transform[4],y=item.transform[5];assert.ok(x>=-1&&y>=-1&&x+item.width<=viewport.width+1&&y<=viewport.height+1,`outside page ${i}: ${item.str}`);}
  }
  const all=pages.flat().join(' ');
+ assert.ok(all.includes('مسؤول التسجيل'));assert.ok(all.includes(String(d.record.actorName)));
  for(let i=1;i<=40;i++)assert.ok(all.includes(`ACME-${i}`),`missing or reversed product code ACME-${i}`);
  assert.ok(all.includes('فاتورة معتمدة من مجموعة الهلب جروب'));assert.ok(!all.includes('ليست فاتورة'));
  assert.ok(all.includes('1.5'), 'pack size is not reversed');assert.ok(all.includes('1,234.50'));assert.ok(all.includes('-38'));assert.ok(all.includes('2,000.00'));assert.ok(all.includes('1,990.00'));assert.equal(d.record.invoiceNumber,1);assert.ok(!all.replace(/\s/g,'').includes(id));
