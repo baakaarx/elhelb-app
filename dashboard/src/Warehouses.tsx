@@ -146,14 +146,24 @@ export default function Warehouses({userId}:{userId:string}) {
         if(e instanceof ApiError && e.code==='REQUEST_CONFLICT') {
           throw new ApiError('رقم الحركة مستخدم لبيانات مختلفة. العملية المعلقة ما زالت محفوظة؛ راجع المسؤول ولا تسجلها مرة أخرى.',409,'REQUEST_CONFLICT');
         }
-        // The retry may be rejected while an earlier request is still in transit. Do not erase
-        // the original request or present the retry's rejection as proof it was never saved.
-        if(existing !== null && e instanceof ApiError && e.status>=400 && e.status<500 && ![401,403,408,429].includes(e.status)) {
-          throw new ApiError('لم نتأكد من نتيجة الحركة السابقة رغم رفض محاولة التأكيد. قد تصل أو تكون اتحفظت؛ راجع المسؤول ولا تسجلها مرة أخرى أو تمسح بيانات المتصفح.',0,'RETRY_RESULT_UNCERTAIN');
-        }
-        if(e instanceof ApiError && e.status>=400 && e.status<500 && ![401,403,408,429].includes(e.status)) {
+        // Even the first 4xx can be a proxy response while the original request is in flight.
+        // Release it only after a matching durable cancellation, or retain it for exact retry.
+        const rejection=e instanceof ApiError && e.status>=400 && e.status<500 && ![401,403,408,429].includes(e.status);
+        if(rejection && (existing===null || (e instanceof ApiError && e.code==='REQUEST_CANCELLED'))) {
+          let sealed=false;
+          try {
+            const confirmation=await postSaved<{ok?:unknown;state?:unknown;requestId?:unknown}>('/api/warehouse/settle-rejection',{id:operation.body.id});
+            sealed=confirmation?.ok===true && confirmation.state==='cancelled' && confirmation.requestId===operation.body.id;
+          } catch { /* no proof; keep the exact request */ }
+          if(!sealed) throw new ApiError('لم نتأكد من نتيجة الحركة. قد تكون اتحفظت أو تصل متأخرة؛ راجع المسؤول ولا تكررها أو تمسح بيانات المتصفح.',0,'RETRY_RESULT_UNCERTAIN');
           localStorage.removeItem(pendingKey);setPendingRaw(null);
-          if(e.code==='PRODUCT_CHANGED'){refreshVersion.current++;setNeedsRefresh(true);}
+          if(existing!==null){refreshVersion.current++;setNeedsRefresh(true);throw new ApiError('اتأكدنا إن الحركة اتوقفت قبل الحفظ. حدّث الأرصدة قبل تسجيل حركة أخرى.',409,'MOVEMENT_SAFELY_CANCELLED');}
+          if(e instanceof ApiError && e.code==='PRODUCT_CHANGED'){refreshVersion.current++;setNeedsRefresh(true);}
+          throw e;
+        }
+        // A rejection of a retry cannot settle an earlier request still in transit.
+        if(existing !== null && rejection) {
+          throw new ApiError('لم نتأكد من نتيجة الحركة السابقة رغم رفض محاولة التأكيد. قد تصل أو تكون اتحفظت؛ راجع المسؤول ولا تسجلها مرة أخرى أو تمسح بيانات المتصفح.',0,'RETRY_RESULT_UNCERTAIN');
         }
         throw e;
       }

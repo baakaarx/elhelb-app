@@ -199,6 +199,10 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS inventory_movements_time ON inventory_movements(created_at DESC);
       CREATE TABLE IF NOT EXISTS inventory_migrations (name TEXT PRIMARY KEY);
+      -- Permanent fence for rejected stock-item and movement requests.
+      CREATE TABLE IF NOT EXISTS cancelled_warehouse_requests_v1 (
+        id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS warehouse_item_requests_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, request_json TEXT NOT NULL, product_id TEXT NOT NULL
       );
