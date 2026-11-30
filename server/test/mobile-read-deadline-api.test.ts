@@ -13,8 +13,9 @@ const mocks:Record<string,string> = {
   './readDeadline':readFileSync(fileURLToPath(new URL('../../mobile/src/readDeadline.ts',import.meta.url)),'utf8').replace('30_000','15'),
 };
 const bundle=await build({entryPoints:[fileURLToPath(new URL('../../mobile/src/api.ts',import.meta.url))],bundle:true,platform:'node',format:'cjs',write:false,plugins:[{name:'mocks',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:a.path==='./readDeadline'?'ts':'js'}));}}]});
-function load(fetch:typeof globalThis.fetch){
-  const c:any={module:{exports:{}},exports:{},__token:'saved-token',fetch,setTimeout,clearTimeout,AbortController};c.globalThis=c;
+function load(fetch:typeof globalThis.fetch,shortenTimers=false){
+  const timer=shortenTimers?(callback:TimerHandler,delay?:number)=>setTimeout(callback,Math.min(delay??0,15)):setTimeout;
+  const c:any={module:{exports:{}},exports:{},__token:'saved-token',fetch,setTimeout:timer,clearTimeout,AbortController};c.globalThis=c;
   vm.runInNewContext(bundle.outputFiles[0].text,c);return c;
 }
 
@@ -37,6 +38,17 @@ test('a slow write is not aborted or automatically retried by the read deadline'
 test('a read with headers but a stalled body still times out',async()=>{
   const c=load(async()=>({ok:true,status:200,headers:new Headers({'content-type':'application/json'}),json:()=>new Promise(()=>{})} as unknown as Response));
   await assert.rejects(c.module.exports.get('/api/example'),(e:any)=>e.status===0);
+});
+
+test('logout clears the local token without waiting for a stalled server request',async()=>{
+  let init:RequestInit|undefined;
+  const c=load(async(_url,request)=>{init=request;return new Promise<Response>(()=>{});},true);
+  await c.module.exports.logout();
+  assert.equal(c.__token,null);
+  assert.equal(init?.method,'POST');
+  assert.equal((init?.headers as Record<string,string>)['X-Mandoub-Token'],'saved-token');
+  await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal((init?.signal as AbortSignal).aborted,true);
 });
 
 test('authenticated responses retain the server-verified expiry for offline access',async()=>{

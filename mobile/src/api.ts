@@ -183,8 +183,22 @@ export async function verifiedOwnerToken(owner: string): Promise<string> {
   if (result?.user?.id !== owner) throw new ApiError('البيانات المحفوظة تخص حسابًا آخر؛ لم تُرسل.', 401, 'SESSION_CHANGED');
   return token;
 }
-export async function logout() {
-  try { await post('/api/auth/logout', {}); } finally { await clearCurrentSession(); }
+export async function logout(): Promise<void> {
+  const token = await getToken();
+  await clearCurrentSession();
+  if (!token) return;
+  const headers = {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'X-Mandoub-Client': 'rep',
+    'X-Mandoub-Token': token,
+  };
+  void readWithDeadline(signal => fetch(`${API_BASE}/api/auth/logout`, {
+    method: 'POST',
+    headers,
+    body: '{}',
+    signal,
+  }), 5_000).catch(() => undefined);
 }
 export const shiftState = () => get<ShiftResponse>('/api/me/shift?snapshot=0');
 export async function startShift(consentVersion: string, location: { lat: number; lng: number; accuracy: number | null }, deviceId: string, deviceName?: string) {

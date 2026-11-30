@@ -139,14 +139,17 @@ function Root() {
   }, [field.refresh]);
 
   const completeLogout = useCallback(async (ownerId: string) => {
+    const offlineSession = await getOfflineSession();
+    const offlineToken = offlineSession?.user.id === ownerId ? offlineSession.token : null;
     await stopTracking().catch(() => { Alert.alert('تعذر تأكيد إيقاف الموقع', 'أوقف الموقع من إعدادات الهاتف وتحقق من توقفه.'); });
-    // If the phone is offline the server call can fail, but logout() still erases the local token.
-    try { await logout(); } catch { /* the next login remains available without a network call */ }
-    setUser(null);
+    try { await logout(); } catch { /* local logout must remain available offline */ }
     // Never erase work that arrived after the pre-logout check. Keep it owned and recoverable.
     await deactivateOutboxUser().catch(error => console.warn('[session] could not deactivate the outbox', error));
     await clearDeviceData().catch(error => console.warn('[session] could not clear device tracking state', error));
-    await clearOfflineSession(ownerId).catch(error => console.warn('[session] could not clear cached field data', error));
+    if (offlineToken) {
+      await clearOfflineSession(ownerId, offlineToken).catch(error => console.warn('[session] could not clear cached field data', error));
+    }
+    setUser(null);
   }, []);
 
   const requestLogout = useCallback(async (ownerId: string) => {
