@@ -450,3 +450,32 @@ test('five simultaneous sends of the same order create one order and one notice'
   assert.equal(Number(store.get("SELECT COUNT(*) AS n FROM audit_log WHERE action='order.notification' AND json_extract(metadata,'$.orderId')=?", id)?.n), 1);
   assert.ok(responses.every(r => r.body.order.id === id));
 });
+
+test('a misleading proxy 4xx after an order commit keeps the original identity and replays once',async()=>{
+ const input:OrderInput={id:randomUUID(),customerId:customerA,notes:'حفظ قبل رد وسيط خاطئ',send:true,lines:[{productId:urea,qty:1}]};
+ let saved:(OrderInput&{recordedAt:number})|undefined,removed=false;
+ const result=await deliverOrderSafely(input,{
+  async save(value){saved=value;},
+  async send(value){const committed=await client.post('/api/orders').set(repA.auth).send(value);assert.equal(committed.status,201,JSON.stringify(committed.body));throw Object.assign(new Error('proxy rejection'),{status:400});},
+  async remove(){removed=true;saved=undefined;},
+ });
+ assert.deepEqual(result,{status:'queued',reason:'confirmation'});assert.ok(saved);assert.equal(removed,false);
+ const replay=await client.post('/api/orders').set(repA.auth).send(saved);assert.equal(replay.status,200,JSON.stringify(replay.body));assert.equal(replay.body.duplicate,true);assert.equal(isConfirmedOrderResponse(saved,replay.body),true);
+ assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE id=?',input.id)?.c),1);
+});
+
+test('a genuine customer refusal stays saved until ownership is corrected and the same order is retried',async()=>{
+ const input:OrderInput={id:randomUUID(),customerId:customerB,notes:'إصلاح صلاحية العميل',send:true,lines:[{productId:urea,qty:1}]};
+ let saved:(OrderInput&{recordedAt:number})|undefined,removed=false;
+ const result=await deliverOrderSafely(input,{
+  async save(value){saved=value;},
+  async send(value){const r=await client.post('/api/orders').set(repA.auth).send(value);assert.equal(r.status,403);throw Object.assign(Error(r.body.error),{status:r.status});},
+  async remove(){removed=true;saved=undefined;},
+ });
+ assert.deepEqual(result,{status:'queued',reason:'confirmation'});assert.ok(saved);assert.equal(removed,false);
+ assert.equal(store.get('SELECT id FROM orders WHERE id=?',input.id),undefined);
+ const assigned=await client.post(`/api/customers/${customerB}/assign`).set(admin).send({repId:repA.id});assert.equal(assigned.status,200,JSON.stringify(assigned.body));
+ const retry=await client.post('/api/orders').set(repA.auth).send(saved);
+ assert.equal(retry.status,201,JSON.stringify(retry.body));assert.equal(isConfirmedOrderResponse(saved,retry.body),true);
+ assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE id=?',input.id)?.c),1);
+});

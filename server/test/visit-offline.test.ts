@@ -6,6 +6,9 @@ import { createApp } from '../src/app.js';
 import { tokenHash } from '../src/auth.js';
 import { AUTO_CLOSED_OUTCOME } from '../src/db.js';
 import { bookForToken } from './book.js';
+import { deliverVisitSafely } from '../../mobile/src/visitDelivery.js';
+import { confirmedCheckIn } from '../../mobile/src/actionConfirmation.js';
+import type { VisitInput } from '../../mobile/src/types.js';
 
 /**
  * A visit typed where there is no signal.
@@ -259,4 +262,19 @@ test('visit paging detects inserts, deletes and updates between pages', async ()
  const next=await client.get('/api/visits').query({offset:300,revision:first.body.revision}).set(auth(token));
  assert.equal(next.status,409); assert.equal(next.body.code,'VISITS_CHANGED');
  assert.equal((await client.get('/api/visits').query({offset:300}).set(auth(token))).status,200,'legacy offset remains available');
+});
+
+test('a gateway 4xx after visit check-in committed keeps the same visit for confirmation',async()=>{
+ const rep=await makeRep('proxy4xx');await openShiftSince(rep,HOUR);
+ const input:VisitInput={id:randomUUID(),customerId:bookForToken(store,rep.token,'عميل رد الوسيط'),purpose:'visit',notes:'',location:{lat:31.2,lng:29.9,accuracy:8}};
+ let saved:(VisitInput&{recordedAt:number})|undefined,removed=false;
+ const result=await deliverVisitSafely(input,{
+  async save(value){saved=value;},
+  async send(value){const r=await client.post('/api/visits/check-in').set(auth(rep.token)).send(value);assert.equal(r.status,201,JSON.stringify(r.body));assert.equal(confirmedCheckIn(value,r.body),true);throw Object.assign(Error('proxy rejection'),{status:400});},
+  async remove(){removed=true;saved=undefined;},
+ });
+ assert.deepEqual(result,{status:'queued',reason:'confirmation'});assert.ok(saved);assert.equal(removed,false);
+ const retry=await client.post('/api/visits/check-in').set(auth(rep.token)).send(saved);
+ assert.equal(retry.status,200,JSON.stringify(retry.body));assert.equal(retry.body.duplicate,true);assert.equal(confirmedCheckIn(saved,retry.body),true);
+ assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM visits WHERE id=?',input.id)?.c),1);
 });

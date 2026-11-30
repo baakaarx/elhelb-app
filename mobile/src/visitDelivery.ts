@@ -17,10 +17,9 @@ export async function deliverVisitSafely(visit: VisitInput, ops: {
     if (code === 'ACTION_CONFIRMATION_UNCERTAIN' || code === 'VISIT_ID_IN_USE') return { status:'queued', reason:'confirmation' };
     if (status === 401) return { status:'queued', reason:'session' };
     if (status === 0 || status === 408 || status === 429 || status >= 500) return { status:'queued', reason:'connection' };
-    // The server refused this initial attempt. Only permit editing after local removal succeeds.
-    try { await ops.remove(visit.id); }
-    catch { return { status:'queued', reason:'storage' }; }
-    throw error;
+    // A proxy can return a 4xx after accepting or forwarding the write. Do not discard the
+    // original ID and invite a second visit: replay can confirm it or hold it for review.
+    return { status:'queued', reason:'confirmation' };
   }
   try { await ops.remove(visit.id); }
   catch { return { status:'queued', reason:'storage' }; }

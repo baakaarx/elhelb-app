@@ -39,13 +39,14 @@ test('failed local save never sends; uncertain responses retain the exact id for
   }
 });
 
-test('a definitive rejection is reported, and a failed delete does not invite a duplicate', async () => {
-  const failure = Object.assign(new Error('invalid'), { status: 400 });
-  let removed = false;
-  await assert.rejects(deliverOrderSafely(order, {
-    async save() {}, async send() { throw failure; }, async remove() { removed = true; },
-  }), /invalid/);
-  assert.equal(removed, true);
+test('even a client-error response can be from a proxy after commit: keep the original order', async () => {
+  for (const status of [400,403,409,422]) {
+    let saved: (OrderInput & {recordedAt:number}) | undefined, removed = false;
+    const result=await deliverOrderSafely(order, {
+      async save(value) { saved=value; }, async send() { throw Object.assign(new Error('refused'), { status }); }, async remove() { removed = true; },
+    },123);
+    assert.deepEqual(result,{status:'queued',reason:'confirmation'});assert.deepEqual(saved,{...order,recordedAt:123});assert.equal(removed,false);
+  }
   const result = await deliverOrderSafely(order, {
     async save() {}, async send() {}, async remove() { throw new Error('storage unavailable'); },
   });
