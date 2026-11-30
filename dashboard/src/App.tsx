@@ -1004,7 +1004,7 @@ function Account({ user, overview, onDeleted }: { user: User; overview: Overview
                 : <span className="muted">مدة الاحتفاظ غير متاحة حاليًا.</span>}
             </li>
             <li>المسافات تقديرية لأغراض المتابعة، ولا تُستخدم كأساس وحيد للرواتب أو البدلات.</li>
-            <li>كل عملية حساسة (بدء وردية، إنهاء زيارة، إيقاف حساب، تنزيل تقرير) تُسجل في سجل تدقيق.</li>
+            <li>العمليات الحساسة تُسجل في سجل تدقيق بلا حذف تلقائي، وقد يتضمن إحداثيات بدء الوردية ومعرّف الجهاز وبيانات أخرى. راجع سياسة الخصوصية وإعدادات الحماية.</li>
           </ul>
           <p className="muted small">المنطقة الزمنية: {overview?.timezone ?? 'Africa/Cairo'} · إصدار الموافقة: 1.0</p>
           <p><a className="btn ghost sm" href="/privacy" target="_blank" rel="noreferrer">سياسة الخصوصية المنشورة (رابط عام)</a></p>

@@ -28,6 +28,9 @@ test('report delete index upgrades retained legacy history without failing on ma
    assert.ok(store.get('SELECT 1 FROM report_deletion_guards WHERE action=? AND id_digest=?','report.delete',digest(quickId)));
    assert.equal(store.get('SELECT COUNT(*) AS n FROM report_deletion_guards')?.n,2);
    store.cleanup(365);
+   assert.ok(store.get(sql,'daily_report.delete','old-id'),'cleanup retains audit');
+   // Simulate a historical deletion by an older server; guards remain independent.
+   store.run("DELETE FROM audit_log WHERE action='daily_report.delete' AND json_valid(metadata) AND json_extract(metadata,'$.reportId')=?",'old-id');
    assert.equal(store.get(sql,'daily_report.delete','old-id'),undefined);
    assert.ok(store.get('SELECT 1 FROM report_deletion_guards WHERE action=? AND id_digest=?','daily_report.delete',digest('old-id')));
   }finally{store.close();}

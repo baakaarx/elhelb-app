@@ -103,7 +103,7 @@ test('deleted reports do not reappear when a saved phone request is replayed',as
  assert.equal((await client.post('/api/daily-reports').set(actor.auth).send(daily())).status,201);
 });
 
-test('office-deleted reports stay deleted after audit retention removes the delete records',async()=>{
+test('office-deleted reports stay deleted even if old audit delete records are absent',async()=>{
  const actor=await makeRep(),q=quick(),d=daily();
  for(const [path,body,action] of [['reports',q,'report.delete'],['daily-reports',d,'daily_report.delete']] as const){
   assert.equal((await client.post(`/api/${path}`).set(actor.auth).send(body)).status,201);
@@ -112,6 +112,9 @@ test('office-deleted reports stay deleted after audit retention removes the dele
  }
  store.cleanup(365);
  for(const [path,body,action,table] of [['reports',q,'report.delete','reports'],['daily-reports',d,'daily_report.delete','daily_reports']] as const){
+  assert.ok(store.get("SELECT id FROM audit_log WHERE action=? AND json_valid(metadata) AND json_extract(metadata,'$.reportId')=?",action,body.id),'cleanup preserves audit');
+  // Simulate history deleted by an older version; the separate guard must still work.
+  store.run("DELETE FROM audit_log WHERE action=? AND json_valid(metadata) AND json_extract(metadata,'$.reportId')=?",action,body.id);
   assert.equal(store.get("SELECT id FROM audit_log WHERE action=? AND json_valid(metadata) AND json_extract(metadata,'$.reportId')=?",action,body.id),undefined);
   const replies=await Promise.all(Array.from({length:5},()=>client.post(`/api/${path}`).set(actor.auth).send(body)));
   assert.ok(replies.every(r=>r.status===409 && r.body.code==='REPORT_DELETED'));
