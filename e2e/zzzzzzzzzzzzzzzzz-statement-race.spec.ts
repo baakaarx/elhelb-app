@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { submitLogin } from './helpers';
+import {selectSalesOption,submitLogin} from './helpers';
 import { E2E_ADMIN } from './fixtures';
 
 test('وصول طلبية لا يلغي حساب العميل وهو في طريقه من السيرفر',async({page})=>{
@@ -15,7 +15,7 @@ test('وصول طلبية لا يلغي حساب العميل وهو في طري
  const customer=(await post('/api/customers',{name:`عميل سباق الحساب ${suffix}`,repId:rep.id})).customer;
  const session=await post('/api/auth/login',{email,password},{} as typeof headers);
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(customer.id);
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',customer.id,'العميل لمراجعة الحساب',customer.id);
  let release!:()=>void,started!:()=>void;
  const gate=new Promise<void>(r=>release=r),waiting=new Promise<void>(r=>started=r);
  await page.route('**/api/sales/statement/**',async route=>{const response=await route.fetch();started();await gate;await route.fulfill({response});});

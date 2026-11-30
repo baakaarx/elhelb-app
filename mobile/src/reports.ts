@@ -8,6 +8,7 @@ import { createReplayBackoff } from './replayBackoff';
 import { deliverOrderSafely, type OrderDelivery } from './orderDelivery';
 import { deliverReportSafely, type ReportDelivery } from './reportDelivery';
 import { deliverVisitSafely, type VisitDelivery } from './visitDelivery';
+import { deliverCheckoutSafely, type CheckoutDelivery } from './checkoutDelivery';
 import { getActiveUserId, getOutboxOwner, getGpsSaveWarning, hasActiveOfflineSession, setGpsSaveWarning, setActiveUserId } from './storage';
 import type { DailyReportInput, GeoPoint, OutboxItem, ReportInput, VisitInput } from './types';
 
@@ -111,7 +112,7 @@ export interface FlushResult {
   blockedByOwner?: boolean;
 }
 
-const runOutbox = createOutboxRunner<FlushResult | OrderDelivery | ReportDelivery | VisitDelivery>();
+const runOutbox = createOutboxRunner<FlushResult | OrderDelivery | ReportDelivery | VisitDelivery | CheckoutDelivery>();
 const replayBackoff = createReplayBackoff();
 
 /** Persist a visit before sending and serialize the first attempt with this runtime's replay. */
@@ -129,6 +130,26 @@ export function sendVisitWithOutbox(visit: VisitInput, userId: string): Promise<
       remove: id => queue.remove(id),
     }, recordedAt);
   }) as Promise<VisitDelivery>;
+}
+
+/** Preserve a checkout before sending and serialize it with this runtime's outbox replay. */
+export function sendCheckoutWithOutbox(visitId: string, body: CheckOutBody & { requestId: string; requestCapturedAt: number }, userId: string): Promise<CheckoutDelivery> {
+  return runOutbox(`checkout:${visitId}`, async () => {
+    const queue = await outbox();
+    const items = await queue.listForReplay(0);
+    if (items.some(item => item.key === `checkout:${visitId}`)) throw new Error('نتيجة الزيارة محفوظة بالفعل وتنتظر المزامنة؛ لا تكررها.');
+    const pendingCheckIn = items.some(item => {
+      if (item.kind !== 'visit-checkin') return false;
+      try { const value = JSON.parse(item.payload); return !value || typeof value.id !== 'string' || !value.id.trim() || value.id === visitId; }
+      catch { return true; }
+    });
+    return deliverCheckoutSafely(visitId, body, {
+      save: (id, value) => enqueueVisitCheckOut(id, value, userId),
+      send: async (id, value) => checkOutVisit(id, value, await verifiedOwnerToken(userId)),
+      remove: key => queue.remove(key),
+      reject: key => queue.reject(key),
+    }, pendingCheckIn);
+  }) as Promise<CheckoutDelivery>;
 }
 
 /** Serialize initial report sends with replay; ownership is verified before any upload. */

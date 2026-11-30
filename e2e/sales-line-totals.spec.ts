@@ -13,7 +13,7 @@ test('الفاتورة توضح وحدة الصنف وحجمه وتنبه لتك
  const sackId=(await send('/api/warehouse/stock-items',{id:randomUUID(),warehouseId:warehouse.id,product:{name:`سماد حساب سطور ${Date.now()}`,category:'other',unit:'شكارة',unitSize:'٥٠ كجم'},qty:500})).productId;
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByRole('button',{name:'تسجيل فاتورة',exact:true}).click();
  const form=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
- await form.getByRole('combobox',{name:'العميل',exact:true}).selectOption(customer.id);await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(warehouse.id);await form.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption('none');
+ await selectSalesOption(page,'تصفية أسماء المشترين للفاتورة',customer.id,'العميل',customer.id);await selectSalesOption(page,'تصفية أماكن التخزين',warehouse.id,'المخزن',warehouse.id);await form.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption('none');
  for(const [index,qty] of ['100','5','10','200'].entries()){
   if(index) await form.getByRole('button',{name:'إضافة صنف'}).click();
   const lineNumber=(index+1).toLocaleString('ar-EG');

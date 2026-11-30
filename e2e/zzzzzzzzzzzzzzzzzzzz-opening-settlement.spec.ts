@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
-import {submitLogin} from './helpers';
+import {selectSalesOption,submitLogin} from './helpers';
 import {E2E_ADMIN} from './fixtures';
 
 async function setup(page:Page){
@@ -9,7 +9,7 @@ async function setup(page:Page){
  const user=(await (await page.request.get('/api/auth/me',{headers})).json()).user;
  const created=await page.request.post('/api/customers',{headers,data:{name:`عميل حماية الرصيد ${randomUUID()}`}});expect(created.status()).toBe(201);const customer=(await created.json()).customer;
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByText('تسجيل مديونية قديمة').click();
- await page.getByRole('combobox',{name:'العميل للمديونية القديمة'}).selectOption(customer.id);
+ await selectSalesOption(page,'تصفية أسماء المشترين للرصيد السابق',customer.id,'العميل للمديونية القديمة',customer.id);
  await page.getByRole('textbox',{name:'الرصيد القديم (ج.م)'}).fill('50');await page.getByRole('button',{name:'مراجعة المديونية'}).click();
  return {headers,user,customer};
 }

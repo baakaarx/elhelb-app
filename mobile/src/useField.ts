@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
-import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift, checkOutVisit } from './api';
-import { sendOrderWithOutbox, sendVisitWithOutbox, enqueueVisitCheckOut, flushOutbox, outboxOwnerStatus, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
+import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift } from './api';
+import { sendOrderWithOutbox, sendVisitWithOutbox, sendCheckoutWithOutbox, flushOutbox, outboxOwnerStatus, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
 import { hasBackgroundPermission, hasForegroundPermission, isBackgroundTracking, requestPermissions, startTracking, stopTracking, randomUUID } from './tracking';
 import { captureOnce, locationIssueMessage } from './location';
 import { confirmShiftState, requireOwnedShift } from './shiftReconciliation';
-import { shouldQueue } from './retry';
 import { getDeviceId, getDeviceName } from './device';
 import { getActiveShift, getOfflineFieldCache, updateOfflineFieldCache } from './storage';
 import type { Customer, OrderInput, Product, RepSummary, User, Visit, VisitInput } from './types';
@@ -541,41 +540,35 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   }, [refresh, user?.id, onSessionExpired]);
 
   const checkOut = useCallback(async (id: string, input: CheckOutInput) => {
+    const generation = getSessionGeneration();
+    const isCurrent = () => mounted.current && currentUserId.current === user?.id && getSessionGeneration() === generation;
     setBusy(true); setError('');
     try {
+      if (!user?.id) throw new Error('انتهت الجلسة؛ سجّل الدخول قبل إنهاء الزيارة.');
       const requestCapturedAt = Date.now();
-      const requestBody = { ...input, requestId: randomUUID(), requestCapturedAt };
-      const local = user?.id ? await queuedVisitState(user.id) : {starts:[],finished:[]};
-      if (local.finished.includes(id)) throw new Error('نتيجة الزيارة محفوظة بالفعل وتنتظر المزامنة؛ لا تكررها.');
-      if (local.starts.some(v => v.id === id)) {
-        await enqueueVisitCheckOut(id, { ...requestBody, recordedAt: requestCapturedAt }, user?.id);
-        await refreshQueuedVisits();
-        setOfflineNotice('نتيجة الزيارة محفوظة على الهاتف وتنتظر مزامنة بداية الزيارة. لا تكررها.');
-        const result = await flushOutbox(user?.id).catch(() => null);
+      const result = await sendCheckoutWithOutbox(id, { ...input, requestId: randomUUID(), requestCapturedAt }, user.id);
+      if (!isCurrent()) return;
+      if (result.status === 'queued') {
+        // Never reopen a fresh form just because a read after a successful save failed.
         await refreshQueuedVisits().catch(() => undefined);
-        if (result && mounted.current) { setPending(result.pending); setSyncNotice(result.notice ?? ''); }
-        if (result?.pendingVisits === 0) await refresh();
-        return;
-      }
-      try {
-        await checkOutVisit(id, requestBody);
-      } catch (e) {
-        if (!shouldQueue(e)) throw e;
-        await enqueueVisitCheckOut(id, { ...requestBody, recordedAt: requestCapturedAt }, user?.id);
-        await refreshQueuedVisits();
-        setOfflineNotice('نتيجة الزيارة محفوظة على الهاتف ولم نتأكد من وصولها. سيحاول التطبيق مزامنتها أثناء فتحه؛ لا تكررها.');
-        const result = await flushOutbox(user?.id).catch(() => null);
-        if (result && mounted.current) {
-          setPending(result.pending);
-          setSyncNotice(result.notice ?? '');
-          setOfflineNotice(pendingVisitNotice(result.pendingVisits, result.pendingOrders));
-        }
+        if (!isCurrent()) return;
+        setPending(value => value + 1);
+        setOfflineNotice(result.reason === 'dependency'
+          ? 'نتيجة الزيارة محفوظة على الهاتف وتنتظر مزامنة بداية الزيارة. لا تكررها.'
+          : result.reason === 'session'
+            ? 'نتيجة الزيارة محفوظة على الهاتف لكن الجلسة انتهت؛ سجّل بنفس الحساب لمزامنتها، ولا تكررها.'
+            : result.reason === 'rejected'
+              ? `نتيجة الزيارة محفوظة على الهاتف لكن الرد لم يقبلها: ${result.detail || 'راجع المكتب'}؛ لا تكررها وراجع المكتب.`
+              : result.reason === 'storage' || result.reason === 'confirmation'
+                ? 'نتيجة الزيارة محفوظة لكن تعذر التأكد من وصولها أو تحديث المزامنة؛ راجع المكتب ولا تكررها.'
+                : 'نتيجة الزيارة محفوظة على الهاتف ولم نتأكد من وصولها. سيحاول التطبيق مزامنتها أثناء فتحه؛ لا تكررها.');
+        if (result.reason === 'session') onSessionExpired();
         return;
       }
       await refresh();
-    } catch (e) { setError((e as Error).message); throw e; }
-    finally { setBusy(false); }
-  }, [refresh, user?.id, refreshQueuedVisits]);
+    } catch (e) { if (isCurrent()) setError((e as Error).message); throw e; }
+    finally { if (isCurrent()) setBusy(false); }
+  }, [refresh, user?.id, refreshQueuedVisits, onSessionExpired]);
 
   return {
     summary, visits, queuedVisits, pending, loading, busy, trackingActive, syncNotice, gpsSaveNotice, acknowledgeGpsNotice, offlineNotice, backgroundNotice, error,

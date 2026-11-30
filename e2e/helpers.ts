@@ -34,6 +34,11 @@ export async function selectSalesOption(
   selectLabel: string,
   option: string | { label: string },
 ) {
-  await page.getByLabel(searchLabel).fill(query);
-  await page.getByRole('combobox', { name: selectLabel, exact: true }).selectOption(option);
+  const search = page.getByLabel(searchLabel);
+  await search.fill(query);
+  // The invoice and receipt forms both contain a customer select.
+  const scope = searchLabel === 'تصفية أسماء المشترين للفاتورة'
+    ? page.locator('form').filter({ has: search })
+    : page;
+  await scope.getByRole('combobox', { name: selectLabel, exact: true }).selectOption(option);
 }

@@ -49,7 +49,7 @@ test('رحلة طلبية الزيارة حتى الفاتورة والخصم م
  await card.getByRole('button',{name:'تسجيل فاتورة للطلبية'}).click();
  const form=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
  await expect(form.getByRole('combobox',{name:'نوع الفاتورة'})).toHaveValue('order');await expect(form.getByRole('combobox',{name:'الطلبية',exact:true})).toHaveValue(order.id);
- await expect(form).toContainText(recommendation);await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(first.id);
+ await expect(form).toContainText(recommendation);await selectSalesOption(page,'تصفية أماكن التخزين',first.id,'المخزن',first.id);
  await selectSalesOption(page,'تصفية الأصناف للسطر ١',productA,'الصنف ١',productA);await form.getByRole('textbox',{name:'الكمية',exact:true}).first().fill('3');await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).first().fill('10');
  await form.getByRole('button',{name:'إضافة صنف'}).click();await selectSalesOption(page,'تصفية الأصناف للسطر ٢',productB,'الصنف ٢',productB);await form.getByRole('textbox',{name:'الكمية',exact:true}).nth(1).fill('8');await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).nth(1).fill('20');await form.getByRole('textbox',{name:'المدفوع دلوقتي (ج.م)'}).fill('0');
  const readStock=async(id:string)=>{const r=await page.request.get(`/api/warehouse/stock?warehouseId=${id}`,{headers});return (await r.json()).stock;};
