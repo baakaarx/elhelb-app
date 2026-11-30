@@ -3013,12 +3013,11 @@ export function createApp(overrides: Partial<Config> = {}) {
     const today = localDate(config.timezone);
     const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : today;
     const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : from;
-    try {
-      dayBounds(from, config.timezone); dayBounds(to, config.timezone);
-      if (to < from) { res.status(400).json({ error: 'تاريخ النهاية قبل البداية.' }); return; }
-      if (rangeTooLong(from, to)) { res.status(400).json(RANGE_ERROR); return; }
-      sendXlsx(res, `elhelb-kpis-${from}_${to}.xlsx`, 'مؤشرات الأداء', KPI_HEADER, kpiExportRows(from, to), KPI_WIDTHS);
-    } catch { res.status(400).json({ error: 'نطاق التواريخ غير صحيح.' }); }
+    try { dayBounds(from, config.timezone); dayBounds(to, config.timezone); }
+    catch { res.status(400).json({ error: 'نطاق التواريخ غير صحيح.' }); return; }
+    if (to < from) { res.status(400).json({ error: 'تاريخ النهاية قبل البداية.' }); return; }
+    if (rangeTooLong(from, to)) { res.status(400).json(RANGE_ERROR); return; }
+    sendXlsx(res, `elhelb-kpis-${from}_${to}.xlsx`, 'مؤشرات الأداء', KPI_HEADER, kpiExportRows(from, to), KPI_WIDTHS);
   });
   /**
    * The two registers the dashboard shows but could not export.
@@ -3069,8 +3068,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (rangeTooLong(from, to)) { res.status(400).json(RANGE_ERROR); return; }
     const table = build(from, to);
     if (name.endsWith('.xlsx')) {
-      try { sendXlsx(res, `elhelb-${name.replace('.xlsx', '')}-${from}_${to}.xlsx`, 'السجل', table.header, table.rows as CellValue[][], table.widths ?? table.header.map(() => 16)); }
-      catch { res.status(400).json({ error: 'نطاق التواريخ غير صحيح.' }); }
+      sendXlsx(res, `elhelb-${name.replace('.xlsx', '')}-${from}_${to}.xlsx`, 'السجل', table.header, table.rows as CellValue[][], table.widths ?? table.header.map(() => 16));
       return;
     }
     sendCsv(res, `elhelb-${name.replace('.csv', '')}-${from}_${to}.csv`, table.header, table.rows);
@@ -3111,13 +3109,28 @@ export function createApp(overrides: Partial<Config> = {}) {
     const end = dayBounds(to, config.timezone).end;
     return { from, to, start, end };
   }
+  function checkedMonthBounds(month: string, res: express.Response) {
+    try { return monthBounds(month); }
+    catch (error) {
+      // Only date-validation failures are client errors; never return a raw exception message.
+      const reason = error instanceof Error ? error.message : '';
+      const messages: Record<string, string> = {
+        'الشهر بصيغة YYYY-MM': 'الشهر بصيغة YYYY-MM',
+        'الشهر غير صحيح': 'الشهر غير صحيح',
+        'Invalid date': 'الشهر غير صحيح',
+        'Invalid day': 'الشهر غير صحيح',
+        'This calendar day does not exist in the configured timezone': 'الشهر غير صحيح',
+      };
+      if (Object.prototype.hasOwnProperty.call(messages, reason)) { res.status(400).json({ error: messages[reason] }); return null; }
+      throw error;
+    }
+  }
   app.get('/api/monthly', adminOnly, (req, res) => {
     const month = typeof req.query.month === 'string' ? req.query.month : localDate(config.timezone).slice(0, 7);
-    try {
-      const { from, to } = monthBounds(month);
-      const rows = byActivity(kpiRowsFor(from, to));
-      res.json({ month, from, to, timezone: config.timezone, rows });
-    } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+    const bounds = checkedMonthBounds(month, res); if (!bounds) return;
+    const { from, to } = bounds;
+    const rows = byActivity(kpiRowsFor(from, to));
+    res.json({ month, from, to, timezone: config.timezone, rows });
   });
   const MONTHLY_HEADER = ['المهندس', 'المنطقة', 'الشهر', 'عدد الزيارات', 'مكتملة', 'متوسط الزيارة (دقيقة)', 'المسافة (كم)', 'التقارير الميدانية', 'التقارير اليومية', 'مبالغ ميدانية قديمة غير محاسبية (ج.م)'];
   const MONTHLY_WIDTHS = [26, 18, 10, 12, 10, 16, 12, 14, 14, 14];
@@ -3129,17 +3142,15 @@ export function createApp(overrides: Partial<Config> = {}) {
   }
   app.get('/api/monthly.csv', adminOnly, (req, res) => {
     const month = typeof req.query.month === 'string' ? req.query.month : localDate(config.timezone).slice(0, 7);
-    try {
-      const { from, to } = monthBounds(month);
-      sendCsv(res, `elhelb-monthly-${month}.csv`, MONTHLY_HEADER, monthlyExportRows(month, from, to));
-    } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+    const bounds = checkedMonthBounds(month, res); if (!bounds) return;
+    const { from, to } = bounds;
+    sendCsv(res, `elhelb-monthly-${month}.csv`, MONTHLY_HEADER, monthlyExportRows(month, from, to));
   });
   app.get('/api/monthly.xlsx', adminOnly, (req, res) => {
     const month = typeof req.query.month === 'string' ? req.query.month : localDate(config.timezone).slice(0, 7);
-    try {
-      const { from, to } = monthBounds(month);
-      sendXlsx(res, `elhelb-monthly-${month}.xlsx`, `سجل ${month}`, MONTHLY_HEADER, monthlyExportRows(month, from, to), MONTHLY_WIDTHS);
-    } catch (e) { res.status(400).json({ error: (e as Error).message }); }
+    const bounds = checkedMonthBounds(month, res); if (!bounds) return;
+    const { from, to } = bounds;
+    sendXlsx(res, `elhelb-monthly-${month}.xlsx`, `سجل ${month}`, MONTHLY_HEADER, monthlyExportRows(month, from, to), MONTHLY_WIDTHS);
   });
   // ---- Reports: the second core feature of the rep app ----
   // Check inside the insertion transaction. The guard outlives audit retention, and the audit
