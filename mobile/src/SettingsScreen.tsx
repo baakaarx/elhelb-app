@@ -173,6 +173,7 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
             ? 'فيه بيانات محفوظة على جهازك لم نتأكد من وصولها للسيرفر. التطبيق يحاول مزامنتها أثناء فتحه؛ لو السيرفر رفض بيانات، هتظهر رسالة بالمشكلة.'
             : 'لا توجد بيانات في قائمة المزامنة على الجهاز. التطبيق يفحص المزامنة كل ١٥ ثانية أثناء فتحه.'}
         </Body>
+        <Body muted>يمكن مزامنة الزيارة ونتيجتها والطلبية حتى ٧ أيام (١٦٨ ساعة) من وقت تسجيل كل منها. يجب أن يكون وقت بداية الزيارة داخل وردية مسجلة؛ إغلاق الوردية تلقائيًا أو انتهاء الجلسة لا يتغير بهذه المدة. إذا انتهت الجلسة، اتصل وسجّل الدخول بنفس الحساب؛ والبيانات المرفوضة تظل على الهاتف للمراجعة.</Body>
         {field.gpsSaveNotice ? <><Text accessibilityRole="alert">{field.gpsSaveNotice}</Text><Button variant="ghost" label="فهمت أن المسار قد يكون ناقصًا" onPress={() => void field.acknowledgeGpsNotice()} /></> : null}
         <Row style={{ gap: space.sm }}>
           <Button style={{ flex: 1 }} variant="soft" label={syncing ? 'جارٍ المزامنة…' : 'مزامنة الآن'} loading={syncing} onPress={async () => {

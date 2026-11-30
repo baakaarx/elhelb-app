@@ -195,8 +195,8 @@ const closeVisit = z.object({
 }).refine(data => (data.requestId === undefined) === (data.requestCapturedAt === undefined), 'بيانات تأكيد الإنهاء غير مكتملة.')
   .refine(data => data.requestId === undefined || data.recordedAt === undefined || data.recordedAt === data.requestCapturedAt, 'وقت الإنهاء لا يطابق الطلب الأصلي.');
 
-/** How far back a visit typed with no signal may still be accepted. */
-const OFFLINE_WINDOW_MS = 24 * 3600000;
+/** Maximum age of a queued visit, visit result or sent order: seven elapsed days. */
+const OFFLINE_WINDOW_MS = 7 * 24 * 3600000;
 
 /**
  * The order the field agrees, priced by the office.
@@ -2036,7 +2036,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       const insideShift = store.get('SELECT id FROM shifts WHERE user_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY started_at DESC LIMIT 1',
         res.locals.user.id, at, at);
       const reason = at > now + 60000 ? 'الوقت المرسل في المستقبل.'
-        : at < now - OFFLINE_WINDOW_MS ? 'الزيارة أقدم من ٢٤ ساعة، مش ممكن تتسجل بأثر رجعي.'
+        : at < now - OFFLINE_WINDOW_MS ? 'الزيارة أقدم من ٧ أيام، مش ممكن تتسجل بأثر رجعي.'
         : !insideShift ? 'مفيش وردية مسجلة في الوقت ده.'
         : '';
       if (reason) { res.status(422).json({ error: `الزيارة المتأخرة مرفوضة: ${reason}`, code: 'OFFLINE_VISIT_REJECTED' }); return; }
@@ -2181,7 +2181,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (late.recordedAt !== undefined) {
         const at = Number(late.recordedAt);
         const reason = at > now + 60000 ? 'الوقت المرسل في المستقبل.'
-          : at < now - OFFLINE_WINDOW_MS ? 'الإنهاء أقدم من ٢٤ ساعة، مش ممكن يتسجل بأثر رجعي.'
+          : at < now - OFFLINE_WINDOW_MS ? 'الإنهاء أقدم من ٧ أيام، مش ممكن يتسجل بأثر رجعي.'
           : at < Number(visit.checkedInAt) - 60000 ? 'وقت الإنهاء قبل وقت الزيارة.'
           : '';
         if (reason) { res.status(422).json({ error: `الإنهاء المتأخر مرفوض: ${reason}`, code: 'OFFLINE_VISIT_REJECTED' }); return; }
@@ -2221,7 +2221,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (data.recordedAt !== undefined) {
       const at = Number(data.recordedAt);
       const reason = at > now + 60000 ? 'الوقت المرسل في المستقبل.'
-        : at < now - OFFLINE_WINDOW_MS ? 'الإنهاء أقدم من ٢٤ ساعة، مش ممكن يتسجل بأثر رجعي.'
+        : at < now - OFFLINE_WINDOW_MS ? 'الإنهاء أقدم من ٧ أيام، مش ممكن يتسجل بأثر رجعي.'
         : at < Number(visit.checkedInAt) - 60000 ? 'وقت الإنهاء قبل وقت الزيارة.'
         : '';
       if (reason) { res.status(422).json({ error: `الإنهاء المتأخر مرفوض: ${reason}`, code: 'OFFLINE_VISIT_REJECTED' }); return; }
@@ -2350,9 +2350,9 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (data.recordedAt !== undefined) {
         const at = Number(data.recordedAt);
         // No shift check here, on purpose: an order agreed by phone from the road never opened a
-        // visit and must not need one — only the «he is inventing last week» guard applies.
+        // visit and must not need one — only the seven-day timestamp guard applies.
         const reason = at > now + 60000 ? 'الوقت المرسل في المستقبل.'
-          : at < now - OFFLINE_WINDOW_MS ? 'الطلبية أقدم من ٢٤ ساعة، مش ممكن تتبعت بأثر رجعي.' : '';
+          : at < now - OFFLINE_WINDOW_MS ? 'الطلبية أقدم من ٧ أيام، مش ممكن تتبعت بأثر رجعي.' : '';
         if (reason) { res.status(422).json({ error: `الطلبية المتأخرة مرفوضة: ${reason}`, code: 'OFFLINE_ORDER_REJECTED' }); return; }
         sentAt = at; offline = true;
       } else sentAt = now;
@@ -2440,7 +2440,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (parsed.data.recordedAt !== undefined) {
       const at = Number(parsed.data.recordedAt);
       const reason = at > now + 60000 ? 'الوقت المرسل في المستقبل.'
-        : at < now - OFFLINE_WINDOW_MS ? 'الطلبية أقدم من ٢٤ ساعة، مش ممكن تتبعت بأثر رجعي.' : '';
+        : at < now - OFFLINE_WINDOW_MS ? 'الطلبية أقدم من ٧ أيام، مش ممكن تتبعت بأثر رجعي.' : '';
       if (reason) { res.status(422).json({ error: `الطلبية المتأخرة مرفوضة: ${reason}`, code: 'OFFLINE_ORDER_REJECTED' }); return; }
       sentAt = at; offline = true;
     }

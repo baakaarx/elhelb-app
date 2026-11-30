@@ -7,8 +7,10 @@ import { tokenHash } from '../src/auth.js';
 import { AUTO_CLOSED_OUTCOME } from '../src/db.js';
 import { bookForToken } from './book.js';
 import { deliverVisitSafely } from '../../mobile/src/visitDelivery.js';
-import { confirmedCheckIn } from '../../mobile/src/actionConfirmation.js';
-import type { VisitInput } from '../../mobile/src/types.js';
+import { confirmedCheckIn, confirmedCheckOut } from '../../mobile/src/actionConfirmation.js';
+import { isConfirmedOrderResponse } from '../../mobile/src/orderDelivery.js';
+import { replayOutboxActions } from '../../mobile/src/outboxReplay.js';
+import type { OutboxItem, VisitInput } from '../../mobile/src/types.js';
 
 /**
  * A visit typed where there is no signal.
@@ -19,7 +21,7 @@ import type { VisitInput } from '../../mobile/src/types.js';
  *
  * The phone now keeps the visit and sends it when the signal returns, naming the moment it was
  * recorded. The server accepts that moment only inside one of the engineer's own shifts and only
- * within a day, and marks the row so a replayed visit is never mistaken for a live one.
+ * within seven days, and marks the row so a replayed visit is never mistaken for a live one.
  */
 const config = {
   dbPath: ':memory:', production: false, retentionDays: 365, timezone: 'Africa/Cairo',
@@ -110,10 +112,10 @@ test('a replayed visit is refused outside the shift it claims', async () => {
 
 test('a replayed visit is refused when the phone held it too long', async () => {
   const rep = await makeRep('stale');
-  await openShiftSince(rep, 30 * HOUR);
-  const res = await checkIn(rep.token, { id: randomUUID(), customerName: 'مزرعة قديمة', location: { lat: 31.2, lng: 29.9, accuracy: 8 }, recordedAt: Date.now() - 25 * HOUR });
+  await openShiftSince(rep, 9 * 24 * HOUR);
+  const res = await checkIn(rep.token, { id: randomUUID(), customerName: 'مزرعة قديمة', location: { lat: 31.2, lng: 29.9, accuracy: 8 }, recordedAt: Date.now() - 8 * 24 * HOUR });
   assert.equal(res.status, 422);
-  assert.match(String(res.body.error), /٢٤ ساعة/);
+  assert.match(String(res.body.error), /٧ أيام/);
 });
 
 test('a replayed visit cannot claim the future', async () => {
@@ -277,4 +279,70 @@ test('a gateway 4xx after visit check-in committed keeps the same visit for conf
  const retry=await client.post('/api/visits/check-in').set(auth(rep.token)).send(saved);
  assert.equal(retry.status,200,JSON.stringify(retry.body));assert.equal(retry.body.duplicate,true);assert.equal(confirmedCheckIn(saved,retry.body),true);
  assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM visits WHERE id=?',input.id)?.c),1);
+});
+
+test('seven-day boundary for visit start and normal result preserves identity and times',async()=>{
+ const rep=await makeRep('week-boundary');await openShiftSince(rep,9*24*HOUR);
+ const realNow=Date.now,now=realNow(),at=now-7*24*HOUR;Date.now=()=>now;
+ try{
+  const rejectedId=randomUUID();
+  const old=await checkIn(rep.token,{id:rejectedId,customerName:'زيارة أقدم من أسبوع',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:at-1});
+  assert.equal(old.status,422,JSON.stringify(old.body));assert.equal(old.body.code,'OFFLINE_VISIT_REJECTED');assert.match(old.body.error,/٧ أيام/);
+  assert.equal(store.get('SELECT id FROM visits WHERE id=?',rejectedId),undefined);
+  const id=randomUUID(),body={id,customerName:'زيارة حد الأسبوع',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:at};
+  const start=await checkIn(rep.token,body);assert.equal(start.status,201,JSON.stringify(start.body));assert.equal(start.body.visit.checkedInAt,at);assert.equal(start.body.visit.recordedOffline,true);
+  const outcome={outcome:'نتيجة الأسبوع',notes:'',amount:null,location:null,recordedAt:at};
+  const tooOld=await visit(rep.token,id,{...outcome,recordedAt:at-1});assert.equal(tooOld.status,422);assert.match(tooOld.body.error,/٧ أيام/);
+  const result=await visit(rep.token,id,outcome);assert.equal(result.status,200,JSON.stringify(result.body));assert.equal(result.body.visit.checkedOutAt,at);
+  Date.now=()=>now+10000;
+  const repeatedStart=await checkIn(rep.token,body);assert.equal(repeatedStart.status,200);assert.equal(repeatedStart.body.duplicate,true);
+  const repeatedResult=await visit(rep.token,id,outcome);assert.equal(repeatedResult.status,200);assert.equal(repeatedResult.body.duplicate,true);
+  assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM visits WHERE id=?',id)?.c),1);
+ }finally{Date.now=realNow;}
+});
+
+test('a late result for an auto-closed visit accepts seven days, but rejects one millisecond older',async()=>{
+ const rep=await makeRep('week-late');await openShiftSince(rep,9*24*HOUR);
+ const realNow=Date.now,now=realNow(),at=now-7*24*HOUR;Date.now=()=>now;
+ try{
+  const live=randomUUID();assert.equal((await checkIn(rep.token,{id:live,customerName:'زيارة جارية عند المزامنة',location:{lat:31.2,lng:29.9,accuracy:8}})).status,201);
+  const id=randomUUID();const started=await checkIn(rep.token,{id,customerName:'زيارة متأخرة أسبوع',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:at});
+  assert.equal(started.status,201,JSON.stringify(started.body));assert.equal(started.body.visit.pendingResult,true);
+  const result={outcome:'نتيجة الزيارة المؤجلة',notes:'',amount:null,location:null,recordedAt:at};
+  const old=await visit(rep.token,id,{...result,recordedAt:at-1});assert.equal(old.status,422);assert.match(old.body.error,/٧ أيام/);
+  const accepted=await visit(rep.token,id,result);assert.equal(accepted.status,200,JSON.stringify(accepted.body));assert.equal(accepted.body.visit.checkedOutAt,at);assert.equal(accepted.body.visit.outcome,result.outcome);
+  assert.equal(store.get('SELECT status FROM visits WHERE id=?',live)?.status,'open');
+ }finally{Date.now=realNow;}
+});
+
+test('the longer window does not invent work after an automatically closed shift',async()=>{
+ const rep=await makeRep('closed-shift-week'),shift=await openShiftSince(rep,6*24*HOUR),now=Date.now();
+ const end=now-5*24*HOUR;store.run('UPDATE shifts SET ended_at=? WHERE id=?',end,shift);
+ const outsideId=randomUUID(),outside=await checkIn(rep.token,{id:outsideId,customerName:'زيارة بعد إغلاق الوردية',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:end+HOUR});
+ assert.equal(outside.status,422,JSON.stringify(outside.body));assert.equal(outside.body.code,'OFFLINE_VISIT_REJECTED');assert.match(outside.body.error,/وردية/);
+ assert.equal(store.get('SELECT id FROM visits WHERE id=?',outsideId),undefined);
+ const insideId=randomUUID(),inside=await checkIn(rep.token,{id:insideId,customerName:'زيارة أثناء الوردية',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:end-HOUR});
+ assert.equal(inside.status,201,JSON.stringify(inside.body));assert.equal(inside.body.visit.checkedInAt,end-HOUR);
+});
+
+test('a six-day outbox replays visit, result and linked order in order; lost reply does not duplicate',async()=>{
+ const rep=await makeRep('week-replay');await openShiftSince(rep,7*24*HOUR);
+ const at=Date.now()-6*24*HOUR,visitId=randomUUID(),customerId=bookForToken(store,rep.token,'عميل رحلة أسبوع');
+ const start={id:visitId,customerId,purpose:'visit' as const,notes:'',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:at};
+ const outcome={outcome:'نتيجة محفوظة',notes:'',amount:null,location:null,requestId:randomUUID(),requestCapturedAt:at+60000,recordedAt:at+60000};
+ const order={id:randomUUID(),customerId,visitId,notes:'',recommendation:'١٠ عبوات',lines:[],send:true,recordedAt:at+120000};
+ const row=(key:string,kind:OutboxItem['kind'],payload:unknown,createdAt:number):OutboxItem=>({key,kind,payload:JSON.stringify(payload),createdAt,attempts:0,rejected:false});
+ const rows=[row(visitId,'visit-checkin',start,at),row(`checkout:${visitId}`,'visit-checkout',{id:`checkout:${visitId}`,visitId,body:outcome},at+60000),row(order.id,'order',order,at+120000)];
+ const pending=new Map(rows.map(x=>[x.key,x])),calls:string[]=[];let lost=true;
+ const queue={async remove(key:string){pending.delete(key);},async bump(key:string){const x=pending.get(key);if(x)x.attempts++;},async reject(key:string){const x=pending.get(key);if(x)x.rejected=true;},async unreject(key:string){const x=pending.get(key);if(x)x.rejected=false;}};
+ const send={
+  async checkIn(value:typeof start){calls.push('visit');const r=await client.post('/api/visits/check-in').set(auth(rep.token)).send(value);assert.equal(r.status,201,JSON.stringify(r.body));assert.equal(confirmedCheckIn(value,r.body),true);},
+  async checkOut(id:string,body:typeof outcome){calls.push('result');const r=await client.post(`/api/visits/${id}/check-out`).set(auth(rep.token)).send(body);assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(confirmedCheckOut(id,body,r.body),true);},
+  async createOrder(value:typeof order){calls.push('order');const r=await client.post('/api/orders').set(auth(rep.token)).send(value);assert.ok([200,201].includes(r.status),JSON.stringify(r.body));assert.equal(isConfirmedOrderResponse(value,r.body),true);if(lost){lost=false;throw Object.assign(Error('reply lost'),{status:0});}assert.equal(r.body.duplicate,true);},
+  async report(){assert.fail('unexpected report');},async dailyReport(){assert.fail('unexpected report');},
+ };
+ const first=await replayOutboxActions(rows,queue,send);assert.equal(first.sent,2);assert.deepEqual(calls,['visit','result','order']);assert.deepEqual([...pending.keys()],[order.id]);
+ const retry=await replayOutboxActions([...pending.values()],queue,send);assert.equal(retry.sent,1);assert.equal(pending.size,0);
+ assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM visits WHERE id=?',visitId)?.c),1);assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE id=?',order.id)?.c),1);
+ assert.equal(Number(store.get('SELECT checked_in_at AS time FROM visits WHERE id=?',visitId)?.time),at);assert.equal(Number(store.get('SELECT sent_at AS time FROM orders WHERE id=?',order.id)?.time),at+120000);
 });

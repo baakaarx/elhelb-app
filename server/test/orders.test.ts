@@ -196,7 +196,7 @@ test('an order held through the night arrives marked, an older one does not arri
   const fresh = await createOrder(repA, { recordedAt: Date.now() - 3 * 3600000 });
   assert.equal(fresh.status, 201);
   assert.equal(fresh.body.recordedOffline, true);
-  const stale = await createOrder(repA, { recordedAt: Date.now() - 26 * 3600000 });
+  const stale = await createOrder(repA, { recordedAt: Date.now() - 8 * 24 * 3600000 });
   assert.equal(stale.status, 422);
   assert.equal(stale.body.code, 'OFFLINE_ORDER_REJECTED');
   const future = await createOrder(repA, { recordedAt: Date.now() + 10 * 60000 });
@@ -478,4 +478,20 @@ test('a genuine customer refusal stays saved until ownership is corrected and th
  const retry=await client.post('/api/orders').set(repA.auth).send(saved);
  assert.equal(retry.status,201,JSON.stringify(retry.body));assert.equal(isConfirmedOrderResponse(saved,retry.body),true);
  assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE id=?',input.id)?.c),1);
+});
+
+test('seven-day boundary for creation and sending a draft, with idempotent retries',async()=>{
+ const realNow=Date.now,now=realNow(),at=now-7*24*3600000;Date.now=()=>now;
+ try{
+  const tooOld=await createOrder(repA,{recordedAt:at-1});assert.equal(tooOld.status,422);assert.equal(tooOld.body.code,'OFFLINE_ORDER_REJECTED');assert.match(tooOld.body.error,/٧ أيام/);
+  const id=randomUUID(),body={id,customerId:customerA,lines:[{productId:urea,qty:1}],notes:'طلب أسبوع',send:true,recordedAt:at};
+  const created=await client.post('/api/orders').set(repA.auth).send(body);assert.equal(created.status,201,JSON.stringify(created.body));assert.equal(created.body.order.sentAt,at);assert.equal(created.body.recordedOffline,true);
+  const draft=await createOrder(repA,{send:false});assert.equal(draft.status,201,JSON.stringify(draft.body));
+  const draftId=draft.body.order.id;
+  const old=await client.post(`/api/orders/${draftId}/send`).set(repA.auth).send({recordedAt:at-1});assert.equal(old.status,422);assert.match(old.body.error,/٧ أيام/);
+  const sent=await client.post(`/api/orders/${draftId}/send`).set(repA.auth).send({recordedAt:at});assert.equal(sent.status,200,JSON.stringify(sent.body));assert.equal(sent.body.order.sentAt,at);
+  Date.now=()=>now+10000;
+  const duplicate=await client.post('/api/orders').set(repA.auth).send(body);assert.equal(duplicate.status,200);assert.equal(duplicate.body.duplicate,true);
+  const resend=await client.post(`/api/orders/${draftId}/send`).set(repA.auth).send({recordedAt:at});assert.equal(resend.status,200);assert.equal(resend.body.duplicate,true);
+ }finally{Date.now=realNow;}
 });
