@@ -24,7 +24,15 @@ const stock=async(page:Page,headers:Record<string,string>,id:string)=>(await (aw
 for(const type of ['movement','item'] as const)test(`رفض أول ${type} يحجز الطلب المتأخر ويتيح رقمًا جديدًا`,async({page})=>{
  const {headers,user,warehouse,product,path,button}=await setup(page,type);let first:any;
  await page.route(`**${path}`,async route=>{first=route.request().postDataJSON();await route.fulfill({status:400,body:'proxy error'});});
- await page.getByRole('button',{name:button,exact:true}).click();await expect(page.getByRole('alert')).toBeVisible();expect(await page.evaluate(k=>localStorage.getItem(k),`mandoub.warehouse.pending.${user.id}`)).toBeNull();
+ let release!:()=>void,started!:()=>void;const gate=new Promise<void>(resolve=>release=resolve),waiting=new Promise<void>(resolve=>started=resolve);
+ await page.route('**/api/warehouse/settle-rejection',async route=>{const response=await route.fetch();started();await gate;await route.fulfill({response}).catch(()=>{});});
+ try{
+  await page.getByRole('button',{name:button,exact:true}).click();await waiting;
+  await expect(page.getByRole('alert').filter({hasText:'في حركة مخزون لم نتأكد من نتيجتها'})).toBeVisible();
+  expect(await page.evaluate(k=>localStorage.getItem(k),`mandoub.warehouse.pending.${user.id}`)).not.toBeNull();
+ }finally{release();}
+ await expect(page.getByRole('alert').filter({hasText:'فشل الطلب (400)'})).toBeVisible();
+ expect(await page.evaluate(k=>localStorage.getItem(k),`mandoub.warehouse.pending.${user.id}`)).toBeNull();
  const late=await page.request.post(path,{headers,data:first});expect(late.status(),await late.text()).toBe(409);expect((await late.json()).code).toBe('REQUEST_CANCELLED');
  let rows=await stock(page,headers,warehouse.id);expect(rows.find((p:{id:string})=>p.id===product.id).qty).toBe(10);if(type==='item')expect(rows.some((p:{name:string})=>p.name===first.product.name)).toBe(false);
  await page.unroute(`**${path}`);const next=page.waitForRequest(r=>new URL(r.url()).pathname===path&&r.method()==='POST');await page.getByRole('button',{name:button,exact:true}).click();expect((await next).postDataJSON().id).not.toBe(first.id);
