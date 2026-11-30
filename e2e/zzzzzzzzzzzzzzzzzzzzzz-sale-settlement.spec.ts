@@ -3,22 +3,41 @@ import {randomUUID} from 'node:crypto';
 import {selectSalesOption,submitLogin} from './helpers';
 import {E2E_ADMIN} from './fixtures';
 
-async function setup(page:Page){
+async function setup(page:Page, seedLarge=false){
  await page.goto('/');await submitLogin(page,E2E_ADMIN.email,E2E_ADMIN.password);await expect(page.getByRole('button',{name:'خروج'})).toBeVisible();
  const token=await page.evaluate(()=>localStorage.getItem('mandoub.token')),headers={'X-Mandoub-Token':token!,'X-Mandoub-Client':'admin'};
  const user=(await (await page.request.get('/api/auth/me',{headers})).json()).user;
  const post=async(path:string,data:object)=>{const r=await page.request.post(path,{headers,data});expect(r.status(),await r.text()).toBe(201);return r.json();};
+ if(seedLarge){
+  const prefix=randomUUID();
+  for(let i=0;i<51;i++){
+   await post('/api/customers',{name:`000 صفحة عميل ${prefix}-${i}`});
+   await post('/api/warehouse/warehouses',{name:`000 صفحة مخزن ${prefix}-${i}`});
+  }
+ }
  const customer=(await post('/api/customers',{name:`عميل حماية الفاتورة ${randomUUID()}`})).customer;
  const warehouse=(await post('/api/warehouse/warehouses',{name:`مخزن حماية الفاتورة ${randomUUID()}`})).warehouse;
  const product=(await post('/api/warehouse/products',{name:`صنف حماية الفاتورة ${randomUUID()}`,category:'other',unit:'عبوة'})).product;
  await post('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:product.id,toWarehouseId:warehouse.id,qty:5});
+ if(seedLarge){
+  const initial=await (await page.request.get('/api/sales/options',{headers})).json();
+  expect(initial.customers.some((item:{id:string})=>item.id===customer.id)).toBe(false);
+  expect(initial.warehouses.some((item:{id:string})=>item.id===warehouse.id)).toBe(false);
+ }
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByRole('button',{name:'تسجيل فاتورة',exact:true}).click();
  const form=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
  await selectSalesOption(page,'تصفية الأصناف للسطر ١',product.id,'الصنف ١',product.id);await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).fill('10');
- await form.getByRole('combobox',{name:'العميل',exact:true}).selectOption(customer.id);await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(warehouse.id);
+ await selectSalesOption(page,'تصفية أسماء المشترين للفاتورة',customer.id,'العميل',customer.id);await selectSalesOption(page,'تصفية أماكن التخزين',warehouse.id,'المخزن',warehouse.id);
  await form.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption('none');await form.getByRole('textbox',{name:'الكمية'}).fill('1');await form.getByRole('textbox',{name:'المدفوع دلوقتي (ج.م)'}).fill('0');await page.getByRole('button',{name:'مراجعة الفاتورة'}).click();
  return {headers,user,customer,warehouse,product};
 }
+
+test('تجهيز فاتورة يجد العميل والمخزن خارج الصفحة الأولى',async({page})=>{
+ test.setTimeout(90000);
+ const {customer,warehouse,product}=await setup(page,true);
+ const review=page.getByLabel('مراجعة العملية');
+ await expect(review).toContainText(customer.name);await expect(review).toContainText(warehouse.name);await expect(review).toContainText(product.name);
+});
 
 test('رفض أول فاتورة من وسيط يمنع الطلب المتأخر ويتيح فاتورة جديدة برقم آخر',async({page})=>{
  const {headers,user,customer,warehouse,product}=await setup(page);let first:any;

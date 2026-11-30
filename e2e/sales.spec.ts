@@ -26,8 +26,8 @@ test('تسعير وبيع ودفعة ومديونية قديمة وبيع من �
  await page.getByRole('button',{name:'رجوع للملخص'}).click();
  await page.getByRole('button',{name:'تسجيل فاتورة',exact:true}).click();
  const saleForm=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
- await saleForm.getByRole('combobox',{name:'العميل',exact:true}).selectOption(c.id);
- await saleForm.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(w.id);
+ await selectSalesOption(page,'تصفية أسماء المشترين للفاتورة',c.id,'العميل',c.id);
+ await selectSalesOption(page,'تصفية أماكن التخزين',w.id,'المخزن',w.id);
  await saleForm.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption(rep.id);
  await selectSalesOption(page,'تصفية الأصناف للسطر ١',p.id,'الصنف ١',p.id);
  await saleForm.getByRole('textbox',{name:'الكمية',exact:true}).fill('٢٫٥');
@@ -59,7 +59,7 @@ test('تسعير وبيع ودفعة ومديونية قديمة وبيع من �
  expect(ids).toHaveLength(2);expect(ids[0]).toBe(ids[1]);
  await expect(debtor).toContainText('١٢');
  await page.getByText('تسجيل مديونية قديمة').click();
- await page.getByRole('combobox',{name:'العميل للمديونية القديمة'}).selectOption(c.id);
+ await selectSalesOption(page,'تصفية أسماء المشترين للرصيد السابق',c.id,'العميل للمديونية القديمة',c.id);
  await page.getByRole('textbox',{name:'الرصيد القديم (ج.م)'}).fill('3');
  await page.getByRole('button',{name:'مراجعة المديونية'}).click();
  await expect(page.getByRole('heading',{name:'راجع البيانات قبل الحفظ'})).toBeVisible();
@@ -82,7 +82,7 @@ test('تسعير وبيع ودفعة ومديونية قديمة وبيع من �
  await expect(page.getByText('ترشيح المهندس: ٢٫١٢٣٤٥', {exact:false})).toBeVisible();
  await page.getByRole('textbox',{name:`الكمية المباعة · ${p.name}`}).fill('2');
  await page.getByRole('textbox',{name:`سعر الوحدة · ${p.name} (ج.م)`}).fill('10');
- await saleForm.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(w.id);
+ await selectSalesOption(page,'تصفية أماكن التخزين',w.id,'المخزن',w.id);
  await saleForm.getByRole('textbox',{name:'المدفوع دلوقتي (ج.م)'}).fill('0');
  await page.getByRole('button',{name:'مراجعة الفاتورة'}).click();
  await expect(page.getByRole('heading',{name:'راجع البيانات قبل الحفظ'})).toBeVisible();
@@ -92,7 +92,7 @@ test('تسعير وبيع ودفعة ومديونية قديمة وبيع من �
  const report=await (await page.request.get('/api/sales/overview',{headers})).json();
  expect(report.sales).toBe(45);expect(report.collected).toBe(13);expect(report.due).toBe(35);
  expect(report.stock.find((x:{warehouseId:string;productId:string})=>x.warehouseId===w.id&&x.productId===p.id).qty).toBe(5.5);
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);
  await page.getByRole('button',{name:'عرض الحساب'}).click();
  const statement=page.getByLabel('حساب العميل');await expect(statement).toContainText(c.name);await expect(statement).toContainText('المديونية القديمة');await expect(statement).toContainText('٨');
  await statement.locator('summary').first().click();await expect(statement).toContainText(p.name);
@@ -127,9 +127,9 @@ test('المراجعة تمنع الحفظ بالخطأ والتبويبان ي�
  const form=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
  await selectSalesOption(page,'تصفية الأصناف للسطر ١',p.id,'الصنف ١',p.id);
  await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).fill('10');
- await form.getByRole('combobox',{name:'العميل',exact:true}).selectOption(c.id);
+ await selectSalesOption(page,'تصفية أسماء المشترين للفاتورة',c.id,'العميل',c.id);
  await expect(form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'})).toHaveValue('10');
- await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(w.id);
+ await selectSalesOption(page,'تصفية أماكن التخزين',w.id,'المخزن',w.id);
  await form.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption('none');
  await form.getByRole('textbox',{name:'الكمية'}).fill('1');await form.getByRole('textbox',{name:'المدفوع دلوقتي (ج.م)'}).fill('2');
  await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).fill('0.00000001');
@@ -208,7 +208,7 @@ test('فاتورة وتصحيح جزئي وإرجاع لاحق مع منع تك�
  const sale=randomUUID();await send('/api/sales',{id:sale,customerId:c.id,warehouseId:w.id,paid:30,lines:[{productId:p.id,qty:2,price:50}]});
  const receipt=randomUUID();await send('/api/sales/receipts',{id:receipt,customerId:c.id,amount:20});
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);
  await page.getByRole('button',{name:'عرض الحساب'}).click();
  const statement=page.getByLabel('حساب العميل');await statement.locator('summary').first().click();
  await statement.getByRole('button',{name:'عرض الفاتورة'}).click();
@@ -237,13 +237,13 @@ test('فاتورة وتصحيح جزئي وإرجاع لاحق مع منع تك�
  await page.getByRole('button',{name:'تأكيد التصحيح'}).click();await expect(page.getByRole('heading',{name:'عملية محتاجة تأكيد'})).toBeVisible();await expect(page.getByRole('alert')).toBeVisible();
  await page.unroute(`**/api/sales/corrections/sale/${sale}`);await page.getByRole('button',{name:'تأكيد العملية'}).click();await expect(page.getByRole('status').filter({hasText:'اتأكدنا من العملية'})).toBeVisible();expect(intercepted).toBe(1);
  let d=await (await page.request.get(`/api/sales/corrections/sale/${sale}`,{headers})).json();expect(d.revision).toBe(1);expect(d.balancePiasters).toBe(3500);expect(d.lines[0].corrected).toBe(500);
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
  await statement.locator('summary').first().click();await statement.getByRole('button',{name:'تصحيح أو تسجيل مرتجع'}).click();
  await page.getByRole('textbox',{name:`كمية تضاف للمخزن الآن - ${p.name}`}).fill('0.5');await page.getByRole('combobox',{name:`حالة البضاعة - ${p.name}`}).selectOption('returned');await page.getByRole('textbox',{name:'سبب التصحيح'}).fill('استلام البضاعة المرتجعة في المخزن');
  await page.getByRole('button',{name:'مراجعة التصحيح'}).click();await page.getByRole('button',{name:'تأكيد التصحيح'}).click();await expect(page.getByRole('status').filter({hasText:'التصحيح اتحفظ'})).toBeVisible();
  d=await (await page.request.get(`/api/sales/corrections/sale/${sale}`,{headers})).json();expect(d.revision).toBe(2);expect(d.lines[0].returned).toBe(500);expect(d.balancePiasters).toBe(3500);
  const o=await (await page.request.get('/api/sales/overview',{headers})).json();expect(o.stock.find((x:{warehouseId:string;productId:string})=>x.warehouseId===w.id&&x.productId===p.id).qty).toBe(8.5);
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
  await statement.getByRole('button',{name:'تصحيح الدفعة'}).click();await page.getByRole('combobox',{name:'حالة المبلغ'}).selectOption('refund');
  await page.getByRole('textbox',{name:'المبلغ المصحح (ج.م)'}).fill('20');await page.getByRole('textbox',{name:'سبب التصحيح'}).fill('تم رد الدفعة للعميل');await page.getByRole('button',{name:'مراجعة التصحيح'}).click();await page.getByRole('button',{name:'تأكيد التصحيح'}).click();
  await expect(page.getByRole('status').filter({hasText:'التصحيح اتحفظ'})).toBeVisible();
@@ -262,7 +262,7 @@ test('تنزيل PDF والطباعة يرفضان النسخة القديمة �
  await send('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:p.id,toWarehouseId:w.id,qty:5});
  const id=randomUUID();await send('/api/sales',{id,customerId:c.id,warehouseId:w.id,paid:3,lines:[{productId:p.id,qty:1,price:10}]});
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
+ await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
  const statement=page.getByLabel('حساب العميل');await statement.locator('summary').first().click();await statement.getByRole('button',{name:'عرض الفاتورة'}).click();
  let d=await get(`/api/sales/corrections/sale/${id}`);
  const correct=()=>send(`/api/sales/corrections/sale/${id}`,{id:randomUUID(),reason:'تصحيح مبلغ سجل بالخطأ',balancePiasters:d.balancePiasters,revision:d.revision,lines:[],cash:{kind:'error',amountPiasters:100}});
@@ -292,7 +292,7 @@ test('طباعة فاتورة طويلة تحافظ على كل الصفوف و�
   await send('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:p.id,toWarehouseId:w.id,qty:2});lines.push({productId:p.id,qty:1,price:7.25});
  }
  const id=randomUUID();await send('/api/sales',{id,customerId:c.id,warehouseId:w.id,paid:5,lines});
- await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByRole('combobox',{name:'العميل لمراجعة الحساب'}).selectOption(c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
+ await page.getByRole('button',{name:'المبيعات',exact:true}).click();await selectSalesOption(page,'بحث عن عميل لمراجعة الحساب',c.id,'العميل لمراجعة الحساب',c.id);await page.getByRole('button',{name:'عرض الحساب'}).click();
  const statement=page.getByLabel('حساب العميل');await statement.locator('summary').first().click();await statement.getByRole('button',{name:'عرض الفاتورة'}).click();
  await page.emulateMedia({media:'print'});const table=page.locator('.invoice-print table');await expect(table).toHaveCSS('min-width','0px');
  const widths=await table.evaluate(el=>({table:el.getBoundingClientRect().width,container:el.parentElement!.getBoundingClientRect().width}));expect(widths.table).toBeLessThanOrEqual(widths.container+1);
