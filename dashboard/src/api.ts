@@ -94,9 +94,18 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 /** Authenticated file download that shares the same 401/session handling as JSON requests. */
 export async function apiBlob(path: string, init: RequestInit = {}, fallbackMessage = 'فشل الطلب'): Promise<Blob> {
   const generation = sessionGeneration, token = getToken();
-  const blob = await (await apiResponse(path, init, fallbackMessage)).blob();
-  if (!authEntry(path) && (generation !== sessionGeneration || token !== getToken())) throw stale();
-  return blob;
+  const execute = async (signal?: AbortSignal) => {
+    const blob = await (await apiResponse(path, signal ? { ...init, signal } : init, fallbackMessage)).blob();
+    if (!authEntry(path) && (generation !== sessionGeneration || token !== getToken())) throw stale();
+    return blob;
+  };
+  const method = (init.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') return execute();
+  try { return await dashboardReadWithDeadline(signal => execute(signal), init.signal); }
+  catch (error) {
+    if (error instanceof ReadTimeoutError) throw new ApiError('انتهت مهلة تنزيل الملف. راجع الاتصال وحاول تاني.', 0, 'READ_TIMEOUT');
+    throw error;
+  }
 }
 
 export const post = <T>(path: string, body: unknown) => api<T>(path, { method: 'POST', body: JSON.stringify(body) });
