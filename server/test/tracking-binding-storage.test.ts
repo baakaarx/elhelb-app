@@ -34,3 +34,27 @@ test('corrupt or unreadable binding does not activate legacy fallback; write fai
  c.failRead=false;c.failWrite=true;
  await assert.rejects(s.setTrackingBinding({shiftId:'shift',ownerId:'owner'}),/write failed/);
 });
+
+test('old logout cleanup cannot erase a newer offline session or its field cache',async()=>{
+ const c=await setup(), s=c.module.exports;
+ const expiresAt=Date.now()+60_000;
+ await s.saveOfflineSession({id:'owner'},'old-token',expiresAt);
+ c.data.set('mandoub_field_cache_v1_owner_count','1');
+ c.data.set('mandoub_field_cache_v1_owner_0','cached-field-data');
+ await s.saveOfflineSession({id:'owner'},'new-token',expiresAt);
+ await s.clearOfflineSession('owner','old-token');
+ assert.equal((await s.getOfflineSession('new-token')).token,'new-token');
+ assert.equal(c.data.get('mandoub_field_cache_v1_owner_0'),'cached-field-data');
+});
+
+test('logout can clear its captured offline session when the API token is already absent',async()=>{
+ const c=await setup(), s=c.module.exports;
+ await s.saveOfflineSession({id:'owner'},'cached-token',Date.now()+60_000);
+ c.data.set('mandoub_field_cache_v1_owner_count','1');
+ c.data.set('mandoub_field_cache_v1_owner_0','cached-field-data');
+ const captured=await s.getOfflineSession();
+ await s.setToken(null);
+ await s.clearOfflineSession('owner',captured.token);
+ assert.equal(await s.getOfflineSession(),null);
+ assert.equal(c.data.has('mandoub_field_cache_v1_owner_0'),false);
+});
