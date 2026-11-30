@@ -219,8 +219,11 @@ export const shiftState = () => get<ShiftResponse>('/api/me/shift?snapshot=0');
 export async function startShift(consentVersion: string, location: { lat: number; lng: number; accuracy: number | null }, deviceId: string, deviceName?: string) {
   return post<{ shift: Shift }>('/api/shifts/start', { consentVersion, location, deviceId, deviceName });
 }
-export async function stopShift() {
-  return post<{ ok: true }>('/api/shifts/stop', {});
+export async function stopShift(shiftId: string) {
+  const result = await post<{ ok: true; shiftId: string }>('/api/shifts/stop', { shiftId });
+  if (result?.ok !== true || result.shiftId !== shiftId)
+    throw new ApiError('تعذر التأكد من إنهاء الوردية المطلوبة. حدّث الشاشة وراجع حالة التتبع.', 503, 'SHIFT_CONFIRMATION_UNCERTAIN');
+  return result;
 }
 export const reportIdle = (reason: string, location: { lat: number; lng: number; accuracy: number | null }, deviceId: string) =>
   post<{ id: string; idleMinutes: number }>('/api/shifts/idle', { reason, location, deviceId });

@@ -74,3 +74,49 @@ test('stop and logout leave shift and session intact if shift audit fails',async
  finally{store.db.exec('DROP TRIGGER fail_shift_stop');}
  assert.equal((await client.post('/api/shifts/stop').set(auth)).status,200);
 });
+
+test('a delayed stop for an old shift cannot stop a newer shift or close its visit', async () => {
+ const email=`${randomUUID()}@test.local`, password='Password12345!';
+ const made=await client.post('/api/reps').set(admin).send({name:'مهندس الوردية المتأخرة',email,password,region:'الإسكندرية'});
+ assert.equal(made.status,201);
+ const token=(await client.post('/api/auth/login').send({email,password})).body.token, auth={Authorization:`Bearer ${token}`};
+ const customer=await client.post('/api/customers').set(admin).send({name:`عميل ${randomUUID()}`,repId:made.body.user.id});
+ assert.equal(customer.status,201);
+ const body={consentVersion:'1.0',deviceId:'test-device-delay',location:{lat:31.2,lng:29.9,accuracy:8}};
+ const first=await client.post('/api/shifts/start').set(auth).send(body), oldId=first.body.shift.id;
+ const stopped=await client.post('/api/shifts/stop').set(auth).send({shiftId:oldId});
+ assert.equal(stopped.status,200);assert.equal(stopped.body.shiftId,oldId);assert.equal(stopped.body.duplicate,false);
+ const retry=await client.post('/api/shifts/stop').set(auth).send({shiftId:oldId});
+ assert.equal(retry.status,200);assert.equal(retry.body.shiftId,oldId);assert.equal(retry.body.duplicate,true);
+ const second=await client.post('/api/shifts/start').set(auth).send(body), currentId=second.body.shift.id;
+ assert.notEqual(currentId,oldId);
+ const visitId=randomUUID();
+ const visit=await client.post('/api/visits/check-in').set(auth).send({id:visitId,customerId:customer.body.customer.id,location:body.location});
+ assert.equal(visit.status,201,JSON.stringify(visit.body));
+ const late=await client.post('/api/shifts/stop').set(auth).send({shiftId:oldId});
+ assert.equal(late.status,409,JSON.stringify(late.body));assert.equal(late.body.code,'SHIFT_CHANGED');
+ assert.equal(store.get('SELECT ended_at FROM shifts WHERE id=?',currentId)?.ended_at,null);
+ assert.equal(store.get('SELECT status FROM visits WHERE id=?',visitId)?.status,'open');
+ assert.equal(Number(store.get("SELECT COUNT(*) AS n FROM audit_log WHERE user_id=? AND action='shift.stop'",made.body.user.id)?.n),1);
+ assert.equal((await client.post('/api/shifts/stop').set(auth).send({shiftId:currentId})).status,200);
+});
+
+test('the stop shift identity is rechecked after acquiring the write lock', async () => {
+ const email=`${randomUUID()}@test.local`, password='Password12345!';
+ const made=await client.post('/api/reps').set(admin).send({name:'مهندس سباق الوردية',email,password,region:'الإسكندرية'});
+ const token=(await client.post('/api/auth/login').send({email,password})).body.token, auth={Authorization:`Bearer ${token}`};
+ const body={consentVersion:'1.0',deviceId:'test-device-race',location:{lat:31.2,lng:29.9,accuracy:8}};
+ const started=await client.post('/api/shifts/start').set(auth).send(body), oldId=started.body.shift.id;
+ const currentId=randomUUID(), transaction=store.transaction.bind(store);
+ store.transaction=fn=>{
+  store.run('UPDATE shifts SET ended_at=? WHERE id=?',Date.now(),oldId);
+  store.run('INSERT INTO shifts(id,user_id,started_at,consent_version,consent_at,device_id) VALUES(?,?,?,?,?,?)',currentId,made.body.user.id,Date.now(),'1.0',Date.now(),body.deviceId);
+  transaction(fn);
+ };
+ let response;try{response=await client.post('/api/shifts/stop').set(auth).send({shiftId:oldId});}finally{store.transaction=transaction;}
+ assert.equal(response.status,409);assert.equal(response.body.code,'SHIFT_CHANGED');
+ assert.equal(store.get('SELECT ended_at FROM shifts WHERE id=?',currentId)?.ended_at,null);
+ assert.equal((await client.post('/api/shifts/stop').set(auth).send({shiftId:'invalid'})).status,400);
+ assert.equal((await client.post('/api/shifts/stop').set(auth).send({shiftId:randomUUID()})).status,404);
+ assert.equal((await client.post('/api/shifts/stop').set(auth).send({})).status,200,'legacy clients remain supported');
+});

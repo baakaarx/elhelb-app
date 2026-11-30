@@ -1175,7 +1175,28 @@ export function createApp(overrides: Partial<Config> = {}) {
     invalidateKpis(); broadcast();
     res.status(201).json({ id, idleMinutes });
   });
-  app.post('/api/shifts/stop', repOnly, (_req, res) => { store.transaction(() => endShift(res.locals.user.id)); broadcast(); res.json({ ok: true }); });
+  app.post('/api/shifts/stop', repOnly, (req, res) => {
+    // Older clients sent no ID; retain their behavior until every phone is updated. New clients
+    // name the shift they intend to stop so a delayed request cannot stop a subsequent shift.
+    const parsed = z.object({ shiftId: z.uuid().optional() }).strict().safeParse(req.body ?? {});
+    if (!parsed.success) { res.status(400).json({ error: 'بيانات إنهاء الوردية غير صحيحة.' }); return; }
+    const shiftId = parsed.data.shiftId;
+    const state: { result: 'stopped' | 'duplicate' | 'changed' | 'missing' } = { result: 'stopped' };
+    store.transaction(() => {
+      if (shiftId) {
+        const requested = store.get('SELECT id,ended_at FROM shifts WHERE id=? AND user_id=?', shiftId, res.locals.user.id);
+        if (!requested) { state.result = 'missing'; return; }
+        const current = store.get('SELECT id FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', res.locals.user.id);
+        if (current && current.id !== shiftId) { state.result = 'changed'; return; }
+        if (requested.ended_at !== null) { state.result = 'duplicate'; return; }
+      }
+      endShift(res.locals.user.id);
+    });
+    if (state.result === 'missing') { res.status(404).json({ error: 'الوردية المطلوبة غير موجودة.' }); return; }
+    if (state.result === 'changed') { res.status(409).json({ error: 'الوردية اتغيرت؛ حدّث الشاشة وراجع الوردية الحالية قبل إيقافها.', code: 'SHIFT_CHANGED' }); return; }
+    if (state.result === 'stopped') broadcast();
+    res.json(shiftId ? { ok: true, shiftId, duplicate: state.result === 'duplicate' } : { ok: true });
+  });
   app.post('/api/presence', repOnly, (_req, res) => {
     store.run('UPDATE users SET last_seen=? WHERE id=?', Date.now(), res.locals.user.id);
     broadcast();
