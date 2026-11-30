@@ -7,6 +7,7 @@ import { createOutboxRunner } from './outboxRunner';
 import { createReplayBackoff } from './replayBackoff';
 import { deliverOrderSafely, type OrderDelivery } from './orderDelivery';
 import { deliverReportSafely, type ReportDelivery } from './reportDelivery';
+import { deliverVisitSafely, type VisitDelivery } from './visitDelivery';
 import { getActiveUserId, getOutboxOwner, getGpsSaveWarning, setGpsSaveWarning, setActiveUserId } from './storage';
 import type { DailyReportInput, GeoPoint, OutboxItem, ReportInput, VisitInput } from './types';
 
@@ -109,8 +110,25 @@ export interface FlushResult {
   blockedByOwner?: boolean;
 }
 
-const runOutbox = createOutboxRunner<FlushResult | OrderDelivery | ReportDelivery>();
+const runOutbox = createOutboxRunner<FlushResult | OrderDelivery | ReportDelivery | VisitDelivery>();
 const replayBackoff = createReplayBackoff();
+
+/** Persist a visit before sending and serialize the first attempt with this runtime's replay. */
+export function sendVisitWithOutbox(visit: VisitInput, userId: string): Promise<VisitDelivery> {
+  const recordedAt = Date.now();
+  return runOutbox(`visit:${visit.id}`, async () => {
+    const queue = await outbox();
+    // Include even unreadable visit rows: opening another while they remain is not safe.
+    if ((await queue.listForReplay(0)).some(item => item.kind === 'visit-checkin' || item.kind === 'visit-checkout')) {
+      throw new Error('هناك زيارة محفوظة تنتظر المزامنة؛ أكملها أو زامنها قبل بدء زيارة أخرى.');
+    }
+    return deliverVisitSafely(visit, {
+      save: payload => enqueueVisitCheckIn(payload, userId),
+      send: async payload => checkInVisit(payload, await verifiedOwnerToken(userId)),
+      remove: id => queue.remove(id),
+    }, recordedAt);
+  }) as Promise<VisitDelivery>;
+}
 
 /** Serialize initial report sends with replay; ownership is verified before any upload. */
 export function sendReportWithOutbox(report: ReportInput | DailyReportInput, kind: 'report' | 'daily-report', userId: string): Promise<ReportDelivery> {
