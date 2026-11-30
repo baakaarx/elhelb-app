@@ -25,3 +25,15 @@ export async function submitLogin(page: Page, email: string, password: string) {
   await page.getByLabel('كلمة المرور').fill(password);
   await page.getByRole('button', { name: /دخول/ }).click();
 }
+
+/** Search the paginated sales choices before selecting an option outside the first page. */
+export async function selectSalesOption(
+  page: Page,
+  searchLabel: string,
+  query: string,
+  selectLabel: string,
+  option: string | { label: string },
+) {
+  await page.getByLabel(searchLabel).fill(query);
+  await page.getByRole('combobox', { name: selectLabel, exact: true }).selectOption(option);
+}

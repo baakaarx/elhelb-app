@@ -60,6 +60,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
   const [showSale,setShowSale]=useState(false),[mode,setMode]=useState<'direct'|'order'>('direct');
   const [repChoice,setRepChoice]=useState('');
   const [customerId,setCustomerId]=useState(''),[warehouseId,setWarehouseId]=useState(''),[orderId,setOrderId]=useState(''),[paid,setPaid]=useState(''),[lines,setLines]=useState<Line[]>([emptyLine()]);
+  const selectedProductIdsRef=useRef<string[]>([]);
   const [receiptCustomer,setReceiptCustomer]=useState(''),[receiptAmount,setReceiptAmount]=useState('');
   const [openingCustomer,setOpeningCustomer]=useState(''),[openingAmount,setOpeningAmount]=useState('');
   const [statementSearch,setStatementSearch]=useState('');
@@ -76,6 +77,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
   const [ordersCheckedVersion,setOrdersCheckedVersion]=useState(ordersVersion);
   const requestedOrderLookup=useRef('');
   const [priceProduct,setPriceProduct]=useState(''),[priceTier,setPriceTier]=useState(''),[priceInput,setPriceInput]=useState('');
+  selectedProductIdsRef.current=[priceProduct,...lines.map(line=>line.productId)].filter(Boolean);
   // Filtering the choices never clears a selected value or an in-progress amount/price draft.
   const [choiceSearch,setChoiceSearch]=useState<Record<string,string>>({});
   const [optionPages,setOptionPages]=useState<Partial<Record<OptionList,OptionPage>>>({});
@@ -125,9 +127,19 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
     statementRequest.current++;setStatementBusy(false);setStatement(null);setLoading(true);
     try {
       const [o,r]=await Promise.all([api<Options>('/api/sales/options'),api<Report>('/api/sales/overview')]);
+      const productsById=new Map(o.products.map(product=>[product.id,product]));
+      const requestedProductIds=new Set<string>();
+      while(request===salesRequest.current){
+        const missingIds=[...new Set(selectedProductIdsRef.current)].filter(id=>!productsById.has(id)&&!requestedProductIds.has(id));
+        if(!missingIds.length)break;
+        missingIds.forEach(id=>requestedProductIds.add(id));
+        const pages=await Promise.all(missingIds.map(id=>api<{items:Product[]}>(`/api/sales/options/products?q=${encodeURIComponent(id)}`)));
+        if(request!==salesRequest.current)return;
+        pages.forEach((page,index)=>page.items.filter(product=>product.id===missingIds[index]).forEach(product=>productsById.set(product.id,product)));
+      }
       if(request===salesRequest.current){
         if(!refreshIsCurrent(version)){setNeedsRefresh(true);return;}
-        setOptions(o);setReport(r);setNeedsRefresh(false);setError('');
+        setOptions({...o,products:[...productsById.values()]});setReport(r);setNeedsRefresh(false);setError('');
           optionPagesRef.current={};optionQueries.current={};setOptionPages({});
       }
     } catch(e){if(request===salesRequest.current){setNeedsRefresh(true);showError(err(e));}}
