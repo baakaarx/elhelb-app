@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces.js';
 import type { Row } from './db.js';
+import { customerRef, type SalesPeriodReport } from './salesPeriodReport.js';
 
 const require=createRequire(import.meta.url);
 const PdfPrinter=require('pdfmake') as new (fonts:Record<string,Record<string,string>>)=>{
@@ -122,4 +123,36 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
   const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];
   stream.on('data',(chunk:Buffer)=>chunks.push(chunk));stream.on('end',()=>resolve(Buffer.concat(chunks)));stream.on('error',reject);stream.end();
  });
+}
+
+/** Sales report uses the same embedded Arabic font, wrapping and page-safe layout as invoices. */
+export function salesPeriodPdf(report:SalesPeriodReport):Promise<Buffer> {
+ const detailWidths=[62,62,120,145,70];
+ const details:Content[][]=[[hdr('القيمة ج.م',62),hdr('الكمية',62),hdr('الصنف والعبوة',120),hdr('العميل',145),hdr('الشهر',70)]];
+ for(const row of report.items)details.push([
+  numberCell(n(row.amount,2)),text(`${n(row.qty,3)} ${row.unit}`,52,{fontSize:9,alignment:'center'}),
+  text([row.productName,row.unit,row.unitSize,customerRef(row.productId)].filter(Boolean).join(' · '),110,{fontSize:9}),
+  text(`${row.customerName} · ${customerRef(row.customerId)}`,135,{fontSize:9}),numberCell(row.month),
+ ]);
+ const rankingWidths=[95,80,265];
+ const ranking:Content[][]=[[hdr('قيمة البيع ج.م',95),hdr('عدد الفواتير',80),hdr('المهندس',265)]];
+ for(const rep of report.reps)ranking.push([numberCell(n(rep.amount,2)),numberCell(String(rep.count)),text(`${rep.name} · ${customerRef(rep.id)}`,255)]);
+ if(!report.reps.length)ranking.push([{text:'—'}, {text:'—'}, text('لا توجد مبيعات منسوبة',255)]);
+ const content:Content[]=[
+  text('الهلب جروب · تقرير المبيعات',480,{fontSize:18,bold:true,color:'#153d53'}),
+  text(`الفترة ${report.period}`,480,{fontSize:12,bold:true,margin:[0,6,0,3]}),
+  text('الفواتير المؤكدة بصافي تصحيحات الأصناف حتى وقت إنشاء التقرير؛ لا تشمل الطلبيات غير المفوترة أو الدفعات.',480,{fontSize:9,margin:[0,2,0,3]}),
+  text('الأسماء الحالية للعملاء والمهندسين؛ الحساب المتوقف يظهر (مفصول). البيعات غير المنسوبة أو لحساب محذوف خارج الترتيب.',480,{fontSize:9,margin:[0,2,0,3]}),
+  text(`UTC: ${new Date(report.generatedAt).toISOString()} · ${report.timezone}`,480,{fontSize:8,margin:[0,2,0,3]}),
+  text(`إجمالي صافي المبيعات: ${n(report.total,2)} ج.م`,480,{bold:true,margin:[0,5,0,2]}),
+  text(`غير منسوب أو حساب محذوف: ${n(report.unassignedTotal,2)} ج.م`,480,{margin:[0,0,0,8]}),
+  text('ترتيب المهندسين حسب قيمة المبيعات',480,{fontSize:12,bold:true,margin:[0,5,0,5]}),
+  {table:{headerRows:1,widths:rankingWidths,body:ranking},layout:tableLayout},
+  text('مشتريات العملاء حسب الشهر والصنف',480,{fontSize:12,bold:true,margin:[0,12,0,5]}),
+  ...(report.items.length?[{table:{headerRows:1,widths:detailWidths,body:details},layout:tableLayout} as Content]:[text('لا توجد مبيعات مؤكدة في هذه الفترة.',480)]),
+ ];
+ const doc:TDocumentDefinitions={pageSize:'A4',pageMargins:[38,30,38,42],defaultStyle:{font:'Cairo',fontSize:10,lineHeight:1.15},
+  info:{title:`Sales ${report.period}`,subject:'Confirmed sales report'},
+  footer:(page:number,pages:number)=>({text:`${page} / ${pages}`,alignment:'center',fontSize:9,color:'#71857a',margin:[0,12,0,0]}),content};
+ return new Promise((resolve,reject)=>{const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];stream.on('data',(chunk:Buffer)=>chunks.push(chunk));stream.on('end',()=>resolve(Buffer.concat(chunks)));stream.on('error',reject);stream.end();});
 }

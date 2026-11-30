@@ -10,6 +10,7 @@ import SearchableList, { matchesSearch } from './SearchableList';
 import InvoiceSearch from './InvoiceSearch';
 import SaleInvoice, {type Detail} from './SaleInvoice';
 import SaleCorrection, {type CorrectionPayload} from './SaleCorrection';
+import SalesPeriodExport from './SalesPeriodExport';
 
 type Customer = { id:string;name:string;phone:string;priceTierId:string|null;hasOpening:number };
 type Product = { id:string;name:string;unit:string;unitSize:string };
@@ -332,6 +333,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
       </div><p className="muted small">السعر للعبوة المكتوبة، وبيتقترح حسب نوع سعر العميل. الكسور بالنقطة أو ٫؛ فواصل الآلاف في مجموعات من ٣ أرقام فقط.</p></form>
       <button className="btn ghost sm" onClick={()=>setView('advanced')}>إدارة الأصناف وأنواع الأسعار</button>
     </>:<>
+      {!showSale&&!statement&&<SalesPeriodExport timezone={timezone} />}
       {showSale&&<form className="panel" onSubmit={saveSale}><h3>تسجيل فاتورة</h3><p className="muted small">تأكيد الفاتورة بيسجّل البيع وبيخصم الكمية من المخزن. فريق المبيعات يحدد الأسعار هنا. الأرصدة المعروضة من آخر تحديث وقد تتغير؛ السيرفر يتحقق منها عند الحفظ.</p><div className="work-form">
         <label className="field"><span>نوع الفاتورة</span><select value={mode} onChange={e=>{setMode(e.target.value as typeof mode);setOrderId('');setCustomerId('');setRepChoice('');setLines([emptyLine()]);saleRequest.current='';}}><option value="direct">فاتورة مباشرة</option><option value="order">من طلبية مرسلة</option></select></label>
         {mode==='order'&&choiceField('order','تصفية الطلبات المرسلة')}
