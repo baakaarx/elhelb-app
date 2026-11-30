@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 async function setup() {
  const mocks: Record<string,string> = {
   'react-native': `export const Platform={OS:'android'}`,
+  '../modules/offline-boot-identity': `export function getBootInfo(){return {id:'test-boot',elapsedMs:1}}`,
   'expo-secure-store': `export async function getItemAsync(k){if(globalThis.failRead)throw Error('read failed');return globalThis.data.get(k)??null} export async function setItemAsync(k,v){if(globalThis.failWrite)throw Error('write failed');globalThis.data.set(k,v)} export async function deleteItemAsync(k){globalThis.data.delete(k)}`,
  };
  const result=await build({entryPoints:[fileURLToPath(new URL('../../mobile/src/storage.ts',import.meta.url))],bundle:true,platform:'node',format:'cjs',write:false,plugins:[{name:'storage-mocks',setup(b){b.onResolve({filter:/.*/},a=>mocks[a.path]?{path:a.path,namespace:'mock'}:null);b.onLoad({filter:/.*/,namespace:'mock'},a=>({contents:mocks[a.path],loader:'js'}));}}]});
