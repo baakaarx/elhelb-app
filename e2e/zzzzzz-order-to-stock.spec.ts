@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
 import {E2E_ADMIN,E2E_API} from './fixtures';
-import {submitLogin} from './helpers';
+import {selectSalesOption,submitLogin} from './helpers';
 
 test('رحلة طلبية الزيارة حتى الفاتورة والخصم مرة واحدة من المخزن الصحيح',async({page,browser})=>{
  test.setTimeout(90000);
@@ -14,9 +14,13 @@ test('رحلة طلبية الزيارة حتى الفاتورة والخصم م
  const customer=(await post('/api/customers',{name:`عميل مسار ${suffix}`,repId:rep.id})).customer;
  const first=(await post('/api/warehouse/warehouses',{name:`مخزن طنطا مسار ${suffix}`})).warehouse;
  const second=(await post('/api/warehouse/warehouses',{name:`مخزن القاهرة مسار ${suffix}`})).warehouse;
+ for(let i=0;i<50;i++)await post('/api/warehouse/products',{name:`000 صنف ترقيم ${suffix}-${String(i).padStart(2,'0')}`,category:'other',unit:'عبوة'});
  const name=`مبيد مسار ${suffix}`;
  const productA=(await post('/api/warehouse/stock-items',{id:randomUUID(),warehouseId:first.id,product:{name,category:'pesticide',unit:'عبوة',unitSize:'١٠٠ جم'},qty:101})).productId;
  const productB=(await post('/api/warehouse/stock-items',{id:randomUUID(),warehouseId:first.id,product:{name,category:'pesticide',unit:'عبوة',unitSize:'٢٥٠ جم'},qty:5})).productId;
+ const firstProductsPage=await (await page.request.get('/api/sales/options/products?offset=0',{headers})).json();
+ expect(firstProductsPage.total).toBeGreaterThan(firstProductsPage.items.length);
+ expect(firstProductsPage.items.some((product:{id:string})=>product.id===productA||product.id===productB)).toBe(false);
  await post('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:productA,toWarehouseId:second.id,qty:30});
  await post('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:productB,toWarehouseId:second.id,qty:40});
  const staff=(await post('/api/staff',{name:'أمين اختبار المسار',email:`flow-wh-${suffix}@test.example`,password:'WarehousePassword123!',accessScope:'warehouse'})).user;
@@ -46,8 +50,8 @@ test('رحلة طلبية الزيارة حتى الفاتورة والخصم م
  const form=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
  await expect(form.getByRole('combobox',{name:'نوع الفاتورة'})).toHaveValue('order');await expect(form.getByRole('combobox',{name:'الطلبية',exact:true})).toHaveValue(order.id);
  await expect(form).toContainText(recommendation);await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(first.id);
- await form.getByRole('combobox',{name:'الصنف ١'}).selectOption(productA);await form.getByRole('textbox',{name:'الكمية',exact:true}).first().fill('3');await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).first().fill('10');
- await form.getByRole('button',{name:'إضافة صنف'}).click();await form.getByRole('combobox',{name:'الصنف ٢'}).selectOption(productB);await form.getByRole('textbox',{name:'الكمية',exact:true}).nth(1).fill('8');await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).nth(1).fill('20');await form.getByRole('textbox',{name:'المدفوع دلوقتي (ج.م)'}).fill('0');
+ await selectSalesOption(page,'تصفية الأصناف للسطر ١',productA,'الصنف ١',productA);await form.getByRole('textbox',{name:'الكمية',exact:true}).first().fill('3');await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).first().fill('10');
+ await form.getByRole('button',{name:'إضافة صنف'}).click();await selectSalesOption(page,'تصفية الأصناف للسطر ٢',productB,'الصنف ٢',productB);await form.getByRole('textbox',{name:'الكمية',exact:true}).nth(1).fill('8');await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).nth(1).fill('20');await form.getByRole('textbox',{name:'المدفوع دلوقتي (ج.م)'}).fill('0');
  const readStock=async(id:string)=>{const r=await page.request.get(`/api/warehouse/stock?warehouseId=${id}`,{headers});return (await r.json()).stock;};
  await form.getByRole('button',{name:'مراجعة الفاتورة'}).click();await page.getByRole('button',{name:'تأكيد وحفظ'}).click();
  await expect(page.getByRole('alert')).toContainText('الفاتورة لم تُحفظ ولم يُخصم أي صنف');

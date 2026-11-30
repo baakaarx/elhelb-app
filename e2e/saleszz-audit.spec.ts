@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { signInAsManager } from './helpers';
+import { selectSalesOption, signInAsManager } from './helpers';
 
 test('رد قديم لملخص المبيعات لا يستبدل الأرقام الأحدث بعد حفظ السعر', async ({page}) => {
  await signInAsManager(page);
@@ -14,7 +14,7 @@ test('رد قديم لملخص المبيعات لا يستبدل الأرقام
  await page.getByRole('button',{name:'رجوع للتسعير'}).click();await waiting;
  const opening=await page.request.post('/api/sales/opening',{headers,data:{id:randomUUID(),customerId:customer.id,amount:103}});expect(opening.ok(),await opening.text()).toBeTruthy();
  const form=page.locator('.sales-page');
- await form.getByRole('combobox',{name:'الصنف',exact:true}).selectOption({label:'يوريا ٤٦٪ · شيكارة ٥٠ كجم'});
+ await selectSalesOption(page,'تصفية الأصناف للتسعير','يوريا ٤٦٪','الصنف',{label:'يوريا ٤٦٪ · شيكارة ٥٠ كجم'});
  await form.getByRole('combobox',{name:'نوع السعر'}).selectOption({label:'جملة'});await form.getByLabel('سعر العبوة (ج.م)').fill('120');await form.getByRole('button',{name:'حفظ السعر'}).click();
  await expect(page.getByRole('status').filter({hasText:'السعر اتحفظ'})).toBeVisible();
  await page.getByRole('button',{name:'رجوع للملخص'}).click();

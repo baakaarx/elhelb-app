@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {randomUUID} from 'node:crypto';
-import {submitLogin} from './helpers';
+import {selectSalesOption,submitLogin} from './helpers';
 import {E2E_ADMIN} from './fixtures';
 
 test('فاتورة تخصم من المخزن المحدد وينبه مسؤول المخازن عندما يقل الرصيد عن ١٠٠',async({page,browser})=>{
@@ -29,7 +29,7 @@ test('فاتورة تخصم من المخزن المحدد وينبه مسؤول
  await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(second.id);
  await expect(page.getByRole('combobox',{name:'الصنف ١'}).locator(`option[value="${product}"]`)).toHaveCount(0);
  await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(first.id);
- await page.getByRole('combobox',{name:'الصنف ١'}).selectOption(product);
+ await selectSalesOption(page,'تصفية الأصناف للسطر ١',product,'الصنف ١',product);
  await form.getByLabel('الكمية',{exact:true}).fill('1');await form.getByLabel('سعر الوحدة (ج.م)').fill('15');await form.getByLabel('المدفوع دلوقتي (ج.م)').fill('0');
  await form.getByRole('button',{name:'مراجعة الفاتورة'}).click();await page.getByRole('button',{name:'تأكيد وحفظ'}).click();
  await expect(page.getByRole('status').filter({hasText:'الفاتورة اتسجلت'})).toBeVisible();
@@ -83,7 +83,7 @@ test('تغيير المخزن يغلق تعديل الصنف ويمنع مراج
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByRole('button',{name:'تسجيل فاتورة',exact:true}).click();
  const form=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
  await form.getByRole('combobox',{name:'العميل',exact:true}).selectOption(customer.id);await form.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption('none');
- await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(a.id);await form.getByRole('combobox',{name:'الصنف ١'}).selectOption(item);
+ await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(a.id);await selectSalesOption(page,'تصفية الأصناف للسطر ١',item,'الصنف ١',item);
  await form.getByLabel('الكمية',{exact:true}).fill('1');await form.getByLabel('سعر الوحدة (ج.م)').fill('2');await form.getByLabel('المدفوع دلوقتي (ج.م)').fill('0');
  await form.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(b.id);
  await expect(form.getByRole('combobox',{name:'الصنف ١'}).locator(`option[value="${item}"]`)).toContainText('غير مسجّل في المخزن');

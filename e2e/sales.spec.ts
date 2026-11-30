@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { signInAsManager } from './helpers';
+import { selectSalesOption, signInAsManager } from './helpers';
 import { E2E_REPS, E2E_REP_PASSWORD } from './fixtures';
 
 test('تسعير وبيع ودفعة ومديونية قديمة وبيع من طلبية', async ({page}) => {
@@ -18,7 +18,7 @@ test('تسعير وبيع ودفعة ومديونية قديمة وبيع من �
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
  await expect(page.getByRole('heading',{name:'المبيعات والمخزون'})).toBeVisible();
  await page.getByRole('button',{name:'تعديل الأسعار'}).click();
- await page.getByRole('combobox',{name:'الصنف',exact:true}).selectOption(p.id);
+ await selectSalesOption(page,'تصفية الأصناف للتسعير',p.id,'الصنف',p.id);
  await page.getByRole('combobox',{name:'نوع السعر'}).selectOption({label:'جملة'});
  await page.getByRole('textbox',{name:'سعر العبوة (ج.م)'}).fill('١٠');
  await page.getByRole('button',{name:'حفظ السعر'}).click();
@@ -29,7 +29,7 @@ test('تسعير وبيع ودفعة ومديونية قديمة وبيع من �
  await saleForm.getByRole('combobox',{name:'العميل',exact:true}).selectOption(c.id);
  await saleForm.getByRole('combobox',{name:'المخزن',exact:true}).selectOption(w.id);
  await saleForm.getByRole('combobox',{name:'المهندس المسؤول'}).selectOption(rep.id);
- await page.getByRole('combobox',{name:'الصنف ١'}).selectOption(p.id);
+ await selectSalesOption(page,'تصفية الأصناف للسطر ١',p.id,'الصنف ١',p.id);
  await saleForm.getByRole('textbox',{name:'الكمية',exact:true}).fill('٢٫٥');
  await saleForm.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).fill('10');
  await saleForm.getByRole('textbox',{name:'المدفوع دلوقتي (ج.م)'}).fill('5');
@@ -125,7 +125,7 @@ test('المراجعة تمنع الحفظ بالخطأ والتبويبان ي�
  await expect(second.getByRole('heading',{name:'المبيعات والمخزون'})).toBeVisible();
  await page.getByRole('button',{name:'تسجيل فاتورة',exact:true}).click();
  const form=page.locator('form').filter({has:page.getByRole('heading',{name:'تسجيل فاتورة'})});
- await page.getByRole('combobox',{name:'الصنف ١'}).selectOption(p.id);
+ await selectSalesOption(page,'تصفية الأصناف للسطر ١',p.id,'الصنف ١',p.id);
  await form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'}).fill('10');
  await form.getByRole('combobox',{name:'العميل',exact:true}).selectOption(c.id);
  await expect(form.getByRole('textbox',{name:'سعر الوحدة (ج.م)'})).toHaveValue('10');
