@@ -68,7 +68,10 @@ test('account suspension and password reset revoke sessions and do not let a war
   assert.equal((await client.patch(`/api/staff/${userId}`).set(admin).send({active:false})).status,200);
   assert.equal((await client.get('/api/warehouse/warehouses').set(wh)).status,401);
   assert.equal((await client.post('/api/auth/login').send({email:'suspended@test.com',password:'Warehouse12345!'})).status,401);
-  assert.equal((await client.patch(`/api/staff/${userId}`).set(admin).send({active:true,password:'NewWarehouse123!'})).status,200);
+  // The owner must now prove the password it is signed in with before setting another one.
+  assert.equal((await client.patch(`/api/staff/${userId}`).set(admin).send({active:true,password:'NewWarehouse123!'})).status,403);
+  assert.equal((await client.patch(`/api/staff/${userId}`).set(admin).send({active:true,password:'NewWarehouse123!',currentPassword:'Warehouse12345!'})).status,403);
+  assert.equal((await client.patch(`/api/staff/${userId}`).set(admin).send({active:true,password:'NewWarehouse123!',currentPassword:'AdminPassword123!'})).status,200);
   assert.equal((await client.post('/api/auth/login').send({email:'suspended@test.com',password:'Warehouse12345!'})).status,401);
   assert.equal((await client.post('/api/auth/login').send({email:'suspended@test.com',password:'NewWarehouse123!'})).status,200);
 });

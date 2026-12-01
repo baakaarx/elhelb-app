@@ -1,6 +1,6 @@
 import {test,expect,request} from '@playwright/test';
 import {signInAsManager} from './helpers';
-import {E2E_API} from './fixtures';
+import {E2E_ADMIN, E2E_API} from './fixtures';
 import {randomUUID} from 'node:crypto';
 
 test('خانات وحركات المخزن تعمل من الواجهة وتحافظ على أرصدة مستقلة',async({page})=>{
@@ -46,6 +46,9 @@ test('تغيير كلمة مرور حساب المخازن وإيقافه وإع
  await page.getByRole('button',{name:'حسابات المكتب',exact:true}).click();
  const row=page.locator('.staff-row').filter({hasText:email});await row.getByRole('button',{name:'كلمة مرور جديدة'}).click();
  const form=page.locator('form.panel').filter({has:page.getByLabel('كلمة المرور الجديدة')});
+ // The owner now proves the password it is signed in with before replacing another account's —
+ // the field is required, so the form cannot be submitted without it.
+ await form.getByLabel('كلمة المرور الحالية بتاعتك').fill(E2E_ADMIN.password);
  await form.getByLabel('كلمة المرور الجديدة').fill(newPassword);await form.getByRole('button',{name:'حفظ كلمة المرور'}).click();
  await expect(page.locator('.ok-text[role=status]')).toContainText('تم تحديث حساب');
  const api=await request.newContext({baseURL:E2E_API});

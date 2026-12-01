@@ -89,8 +89,12 @@ function decodeSegment(segment: string): Record<string, unknown> {
 }
 
 async function publicKeyFor(provider: OauthProvider, kid: string | undefined) {
-  const usable = (kid: string | undefined, keys: Jwk[]) =>
-    keys.find(key => key.kty === 'RSA' && (!kid || key.kid === kid));
+  // A token without `kid` cannot say which key signed it. Falling back to «the first RSA key on
+  // offer» accepts a signature the provider never intended for this audience, so it is refused
+  // outright — both providers always set `kid` on their ID tokens.
+  if (!kid) throw new OauthError('الرمز من غير معرّف مفتاح التوقيع.');
+  const usable = (kid: string, keys: Jwk[]) =>
+    keys.find(key => key.kty === 'RSA' && key.kid === kid);
 
   let keys = await keySource(provider);
   let jwk = usable(kid, keys);
