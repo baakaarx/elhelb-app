@@ -124,3 +124,24 @@ test('a new idle justification reaches the live dashboard, and the retry does no
   assert.equal(events.length, before, 'a duplicate justification re-broadcast the overview');
   socket.close();
 });
+
+test('a re-captured GPS fix on retry is the same justification, not a second one', async () => {
+  // The sheet used to decide "same attempt?" by comparing the freshly captured fix with the one
+  // it sent. A real retry re-reads the phone's position, so latitude/accuracy differ by metres
+  // and the phone opened a new ID — the second row the whole identity was added to prevent.
+  // Only the reason the engineer typed identifies the attempt.
+  const rep = await makeRep('idle-regps');
+  const id = randomUUID();
+  const first = await justify(rep, id);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  const moved = await client.post('/api/shifts/idle').set(auth(rep.token))
+    .send({ id, reason: 'انتظار عميل في المزرعة', location: { lat: 31.2004, lng: 29.9001, accuracy: 14 }, deviceId: rep.device });
+  // The record already exists under the typed reason: the office keeps one «سكون» for one stop.
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.equal(moved.body.duplicate, true);
+  assert.equal(rows(rep.id), 1);
+  // A genuinely different reason is a different record, and must not be claimed under the old ID.
+  const rewritten = await justify(rep, id, 'عطل في السيارة على الطريق الزراعي');
+  assert.equal(rewritten.status, 409, JSON.stringify(rewritten.body));
+  assert.equal(rows(rep.id), 1);
+});

@@ -1179,10 +1179,13 @@ export function createApp(overrides: Partial<Config> = {}) {
       try { store.transaction(() => {
         const old = store.get('SELECT * FROM idle_reports WHERE id=?', parsedId);
         if (old) {
+          // The justification is what the engineer wrote: the same ID with the same reason is the
+          // same stop, retried, even though the phone re-read its position a few metres away.
+          // Comparing coordinates here rejected the honest retry and left the office with an
+          // unexplained silence. A rewritten reason is a different record and is refused, and so
+          // is an ID that belongs to another engineer or another phone.
           const same = old.user_id === res.locals.user.id && old.reason === parsed.data.reason
-            && old.device_id === parsed.data.deviceId
-            && old.lat === parsed.data.location.lat && old.lng === parsed.data.location.lng
-            && old.accuracy === (parsed.data.location.accuracy ?? null);
+            && old.device_id === parsed.data.deviceId;
           if (!same) throw Object.assign(new Error('المعرّف ده مستخدم لتبرير سكون تاني ببيانات مختلفة. التبرير الجديد لم يُسجّل؛ حدّث الشاشة وأعد المحاولة.'), { idleGate: true, statusCode: 409, code: 'IDLE_REPORT_IN_USE' });
           duplicate = true; return;
         }

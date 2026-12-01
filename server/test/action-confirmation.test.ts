@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedIdleReport, confirmedReport } from '../../mobile/src/actionConfirmation.js';
 import type { DailyReportInput, ReportInput, VisitInput } from '../../mobile/src/types.js';
 import { replayOutboxActions } from '../../mobile/src/outboxReplay.js';
+import { resolveIdleAttempt } from '../../mobile/src/idleAttempt.js';
 
 const report:ReportInput={id:'r',type:'note',title:'تقرير',body:'شرح',customer:'عميل',amount:null,location:null};
 const daily:DailyReportInput={version:1,id:'d',engineerName:'مهندس',reportDate:'2026-01-01',leftAt:'',returnedAt:'',circumstances:'',signedName:'مهندس',confirmed:true,location:null,visits:[{customerName:'عميل',governorate:'',district:'',village:'',phone:'',areaFeddan:null,crops:'',recommendations:'',outcome:''}]};
@@ -48,4 +49,24 @@ test('an idle justification is confirmed only by the reply to its own request',(
   for(const response of [null,'<html>ok</html>',{id:'other',idleMinutes:12,duplicate:false},{id:'idle-1',duplicate:false},{id:'idle-1',idleMinutes:'12',duplicate:false}]){
     assert.equal(confirmedIdleReport('idle-1',response),false,JSON.stringify(response));
   }
+});
+test('a retried idle justification keeps its ID and its original fix',async()=>{
+  // The bug this replaces: the retry compared a fresh GPS reading with the saved one, failed
+  // because the phone had moved, and filed a second row for a single stop.
+  const saved={id:'idle-1',reason:'انتظار عميل في المزرعة',location:{lat:31.2001,lng:29.9003,accuracy:9}};
+  let captured=0;
+  const reuse=await resolveIdleAttempt(saved,saved.reason,async()=>{captured++;return {lat:31.2004,lng:29.9001,accuracy:14};},()=>{throw new Error('must not mint a second id');});
+  assert.deepEqual(reuse,saved);
+  assert.equal(captured,0,'a retry must not re-read the GPS');
+  // The same reason after a lost reply is the same stop.
+  const again=await resolveIdleAttempt({...saved},saved.reason,async()=>null,()=>'new');
+  assert.equal(again?.id,'idle-1');
+  // A rewritten reason is a different justification, with a new ID and a fresh fix.
+  let next=0;
+  const changed=await resolveIdleAttempt(saved,'عطل في السيارة على الطريق الزراعي',async()=>({lat:31.2002,lng:29.9,accuracy:20}),()=>`id-${++next}`);
+  assert.equal(changed?.id,'id-1');
+  assert.notEqual(changed?.reason,saved.reason);
+  // Without a position nothing is sent, and no ID is minted for a record that cannot be saved.
+  const missing=await resolveIdleAttempt(null,'انتظار عميل',async()=>null,()=>'never');
+  assert.equal(missing,null);
 });
