@@ -1,7 +1,13 @@
 import type { Store } from '../../db.js';
 import { localDate } from '../../geo.js';
 
-export function fieldAlerts(store: Store, opts: { timezone: string }) {
+/**
+ * The thresholds come from the installation's configuration, the same values `/api/health`
+ * publishes and the live board uses. They used to be written into this file, so a manager who
+ * raised STALE_GPS_MINUTES to 45 to allow for a weak signal still got a «انقطاع GPS» alert from
+ * the assistant after 15 minutes — the assistant and the board disagreed about the same engineer.
+ */
+export function fieldAlerts(store: Store, opts: { timezone: string; staleGpsMinutes: number; idleReasonMinutes: number }) {
   const now = Date.now();
   const today = localDate(opts.timezone, now);
 
@@ -26,11 +32,11 @@ export function fieldAlerts(store: Store, opts: { timezone: string }) {
         alerts.push({ repId, repName: String(rep.name), code: 'no_signal', level: 'warn', title: 'وردية بلا إشارة', detail: `وردية مفتوحة منذ ${Math.round(shiftAgeMin)} دقيقة بدون أي نقطة GPS` });
       } else {
         const staleMin = (now - Number(lastPoint.recorded_at)) / 60000;
-        if (staleMin > 15) {
+        if (staleMin > opts.staleGpsMinutes) {
           alerts.push({ repId, repName: String(rep.name), code: 'stale_gps', level: 'warn', title: 'انقطاع GPS', detail: `آخر إشارة منذ ${Math.round(staleMin)} دقيقة` });
         }
       }
-      if (shiftVisits.length === 0 && shiftAgeMin > 60) {
+      if (shiftVisits.length === 0 && shiftAgeMin > opts.idleReasonMinutes) {
         alerts.push({ repId, repName: String(rep.name), code: 'no_visits', level: 'info', title: 'بلا زيارات', detail: `وردية ${Math.round(shiftAgeMin)} دقيقة بدون تسجيل زيارة` });
       }
       if (!dailyToday && shiftAgeMin > 240) {

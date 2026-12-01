@@ -6,7 +6,7 @@ import { ElHelpAgent } from './index.js';
 import { AgentInputError } from './errors.js';
 
 export function createAgentRouter(store: Store, config: Config) {
-  const agent = new ElHelpAgent(store, config.timezone, { retentionDays: config.retentionDays });
+  const agent = new ElHelpAgent(store, config.timezone, { retentionDays: config.retentionDays, staleGpsMinutes: config.staleGpsMinutes, idleReasonMinutes: config.idleReasonMinutes });
   const router = Router();
 
   // All agent routes require auth (mounted with auth middleware in app.ts)
