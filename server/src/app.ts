@@ -2486,6 +2486,9 @@ export function createApp(overrides: Partial<Config> = {}) {
       if ((error as any)?.orderLines) { res.status(400).json({ error: (error as Error).message, code: 'ORDER_LINES' }); return; }
       throw error;
     }
+    // A draft that was just rewritten is part of what the page counts; without this the office
+    // could read the previous lines' figures for up to the cache window after the edit.
+    invalidateKpis(); broadcast();
     res.json({ order: orderRow(order.id, 'rep') });
   });
 
@@ -3478,14 +3481,14 @@ export function createApp(overrides: Partial<Config> = {}) {
     console.error(error);
     res.status(500).json({ error: 'حدث خطأ في الخادم. حاول مرة أخرى.' });
   });
+  // Any sweep, whoever runs it, evicts what was derived from the rows it may have deleted. The
+  // boot sweep and the hourly one used to be the only two callers, and `kpiCache` survived both:
+  // a report removed by retention stayed counted in `/api/kpis` for the rest of the cache window.
+  // The store calls this from inside `cleanup()`, because tests and operations scripts sweep too.
+  store.onSweep = () => { dayStatsCache.clear(); dayDistanceCache.clear(); invalidateKpis(); };
   store.cleanup(config.retentionDays);
   const cleanupTimer = setInterval(() => {
     cleanupFailed = !runCleanup(store, config.retentionDays);
-    // Cleanup consists of multiple statements and may have changed data before a later failure.
-    // Never retain a derived value from before the sweep, even when it only partially completed.
-    dayStatsCache.clear();
-    dayDistanceCache.clear();
-    invalidateKpis();
   }, 3600000);
   cleanupTimer.unref();
   async function close() {

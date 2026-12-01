@@ -34,6 +34,17 @@ export function runCleanup(store: Pick<Store, 'cleanup'>, retentionDays: number)
 
 export class Store {
   db: DatabaseSync;
+  /**
+   * Called after a sweep has touched the database. Caches derived from rows (the KPI register,
+   * the per-day distances) are owned by the router, and every sweep — the hourly one and the boot
+   * one — must evict them: a report deleted by retention stayed counted for the rest of the cache
+   * window, and a stale figure is indistinguishable from a real one on screen.
+   *
+   * The hook lives here, not in the timer, because the timer is not the only caller: tests and
+   * operations scripts run `cleanup()` directly, and a rule that only the timer remembers is a
+   * rule that is missing from the next caller.
+   */
+  onSweep: (() => void) | null = null;
   constructor(path: string, options: { seedDefaultPriceTiers?: boolean } = {}) {
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
@@ -833,6 +844,10 @@ export class Store {
     this.run('INSERT INTO audit_log(user_id,action,created_at,metadata) VALUES (?,?,?,?)', userId, action, Date.now(), JSON.stringify(metadata));
   }
   cleanup(retentionDays: number) {
+    try { this.sweep(retentionDays); }
+    finally { this.onSweep?.(); }
+  }
+  private sweep(retentionDays: number) {
     const cutoff = Date.now() - retentionDays * 86400000;
     this.run('DELETE FROM locations WHERE recorded_at < ?', cutoff);
     this.run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
