@@ -11,6 +11,7 @@ import { captureOnce, locationIssueMessage } from './location';
 import { getDeviceId } from './device';
 import { orderInvoiceNotices, readOrderInvoiceNotice, reportIdle, type OrderInvoiceNotice } from './api';
 import { randomUUID } from './tracking';
+import { resolveIdleAttempt, type IdleAttempt } from './idleAttempt';
 
 type Props = {
   user: User;
@@ -266,25 +267,26 @@ function IdleSheet({ minutes, onClose }: { minutes: number; onClose: () => void 
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  // One justification per sheet, not per press: a lost reply is retried with the same ID, so the
-  // office counts one stop. A reason edited after a failed attempt is a different record.
-  const attempt = useRef<{ id: string; reason: string; location: { lat: number; lng: number; accuracy: number | null } } | null>(null);
+  // One justification per sheet, not per press: a lost reply is retried with the same ID and the
+  // same saved fix, so the office counts one stop. The typed reason — not the re-read GPS fix —
+  // decides whether this is still that attempt; see `resolveIdleAttempt`.
+  const attempt = useRef<IdleAttempt | null>(null);
   const submit = async () => {
     const text = reason.trim();
     if (text.length < 5) { setError('اكتب سبب الوقوف (٥ أحرف على الأقل).'); return; }
     setSaving(true); setError('');
     try {
-      const fix = await captureOnce({ maxAgeMs: 0 });
-      if (!fix) throw new Error(locationIssueMessage() || 'GPS مطلوب — فعّل الموقع لإرسال تبرير الوقوف.');
-      const location = { lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy };
-      const pending = attempt.current;
-      // A retry must confirm the exact record already sent; changing it needs a fresh ID.
-      const saved = pending && pending.reason === text && pending.location.lat === location.lat
-        && pending.location.lng === location.lng && pending.location.accuracy === location.accuracy
-        ? pending : { id: randomUUID(), reason: text, location };
-      attempt.current = saved;
+      // Resolved and saved before the network: a retry sends this exact record and does not
+      // re-read the GPS, so a moved fix cannot turn one stop into two rows.
+      const record = await resolveIdleAttempt(attempt.current, text, async () => {
+        const fix = await captureOnce({ maxAgeMs: 0 });
+        if (!fix) { setError(locationIssueMessage() || 'GPS مطلوب — فعّل الموقع لإرسال تبرير الوقوف.'); return null; }
+        return { lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy };
+      }, randomUUID);
+      if (!record) return;
+      attempt.current = record;
       const deviceId = await getDeviceId();
-      await reportIdle(saved.id, saved.reason, saved.location, deviceId);
+      await reportIdle(record.id, record.reason, record.location, deviceId);
       attempt.current = null;
       onClose();
     } catch (e) { setError((e as Error).message); }
