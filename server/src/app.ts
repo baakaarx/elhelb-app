@@ -3049,14 +3049,37 @@ export function createApp(overrides: Partial<Config> = {}) {
     return days > MAX_RANGE_DAYS;
   }
   const RANGE_ERROR = { error: `أقصى نطاق للتقارير ${MAX_RANGE_DAYS} يومًا. اختر فترة أقصر.`, code: 'RANGE_TOO_LARGE' };
-  app.get('/api/kpis', adminOnly, (req, res) => {
+  /**
+   * The KPI range, resolved once for the page and for both exports.
+   *
+   * A date that is present but unreadable used to be replaced by *today* silently: a typo in a
+   * fiscal-year export produced a file of today's numbers under a name that looked like the
+   * requested range. A register answers the question it was asked or refuses it; only an absent
+   * key falls back to the default day.
+   */
+  /**
+   * One range parser for every register: the KPI page and all CSV/XLSX exports.
+   *
+   * A date that is present but unreadable used to be replaced by *today* silently in the KPI
+   * routes: a typo in a fiscal-year export produced a file of today's numbers under a name that
+   * looked like the requested range. A register answers the question it was asked or refuses it;
+   * only an absent key falls back to the default day.
+   */
+  function dateRange(req: express.Request): { from: string; to: string } | { error: { error: string; code?: string } } {
     const today = localDate(config.timezone);
-    const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : today;
-    const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : from;
-    try { dayBounds(from, config.timezone); dayBounds(to, config.timezone); } catch { res.status(400).json({ error: 'نطاق التواريخ غير صحيح.' }); return; }
-    if (to < from) { res.status(400).json({ error: 'تاريخ النهاية قبل البداية.' }); return; }
-    if (rangeTooLong(from, to)) { res.status(400).json(RANGE_ERROR); return; }
-    res.json({ from, to, timezone: config.timezone, rows: kpiRowsFor(from, to) });
+    const badDate = (value: unknown) => value !== undefined && !(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
+    if (badDate(req.query.from) || badDate(req.query.to)) return { error: { error: 'التاريخ بصيغة YYYY-MM-DD.', code: 'DATE_INVALID' } };
+    const from = typeof req.query.from === 'string' ? req.query.from : today;
+    const to = typeof req.query.to === 'string' ? req.query.to : from;
+    try { dayBounds(from, config.timezone); dayBounds(to, config.timezone); } catch { return { error: { error: 'نطاق التواريخ غير صحيح.', code: 'DATE_INVALID' } }; }
+    if (to < from) return { error: { error: 'تاريخ النهاية قبل البداية.', code: 'DATE_ORDER' } };
+    if (rangeTooLong(from, to)) return { error: RANGE_ERROR };
+    return { from, to };
+  }
+  app.get('/api/kpis', adminOnly, (req, res) => {
+    const range = dateRange(req);
+    if ('error' in range) { res.status(400).json(range.error); return; }
+    res.json({ from: range.from, to: range.to, timezone: config.timezone, rows: kpiRowsFor(range.from, range.to) });
   });
   const KPI_HEADER = ['المهندس', 'المنطقة', 'أيام النشاط', 'عدد الزيارات', 'متوسط الزيارة (دقيقة)', 'المسافة (كم)', 'التقارير', 'مبالغ ميدانية قديمة غير محاسبية (ج.م)', 'التقارير اليومية'];
   const KPI_WIDTHS = [26, 18, 12, 14, 16, 12, 12, 14, 14];
@@ -3067,24 +3090,14 @@ export function createApp(overrides: Partial<Config> = {}) {
     ]);
   }
   app.get('/api/kpis.csv', adminOnly, (req, res) => {
-    const today = localDate(config.timezone);
-    const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : today;
-    const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : from;
-    try { dayBounds(from, config.timezone); dayBounds(to, config.timezone); }
-    catch { res.status(400).json({ error: 'نطاق التواريخ غير صحيح.' }); return; }
-    if (to < from) { res.status(400).json({ error: 'تاريخ النهاية قبل البداية.' }); return; }
-    if (rangeTooLong(from, to)) { res.status(400).json(RANGE_ERROR); return; }
-    sendCsv(res, `elhelb-kpis-${from}_${to}.csv`, KPI_HEADER, kpiExportRows(from, to));
+    const range = dateRange(req);
+    if ('error' in range) { res.status(400).json(range.error); return; }
+    sendCsv(res, `elhelb-kpis-${range.from}_${range.to}.csv`, KPI_HEADER, kpiExportRows(range.from, range.to));
   });
   app.get('/api/kpis.xlsx', adminOnly, (req, res) => {
-    const today = localDate(config.timezone);
-    const from = typeof req.query.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.from) ? req.query.from : today;
-    const to = typeof req.query.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.to) ? req.query.to : from;
-    try { dayBounds(from, config.timezone); dayBounds(to, config.timezone); }
-    catch { res.status(400).json({ error: 'نطاق التواريخ غير صحيح.' }); return; }
-    if (to < from) { res.status(400).json({ error: 'تاريخ النهاية قبل البداية.' }); return; }
-    if (rangeTooLong(from, to)) { res.status(400).json(RANGE_ERROR); return; }
-    sendXlsx(res, `elhelb-kpis-${from}_${to}.xlsx`, 'مؤشرات الأداء', KPI_HEADER, kpiExportRows(from, to), KPI_WIDTHS);
+    const range = dateRange(req);
+    if ('error' in range) { res.status(400).json(range.error); return; }
+    sendXlsx(res, `elhelb-kpis-${range.from}_${range.to}.xlsx`, 'مؤشرات الأداء', KPI_HEADER, kpiExportRows(range.from, range.to), KPI_WIDTHS);
   });
   /**
    * The two registers the dashboard shows but could not export.
@@ -3121,18 +3134,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     ]);
   }
   function exportRange(req: express.Request, res: express.Response, name: string, build: (from: string, to: string) => { header: string[]; rows: unknown[][]; widths?: number[] }) {
-    const today = localDate(config.timezone);
-    // A date that is there but unreadable is a mistake in the request, not an invitation to
-    // export today's file: the manager would print the wrong register and never notice.
-    const badDate = (value: unknown) => value !== undefined && !(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
-    if (badDate(req.query.from) || badDate(req.query.to)) { res.status(400).json({ error: 'التاريخ بصيغة YYYY-MM-DD.' }); return; }
-    const from = typeof req.query.from === 'string' ? req.query.from : today;
-    const to = typeof req.query.to === 'string' ? req.query.to : from;
-    let valid = true;
-    try { dayBounds(from, config.timezone); dayBounds(to, config.timezone); } catch { valid = false; }
-    if (!valid) { res.status(400).json({ error: 'نطاق التواريخ غير صحيح.' }); return; }
-    if (to < from) { res.status(400).json({ error: 'تاريخ النهاية قبل البداية.' }); return; }
-    if (rangeTooLong(from, to)) { res.status(400).json(RANGE_ERROR); return; }
+    const range = dateRange(req);
+    if ('error' in range) { res.status(400).json(range.error); return; }
+    const { from, to } = range;
     const table = build(from, to);
     if (name.endsWith('.xlsx')) {
       sendXlsx(res, `elhelb-${name.replace('.xlsx', '')}-${from}_${to}.xlsx`, 'السجل', table.header, table.rows as CellValue[][], table.widths ?? table.header.map(() => 16));
