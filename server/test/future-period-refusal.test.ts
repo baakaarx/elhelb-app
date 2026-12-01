@@ -56,3 +56,17 @@ test('today, the current month, and a range that began in the past are still ser
   // A missing date still means today, not an error.
   assert.equal((await client.get('/api/kpis').set(auth)).status, 200);
 });
+
+test('the same refusal covers the report and visit registers, not only the KPIs', async () => {
+  // The KPI routes were fixed first. The same question — «show me next year» — was still answered
+  // with an empty list by these three, and an empty list is indistinguishable from a quiet day.
+  for (const path of ['/api/reports?from=2036-01-01&to=2036-01-02', '/api/daily-reports?from=2036-01-01&to=2036-01-02', '/api/visits?date=2036-01-01']) {
+    const response = await client.get(path).set(auth);
+    assert.equal(response.status, 400, `${path}: ${response.status}`);
+    assert.equal(response.body.code, 'DATE_FUTURE', path);
+  }
+  // Today and an open-ended ask are still served: today is running, and no date means "everything".
+  assert.equal((await client.get(`/api/reports?from=${today}&to=${today}`).set(auth)).status, 200);
+  assert.equal((await client.get(`/api/visits?date=${today}`).set(auth)).status, 200);
+  assert.equal((await client.get('/api/reports').set(auth)).status, 200);
+});
