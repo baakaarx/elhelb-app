@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import request from 'supertest';
+import { io as connectClient, type Socket } from 'socket.io-client';
 import { createApp } from '../src/app.js';
 import { tokenHash } from '../src/auth.js';
 
@@ -20,7 +21,7 @@ const config = {
   staleGpsMinutes: 10, idleReasonMinutes: 60,
 };
 const instance = createApp(config);
-const { app, store } = instance;
+const { app, store, httpServer } = instance;
 const client = request(app);
 test.after(async () => { await instance.close(); });
 
@@ -82,4 +83,44 @@ test('an older phone that sends no ID keeps its behavior', async () => {
     .send({ reason: 'استراحة قصيرة بعد عودة من الزيارة', location: { lat: 31.2, lng: 29.9, accuracy: 9 }, deviceId: rep.device });
   assert.equal(legacy.status, 201, JSON.stringify(legacy.body));
   assert.equal(rows(rep.id), 1);
+});
+
+test('a new idle justification reaches the live dashboard, and the retry does not send it twice', async () => {
+  // The manager's alert «سكون بدون تبرير» disappears only when the overview is recomputed. The
+  // first save must push that update; otherwise the office keeps seeing an unexplained stop —
+  // and a retried save (a lost reply) must not raise a second event for one justification.
+  const rep = await makeRep('idle-live');
+  const port = await new Promise<number>(resolve => {
+    httpServer.listen(0, '127.0.0.1', () => resolve((httpServer.address() as { port: number }).port));
+  });
+  const socket: Socket = connectClient(`http://127.0.0.1:${port}`,
+    { auth: { token: await admin() }, reconnection: false, transports: ['websocket'] });
+  const events: Array<{ serverTime: number }> = [];
+  await new Promise<void>((resolve, reject) => {
+    socket.on('overview', data => events.push(data));
+    socket.on('connect_error', reject);
+    socket.on('connect', () => {
+      const until = Date.now() + 4000, wait = () => (events.length ? resolve() : Date.now() > until ? reject(new Error('timeout')) : setTimeout(wait, 50));
+      wait();
+    });
+  });
+  const startedAt = Date.now();
+  const id = randomUUID();
+  assert.equal((await justify(rep, id)).status, 201);
+  const seen = await new Promise<{ serverTime: number }>((resolve, reject) => {
+    const until = Date.now() + 4000;
+    const wait = () => {
+      const last = events[events.length - 1];
+      if (last?.serverTime >= startedAt && events.length > 1) return resolve(last);
+      if (Date.now() > until) return reject(new Error(`no pushed overview (${events.length} events)`));
+      setTimeout(wait, 50);
+    };
+    wait();
+  });
+  assert.ok(seen.serverTime >= startedAt, JSON.stringify(seen));
+  const before = events.length;
+  assert.equal((await justify(rep, id)).status, 200);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(events.length, before, 'a duplicate justification re-broadcast the overview');
+  socket.close();
 });

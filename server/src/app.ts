@@ -1196,6 +1196,10 @@ export function createApp(overrides: Partial<Config> = {}) {
       // A retry confirms the row already stored, including the silence it measured then.
       const stored = store.get('SELECT duration_minutes FROM idle_reports WHERE id=?', parsedId);
       idleMinutes = Number(stored?.duration_minutes ?? idleMinutes);
+      // The manager's «سكون بدون تبرير» alert is derived from the overview, so a stored
+      // justification has to be pushed. A retry is the same justification: it answers the phone
+      // and nothing more, or one stop would repaint the office twice.
+      if (!duplicate) { invalidateKpis(); broadcast(); }
       res.status(duplicate ? 200 : 201).json({ id, idleMinutes, duplicate });
       return;
     }
