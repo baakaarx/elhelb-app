@@ -19,7 +19,7 @@
  *      (أو npm run build قبلها لو dist مش موجود)
  *   2) في مجلد تاني أو نفس المجلد:
  *        BASE_URL=http://localhost:3001 ADMIN_EMAIL=admin@loadtest.local \
- *        ADMIN_PASSWORD='LoadTest12345!' ALLOW_WRITE_TEST=yes node loadtest-fixed.mjs
+ *        ADMIN_PASSWORD='LoadTest12345!' ALLOW_WRITE_TEST=yes node scripts/loadtest-fixed.mjs
  *
  * متغيرات البيئة:
  *   BASE_URL          رابط سيرفر الاختبار (مطلوب؛ مثال http://localhost:3001)
@@ -35,7 +35,7 @@
  *   ALLOW_REMOTE_WRITE_TEST  لازم "yes" بالإضافة للمتغير السابق إن كان الهدف غير محلي.
  * حتى localhost قد يستخدم قاعدة حقيقية؛ تحقق من أن قاعدة الاختبار مستقلة وفارغة قبل التشغيل.
  */
-import {createLoadtestPassword,validateLoadtestTarget} from './scripts/lib/loadtest-target.mjs';
+import {createLoadtestPassword,validateLoadtestTarget} from './lib/loadtest-target.mjs';
 
 const RAW_BASE_URL = process.env.BASE_URL || '';
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL;
