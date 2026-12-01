@@ -170,15 +170,25 @@ section('the price list: the office writes it, the field only reads it');
  * handed a price at all, and «stopped» leaves the list without asking the client's permission.
  */
 const tiers = (await get('/api/price-tiers', admin)).body?.tiers || [];
-check('the buyer types are the office\'s to read', Array.isArray(tiers) && tiers.length > 0, JSON.stringify(tiers.map(tier => tier.name)));
+// A production install is created with the manager account and nothing else: no seeded buyer
+// types, no demo customers, no sample items (docs/DEPLOY-VPS.md §4). This script runs against
+// exactly that server, so an empty list is the correct answer — the rule being checked is who may
+// read and write the list, not whether somebody already filled it. It used to demand a non-empty
+// list, which failed every fresh production box on three checks in a row.
+check('the buyer types are the office\'s to read', Array.isArray(tiers), JSON.stringify(tiers));
 check('and not the field\'s', (await get('/api/price-tiers', rep, 'rep')).status === 403);
+// Walk the documented first step (§4 of the deploy guide) instead of assuming it was taken: the
+// office adds a buyer type, and the price screen then has a column to type into. Creating the type
+// here also proves the write path on the box that serves the phones.
+const smokeTier = tiers.length ? tiers[0] : (await post('/api/price-tiers', admin, { name: `smoke نوع سعر ${Date.now()}` })).body?.tier;
+check('the office can add a buyer type on a fresh install', Boolean(smokeTier?.id), JSON.stringify(smokeTier ?? {}).slice(0, 90));
 const smokeName = `smoke صنف ${Date.now()}`;
 const createdProduct = await post('/api/products', admin, { name: smokeName, category: 'other', unit: 'عبوة', unitSize: '١ لتر', notes: 'ملاحظة مكتب' });
 check('an item is entered with its unit', createdProduct.status === 201, JSON.stringify(createdProduct.body).slice(0, 90));
 const productId = String(createdProduct.body?.product?.id || '');
 check('an item without a unit is refused with the sentence the office needs', (await post('/api/products', admin, { name: `smoke بلا وحدة ${Date.now()}`, category: 'other' })).status === 400);
 check('and the field cannot write the list at all', (await post('/api/products', rep, { name: 'صنف من الحقل', unit: 'عبوة' }, 'rep')).status === 403);
-check('the office puts a price on it per buyer type', (await put(`/api/products/${productId}/prices`, admin, { prices: [{ tierId: String(tiers[0]?.id || ''), price: 750 }] })).status === 200);
+check('the office puts a price on it per buyer type', (await put(`/api/products/${productId}/prices`, admin, { prices: [{ tierId: String(smokeTier?.id || ''), price: 750 }] })).status === 200);
 const phoneRows = (await get('/api/products', rep, 'rep')).body?.products || [];
 const phoneRow = phoneRows.find(row => row.id === productId);
 check('the phone reads the item and its pack', phoneRow?.name === smokeName && phoneRow?.unit === 'عبوة', JSON.stringify(phoneRow ?? { missing: { productId, rows: phoneRows.length } }).slice(0, 140));
@@ -202,7 +212,7 @@ section('the order the field agrees is the order the office prices');
  */
 const orderProduct = await post('/api/products', admin, { name: `smoke صنف طلبيات ${Date.now()}`, category: 'fertilizer', unit: 'شيكارة', unitSize: '٥٠ كجم' });
 const orderProductId = String(orderProduct.body?.product?.id || '');
-const orderTierId = String(tiers[0]?.id || '');
+const orderTierId = String(smokeTier?.id || '');
 check('the office gives the smoke customer a buyer type and the item its list price',
   (await patch(`/api/customers/${bookCustomerId}`, admin, { priceTierId: orderTierId })).status === 200
   && (await put(`/api/products/${orderProductId}/prices`, admin, { prices: [{ tierId: orderTierId, price: 750 }] })).status === 200);
