@@ -91,8 +91,10 @@ test('the reports feed can be narrowed by date instead of being cut at 300', asy
   assert.equal(mine.status, 200);
   assert.ok((mine.body.reports as Array<any>).some(report => report.id === created.body.report.id));
 
+  // A range that has not started yet is refused by every register (the KPI routes first, then
+  // these). It used to answer 200 with an empty list, which reads like a quiet day.
   const future = await client.get('/api/reports?from=2030-01-01&to=2030-01-02').set(auth(token));
-  assert.equal(future.status, 200);
-  assert.equal((future.body.reports as Array<any>).length, 0, 'a range with nothing in it is empty, not everything');
+  assert.equal(future.status, 400);
+  assert.equal(future.body.code, 'DATE_FUTURE');
   assert.equal((await client.get('/api/reports?from=2026-02-01&to=2026-01-01').set(auth(token))).status, 400);
 });

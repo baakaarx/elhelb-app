@@ -2626,7 +2626,10 @@ export function createApp(overrides: Partial<Config> = {}) {
     const date = typeof req.query.date === 'string' ? req.query.date : undefined;
     const status = req.query.status === 'open' || req.query.status === 'closed' ? req.query.status : undefined;
     const repId = isAdmin && typeof req.query.repId === 'string' ? req.query.repId : undefined;
-    if (date) { try { dayBounds(date, config.timezone); } catch { res.status(400).json({ error: 'التاريخ غير صحيح.' }); return; } }
+    if (date) {
+      try { dayBounds(date, config.timezone); } catch { res.status(400).json({ error: 'التاريخ غير صحيح.' }); return; }
+      if (startsInFuture(date)) { res.status(400).json(DATE_FUTURE); return; }
+    }
     // The engineer app's screen is titled "زيارات اليوم" and asks without a date, so it used to
     // list — and count — every visit the account ever recorded. Yesterday's visits belong to
     // `?date=`, and the manager's feed still spans everything unless a date is given.
@@ -3057,6 +3060,19 @@ export function createApp(overrides: Partial<Config> = {}) {
   }
   const RANGE_ERROR = { error: `أقصى نطاق للتقارير ${MAX_RANGE_DAYS} يومًا. اختر فترة أقصر.`, code: 'RANGE_TOO_LARGE' };
   /**
+   * A register asked about a day that has not happened yet.
+   *
+   * The KPI routes refused this first (a mistyped fiscal year produced a spreadsheet of zeros
+   * under the requested year), but the same question can be asked of `/api/reports`,
+   * `/api/daily-reports` and `/api/visits`, and each answered 200 with an empty list — which reads
+   * exactly like a quiet day. One helper, one code, so the three do not drift apart again.
+   */
+  const DATE_FUTURE = { error: 'الفترة كلها بعد النهارده؛ مفيش بيانات تتقرأ منها. راجع السنة أو الشهر.', code: 'DATE_FUTURE' };
+  const startsInFuture = (from: string | undefined, to?: string) => {
+    const first = from ?? to;
+    return !!first && first > localDate(config.timezone);
+  };
+  /**
    * The KPI range, resolved once for the page and for both exports.
    *
    * A date that is present but unreadable used to be replaced by *today* silently: a typo in a
@@ -3303,6 +3319,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     if ((from || to) && rangeTooLong(from ?? to!, to ?? from!)) { res.status(400).json(RANGE_ERROR); return; }
     try { for (const day of [from, to]) if (day) dayBounds(day, config.timezone); }
     catch { res.status(400).json({ error: 'التاريخ غير صحيح.' }); return; }
+    if (startsInFuture(from, to)) { res.status(400).json(DATE_FUTURE); return; }
     const reports = listReports({ userId: isAdmin ? undefined : res.locals.user.id, type, status, repId, from, to });
     res.json({ reports });
   });
@@ -3396,6 +3413,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       for (const day of [from, to]) if (day) dayBounds(day, config.timezone);
     } catch { res.status(400).json({ error: 'التاريخ غير صحيح.' }); return; }
     if (from && to && to < from) { res.status(400).json({ error: 'تاريخ النهاية قبل البداية.' }); return; }
+    if (startsInFuture(from ?? date, to)) { res.status(400).json(DATE_FUTURE); return; }
     res.json({ reports: listDailyReports(store, { userId: isAdmin ? undefined : res.locals.user.id, repId, status, date, from, to }) });
   });
   app.get('/api/daily-reports/:id', auth, (req, res) => {
