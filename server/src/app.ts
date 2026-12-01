@@ -26,6 +26,7 @@ import { createWarehouseRouter, createStaffRouter } from './warehouse.js';
 import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
 import { isPushToken, sendPush } from './push.js';
+import { installArabicValidation } from './zodArabic.js';
 
 const CONSENT_VERSION = '1.0';
 /** How far a phone's clock may run ahead before every fix in the batch is refused. */
@@ -241,6 +242,9 @@ const sendOrder = z.object({
 }).strict();
 
 export function createApp(overrides: Partial<Config> = {}) {
+  // Validation text is part of the product: see zodArabic.ts for why this is configured once here
+  // rather than passed to every schema in the file.
+  installArabicValidation();
   const config = { ...readConfig(), ...overrides };
   const store = new Store(config.dbPath, { seedDefaultPriceTiers: !config.production });
   const app = express();
