@@ -48,3 +48,27 @@ test('an undecodable path segment is a bad request, not a server failure', async
     assert.equal(logs.length, 0, 'a client mistake should not be logged as a server error');
   } finally { console.error = previous; }
 });
+
+test('a malformed KPI date is refused instead of silently exported as today', async () => {
+  // `from`/`to` were only checked against a shape regex and then silently replaced by *today*
+  // when the shape did not match. A typo in a fiscal-year export returned a file of today's
+  // numbers under a name that looked like the requested period, and the JSON endpoint answered
+  // 200 with a range nobody asked for. Only an omitted key may fall back to the default day.
+  for (const query of ['from=2025-06-01&to=typo', 'from=typo', 'to=2025-06-01&from=', 'from=2025-6-1&to=2025-06-30']) {
+    for (const path of ['/api/kpis', '/api/kpis.csv', '/api/kpis.xlsx']) {
+      const result = await client.get(`${path}?${query}`).set(auth);
+      assert.equal(result.status, 400, `${path}?${query} → ${result.status}`);
+      assert.equal(result.body.code, 'DATE_INVALID', `${path}?${query} code`);
+    }
+  }
+  // An omitted range still means today, and a real range is untouched.
+  const today = await client.get('/api/kpis').set(auth);
+  assert.equal(today.status, 200);
+  assert.equal(today.body.from, today.body.to);
+  const real = await client.get('/api/kpis?from=2026-03-01&to=2026-03-02').set(auth);
+  assert.equal(real.status, 200);
+  assert.deepEqual([real.body.from, real.body.to], ['2026-03-01', '2026-03-02']);
+  for (const query of ['from=2026-03-02&to=2026-03-01', 'from=2020-01-01&to=2026-01-01']) {
+    assert.equal((await client.get(`/api/kpis?${query}`).set(auth)).status, 400, query);
+  }
+});
