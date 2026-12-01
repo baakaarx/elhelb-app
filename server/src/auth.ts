@@ -90,7 +90,10 @@ export function clientRoleMismatch(client: ClientRole) {
 }
 
 function cookieSecure(req: Request): boolean {
-  return req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+  // `req.secure` reads `X-Forwarded-Proto` only when Express is told to trust the proxy.
+  // Reading the header directly meant any client could announce `https` on a plain connection
+  // and be handed a `Secure` cookie the browser then drops — a login that silently fails.
+  return req.secure;
 }
 /**
  * `Lax` in every environment. The manager website is served by the same origin as the API, so a
