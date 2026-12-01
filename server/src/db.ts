@@ -256,6 +256,26 @@ export class Store {
         amount_piasters INTEGER NOT NULL CHECK(amount_piasters >= 0), actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
         actor_name TEXT NOT NULL, request_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+
+      -- The old balance could be recorded once and never corrected. Each row here is one signed
+      -- change to it (a mistyped digit is -450000), never an overwrite: the history is the proof.
+      CREATE TABLE IF NOT EXISTS office_debt_corrections_v1 (
+        id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL REFERENCES customers(id),
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters<>0),
+        reason TEXT NOT NULL,
+        actor_id TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        request_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS office_debt_corrections_v1_customer ON office_debt_corrections_v1(customer_id, created_at);
+      -- A correction the office gave up waiting for; a late retry must not resurrect it.
+      CREATE TABLE IF NOT EXISTS cancelled_debt_corrections_v1 (
+        id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
       -- A rejected opening may still arrive late; keep only the guard identity and office actor.
       CREATE TABLE IF NOT EXISTS cancelled_openings_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
