@@ -651,6 +651,10 @@ export class Store {
       { table:'users', column:'approval_status', sql:"ALTER TABLE users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'" },
       { table:'users', column:'device_id', sql:"ALTER TABLE users ADD COLUMN device_id TEXT NOT NULL DEFAULT ''" },
       { table:'users', column:'access_scope', sql:"ALTER TABLE users ADD COLUMN access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full','warehouse'))" },
+      // «أقل من ١٠٠» was the same number for a 100 kg sack, 100 bottles and 100 tonnes. Each item
+      // now carries its own reorder point, in thousandths of its unit; null keeps the old default
+      // so an untouched catalogue behaves exactly as before.
+      { table:'products', column:'min_milli_qty', sql:'ALTER TABLE products ADD COLUMN min_milli_qty INTEGER' },
       { table:'visits', column:'auto_closed', sql:'ALTER TABLE visits ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'recorded_offline', sql:'ALTER TABLE visits ADD COLUMN recorded_offline INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'customer_id', sql:'ALTER TABLE visits ADD COLUMN customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL' },

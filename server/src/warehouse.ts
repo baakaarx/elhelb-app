@@ -20,10 +20,10 @@ export function createWarehouseRouter(store: Store) {
   const warehouseColumns = new Set(store.all('PRAGMA table_info(warehouses)').map(column => column.name));
   const legacyColumns = new Set(store.all('PRAGMA table_info(stock_movements)').map(column => column.name));
   const legacyHistory = legacyColumns.size > 0 && !['id','kind','product_id','from_warehouse_id','to_warehouse_id','milli_qty','note','actor_id','actor_name','created_at'].every(column => legacyColumns.has(column)) && !!store.get('SELECT 1 FROM stock_movements LIMIT 1');
-  const product = (productId: string) => store.get('SELECT id,name,category,unit,unit_size AS unitSize,active FROM products WHERE id=?', productId);
+  const product = (productId: string) => store.get('SELECT id,name,category,unit,unit_size AS unitSize,active,min_milli_qty AS minMilli FROM products WHERE id=?', productId);
   router.get('/products', (_req, res) => {
-    const products = store.all('SELECT id,name,category,unit,unit_size AS unitSize,active FROM products ORDER BY active DESC,name COLLATE NOCASE');
-    res.json({ products: products.map(p => ({ ...p, active: !!p.active })) });
+    const products = store.all('SELECT id,name,category,unit,unit_size AS unitSize,active,min_milli_qty AS minMilli FROM products ORDER BY active DESC,name COLLATE NOCASE');
+    res.json({ products: products.map(p => ({ ...p, active: !!p.active, minQty: p.minMilli == null ? null : Number(p.minMilli) / 1000 })) });
   });
   router.post('/products', (req, res) => {
     const parsed = productFields.safeParse(req.body);
@@ -40,7 +40,9 @@ export function createWarehouseRouter(store: Store) {
   router.patch('/products/:id', (req, res) => {
     const current = product(String(req.params.id));
     if (!current) { res.status(404).json({ error: 'الصنف غير موجود.' }); return; }
-    const parsed = z.object({ name:name.optional(), category:z.enum(['fertilizer','pesticide','other']).optional(), unit:z.string().trim().min(1).max(40).optional(), unitSize:z.string().trim().max(60).optional(), active:z.boolean().optional() }).strict().safeParse(req.body);
+    const parsed = z.object({ name:name.optional(), category:z.enum(['fertilizer','pesticide','other']).optional(), unit:z.string().trim().min(1).max(40).optional(), unitSize:z.string().trim().max(60).optional(), active:z.boolean().optional(),
+      // The reorder point, in the item's own unit. `null` clears it back to the default.
+      minQty:z.number().min(0).max(1_000_000).nullable().optional() }).strict().safeParse(req.body);
     if (!parsed.success || !Object.keys(parsed.data).length) { res.status(400).json({ error: 'بيانات الصنف غير صحيحة.' }); return; }
     const p = parsed.data;
     if ((p.unit !== undefined && p.unit !== current.unit || p.unitSize !== undefined && p.unitSize !== current.unitSize)
@@ -54,7 +56,12 @@ export function createWarehouseRouter(store: Store) {
       if (!locked) throw new Error('PRODUCT_MISSING');
       const lockedUnit = p.unit ?? locked.unit, lockedSize = p.unitSize ?? locked.unitSize;
       if ((lockedUnit !== locked.unit || lockedSize !== locked.unitSize) && store.get('SELECT 1 FROM warehouse_stock WHERE product_id=? LIMIT 1', current.id)) throw new Error('PRODUCT_HAS_STOCK');
-      store.run('UPDATE products SET name=?,category=?,unit=?,unit_size=?,active=?,updated_at=? WHERE id=?', p.name ?? locked.name, p.category ?? locked.category, lockedUnit, lockedSize, p.active === undefined ? locked.active : Number(p.active), Date.now(), current.id);
+      // `minQty` is stored in thousandths like every other quantity; undefined leaves it alone and
+      // null clears it back to the shared default.
+      // A row read before the column existed comes back `undefined`, which SQLite refuses to bind;
+      // the two are the same meaning here, so it is normalised to null.
+      const minMilli = p.minQty === undefined ? (locked.min_milli_qty ?? null) : p.minQty === null ? null : Math.round(p.minQty * 1000);
+      store.run('UPDATE products SET name=?,category=?,unit=?,unit_size=?,active=?,min_milli_qty=?,updated_at=? WHERE id=?', p.name ?? locked.name, p.category ?? locked.category, lockedUnit, lockedSize, p.active === undefined ? locked.active : Number(p.active), minMilli, Date.now(), current.id);
       store.audit(res.locals.user.id, 'warehouse.product.update', { productId: current.id });
     }); } catch(e) {
       if ((e as Error).message === 'PRODUCT_MISSING') {res.status(404).json({error:'الصنف غير موجود.'});return;}
@@ -119,10 +126,14 @@ export function createWarehouseRouter(store: Store) {
   });
   router.get('/low-stock', (_req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
-    const rows=store.all(`SELECT w.id AS warehouseId,w.name AS warehouseName,p.id AS productId,p.name AS productName,p.unit,p.unit_size AS unitSize,s.milli_qty AS qty
+    // The reorder point belongs to the item: 100 kg of fertiliser and 100 bottles of pesticide are
+    // not the same shortage. An item that has not been given one keeps the old «less than 100»
+    // default, so an untouched catalogue reads exactly as it did before.
+    const rows=store.all(`SELECT w.id AS warehouseId,w.name AS warehouseName,p.id AS productId,p.name AS productName,p.unit,p.unit_size AS unitSize,s.milli_qty AS qty,
+      COALESCE(p.min_milli_qty,100000) AS minMilli
       FROM warehouse_stock s JOIN warehouses w ON w.id=s.warehouse_id JOIN products p ON p.id=s.product_id
-      WHERE p.active=1 AND s.milli_qty<100000 AND w.id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1) ORDER BY w.name COLLATE NOCASE,p.name COLLATE NOCASE,p.id`);
-    res.json({items:rows.map(row=>({...row,qty:Number(row.qty)/1000}))});
+      WHERE p.active=1 AND s.milli_qty<COALESCE(p.min_milli_qty,100000) AND w.id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1) ORDER BY w.name COLLATE NOCASE,p.name COLLATE NOCASE,p.id`);
+    res.json({items:rows.map(row=>({...row,qty:Number(row.qty)/1000,minQty:Number(row.minMilli)/1000}))});
   });
   router.get('/warehouses', (_req, res) => {
     res.json({ warehouses: store.all('SELECT id,name,created_at AS createdAt,EXISTS(SELECT 1 FROM damaged_warehouse_v1 d WHERE d.warehouse_id=warehouses.id) AS damaged FROM warehouses ORDER BY name COLLATE NOCASE').map(w=>({...w,damaged:!!w.damaged})), legacyHistory });

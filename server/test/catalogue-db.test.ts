@@ -33,7 +33,8 @@ function tierId(store: Store, name: string) {
 
 test('a new installation gets the price list, and starts with the three buyer types', () => {
   const { dir, store } = tempStore();
-  assert.deepEqual(columns(store, 'products'), ['id', 'name', 'category', 'unit', 'unit_size', 'notes', 'active', 'created_at', 'updated_at']);
+  // «min_milli_qty» is the item's own reorder point; null keeps the shared default.
+  assert.deepEqual(columns(store, 'products'), ['id', 'name', 'category', 'unit', 'unit_size', 'notes', 'active', 'created_at', 'updated_at', 'min_milli_qty']);
   assert.deepEqual(columns(store, 'product_prices'), ['product_id', 'tier_id', 'price', 'updated_at']);
   // A customer carries a buyer type, and it is not the relationship stage: «جديد» says where things
   // stand, «جملة» says what he pays.
