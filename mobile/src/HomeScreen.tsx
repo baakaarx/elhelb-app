@@ -10,6 +10,7 @@ import type { FieldBundle } from './useField';
 import { captureOnce, locationIssueMessage } from './location';
 import { getDeviceId } from './device';
 import { orderInvoiceNotices, readOrderInvoiceNotice, reportIdle, type OrderInvoiceNotice } from './api';
+import { randomUUID } from './tracking';
 
 type Props = {
   user: User;
@@ -265,14 +266,26 @@ function IdleSheet({ minutes, onClose }: { minutes: number; onClose: () => void 
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  // One justification per sheet, not per press: a lost reply is retried with the same ID, so the
+  // office counts one stop. A reason edited after a failed attempt is a different record.
+  const attempt = useRef<{ id: string; reason: string; location: { lat: number; lng: number; accuracy: number | null } } | null>(null);
   const submit = async () => {
-    if (reason.trim().length < 5) { setError('اكتب سبب الوقوف (٥ أحرف على الأقل).'); return; }
+    const text = reason.trim();
+    if (text.length < 5) { setError('اكتب سبب الوقوف (٥ أحرف على الأقل).'); return; }
     setSaving(true); setError('');
     try {
       const fix = await captureOnce({ maxAgeMs: 0 });
       if (!fix) throw new Error(locationIssueMessage() || 'GPS مطلوب — فعّل الموقع لإرسال تبرير الوقوف.');
+      const location = { lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy };
+      const pending = attempt.current;
+      // A retry must confirm the exact record already sent; changing it needs a fresh ID.
+      const saved = pending && pending.reason === text && pending.location.lat === location.lat
+        && pending.location.lng === location.lng && pending.location.accuracy === location.accuracy
+        ? pending : { id: randomUUID(), reason: text, location };
+      attempt.current = saved;
       const deviceId = await getDeviceId();
-      await reportIdle(reason.trim(), { lat: fix.lat, lng: fix.lng, accuracy: fix.accuracy }, deviceId);
+      await reportIdle(saved.id, saved.reason, saved.location, deviceId);
+      attempt.current = null;
       onClose();
     } catch (e) { setError((e as Error).message); }
     finally { setSaving(false); }
