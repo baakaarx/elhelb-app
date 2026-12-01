@@ -6,7 +6,7 @@ import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
 import {createLoadtestPassword,validateLoadtestTarget} from '../../scripts/lib/loadtest-target.mjs';
 
-const script=fileURLToPath(new URL('../../loadtest-fixed.mjs',import.meta.url));
+const script=fileURLToPath(new URL('../../scripts/loadtest-fixed.mjs',import.meta.url));
 test('generated account passwords are distinct and strong',()=>{
  const passwords=Array.from({length:100},()=>createLoadtestPassword());assert.equal(new Set(passwords).size,100);assert.ok(passwords.every(p=>p.length>=24&&!p.includes('LoadTest')));
 });
