@@ -32,7 +32,26 @@ jobs:
       - name: Typecheck all workspaces
         run: npm run typecheck
       - name: API tests
-        run: npm test
+        id: tests
+        # Tee the TAP stream: node --test writes the failing assertion there, and the next step
+        # turns it into a summary on the run page (`scripts/test-summary.mjs`) instead of leaving
+        # it inside a thirteen-hundred-line log.
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee tap.log
+      - name: Explain the test failures
+        if: failure() && steps.tests.outcome == 'failure'
+        run: node scripts/test-summary.mjs tap.log
+      - name: Upload the test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: api-test-log
+          path: |
+            tap.log
+            test-summary.md
+          if-no-files-found: ignore
+          retention-days: 5
       - name: Build server + dashboard
         run: npm run build
       - name: Upload dashboard bundle
