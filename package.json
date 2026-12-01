@@ -34,6 +34,8 @@
   "overrides": {
     "@expo/fingerprint": {
       "minimatch": "11.0.8"
-    }
+    },
+    "cross-spawn": "7.1.0",
+    "engine.io": "6.6.12"
   }
 }
