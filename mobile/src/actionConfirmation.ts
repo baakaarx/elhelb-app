@@ -42,3 +42,14 @@ export function confirmedCheckOut(id: string, input: { outcome: string; notes: s
     && (!input.notes.trim() || r.notes === input.notes.trim())
     && r.outLat === (input.location?.lat ?? null) && r.outLng === (input.location?.lng ?? null);
 }
+
+/**
+ * The idle justification has no stored entity to compare: the office needs the fact, not a copy.
+ * What the phone can check is that the reply names the request it sent, says whether it was
+ * already stored, and carries the measured silence. Anything else — an HTML error page, a proxy
+ * message, a reply to another request — leaves the phone unable to say whether it was filed.
+ */
+export function confirmedIdleReport(id: string, response: unknown): boolean {
+  const r = response as Value | null;
+  return !!r && typeof r === 'object' && r.id === id && typeof r.duplicate === 'boolean' && Number.isFinite(r.idleMinutes);
+}

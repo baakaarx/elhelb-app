@@ -4,7 +4,7 @@ import { getToken, setToken, clearTokenIfMatches, getOfflineSession, saveOffline
 import { canUseOfflineSession, isOfflineSessionExpired } from './offlineSessionPolicy';
 import { getBootInfo } from '../modules/offline-boot-identity';
 import { isConfirmedOrderResponse } from './orderDelivery';
-import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedReport } from './actionConfirmation';
+import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedIdleReport, confirmedReport } from './actionConfirmation';
 import { networkMessage } from './networkMessage';
 import { readWithDeadline } from './readDeadline';
 import type { Customer, DailyReportInput, GeoPoint, OrderInput, OrderView, Product, ReportInput, RepSummary, RouteResponse, Shift, ShiftResponse, User, Visit, VisitInput } from './types';
@@ -232,7 +232,7 @@ export async function stopShift(shiftId: string) {
 export async function reportIdle(id: string, reason: string, location: { lat: number; lng: number; accuracy: number | null }, deviceId: string) {
   const result = await request<{ id: string; idleMinutes: number; duplicate: boolean }>('/api/shifts/idle',
     { method: 'POST', body: JSON.stringify({ id, reason, location, deviceId }) }, undefined, { safeWriteDeadline: true });
-  if (!result || result.id !== id || typeof result.duplicate !== 'boolean' || !Number.isFinite(result.idleMinutes))
+  if (!confirmedIdleReport(id, result))
     throw new ApiError('تعذر التأكد من وصول تبرير الوقوف. لا تكرره؛ حدّث الشاشة وراجع مدير المتابعة.', 503, 'IDLE_CONFIRMATION_UNCERTAIN');
   return result;
 }

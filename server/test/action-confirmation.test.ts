@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedReport } from '../../mobile/src/actionConfirmation.js';
+import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedIdleReport, confirmedReport } from '../../mobile/src/actionConfirmation.js';
 import type { DailyReportInput, ReportInput, VisitInput } from '../../mobile/src/types.js';
 import { replayOutboxActions } from '../../mobile/src/outboxReplay.js';
 
@@ -41,4 +41,11 @@ test('checkout confirmation requires request identity or the original offline ti
  const identified={...body,requestId:'id',requestCapturedAt:2000};
  assert.equal(confirmedCheckOut('v',identified,{duplicate:true,visit:row,checkoutRecordedAt:2000}),false);
  assert.equal(confirmedCheckOut('v',identified,{duplicate:true,visit:row,checkoutRequestId:'id',checkoutCapturedAt:2000}),true);
+});
+test('an idle justification is confirmed only by the reply to its own request',()=>{
+  assert.equal(confirmedIdleReport('idle-1',{id:'idle-1',idleMinutes:12,duplicate:false}),true);
+  assert.equal(confirmedIdleReport('idle-1',{id:'idle-1',idleMinutes:12,duplicate:true}),true);
+  for(const response of [null,'<html>ok</html>',{id:'other',idleMinutes:12,duplicate:false},{id:'idle-1',duplicate:false},{id:'idle-1',idleMinutes:'12',duplicate:false}]){
+    assert.equal(confirmedIdleReport('idle-1',response),false,JSON.stringify(response));
+  }
 });
