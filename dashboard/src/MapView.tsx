@@ -27,6 +27,9 @@ const BASEMAPS = {
 } as const;
 type BasemapKey = keyof typeof BASEMAPS;
 
+// The place-name layer is part of the satellite picture, so it carries the same credit as the
+// imagery basemap: a layer without one shows Maxar/Esri tiles with no attribution at all.
+const IMAGERY_ATTRIBUTION = BASEMAPS.satellite.attribution;
 // Only the imagery needs a separate label layer for readable street/place names.
 const LABELS: Record<BasemapKey, string | null> = {
   street: null,
@@ -52,6 +55,9 @@ export default function MapView({ reps, selectedId, route, live = false, syncedA
   const layer = useRef<L.LayerGroup | null>(null);
   const baseLayer = useRef<L.TileLayer | null>(null);
   const labelLayer = useRef<L.TileLayer | null>(null);
+  // What the layers on screen actually are. The swap effect runs on mount too, and recreating the
+  // layer the constructor just built would download the same tiles twice.
+  const drawnBasemap = useRef<BasemapKey | null>(null);
   const [basemap, setBasemap] = useState<BasemapKey>('street');
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(1);
@@ -78,10 +84,11 @@ export default function MapView({ reps, selectedId, route, live = false, syncedA
     const config = BASEMAPS[basemap];
     baseLayer.current = L.tileLayer(config.url, { attribution: config.attribution, maxZoom: config.maxZoom, maxNativeZoom: config.maxNativeZoom }).addTo(instance);
     const labelUrl = LABELS[basemap];
-    labelLayer.current = labelUrl ? L.tileLayer(labelUrl, { maxZoom: 19, maxNativeZoom: 16, opacity: 0.9 }).addTo(instance) : null;
+    labelLayer.current = labelUrl ? L.tileLayer(labelUrl, { attribution: IMAGERY_ATTRIBUTION, maxZoom: 19, maxNativeZoom: 16, opacity: 0.9 }).addTo(instance) : null;
     L.control.zoom({ position: 'bottomleft' }).addTo(instance);
     L.control.scale({ position: 'bottomleft', metric: true, imperial: false }).addTo(instance);
     layer.current = L.layerGroup().addTo(instance);
+    drawnBasemap.current = basemap;
     map.current = instance;
     const resize = () => instance.invalidateSize();
     const busy = () => host.current?.classList.add('map-moving');
@@ -102,18 +109,24 @@ export default function MapView({ reps, selectedId, route, live = false, syncedA
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Swap the basemap in place; the map, the route and the zoom level stay untouched.
+  // Swap the basemap; the map, the route and the zoom level stay untouched.
+  //
+  // The tiles are swapped by replacing the layer, not by editing `options` on a live one. Leaflet
+  // reads a layer's credit with `getAttribution()` when the layer is *added* and only again when it
+  // is *removed*, so rewriting `options.attribution` in place never reaches the control: the corner
+  // kept saying «Esri — World Street Map» while drawing Maxar satellite imagery, and the place-name
+  // overlay that belongs to that imagery shipped with no credit at all. This line is a licence term
+  // of a third-party provider, not a caption, and the two basemaps credit different services.
   useEffect(() => {
     const instance = map.current;
-    if (!instance || !baseLayer.current) return;
+    if (!instance || !baseLayer.current || drawnBasemap.current === basemap) return;
+    drawnBasemap.current = basemap;
     const config = BASEMAPS[basemap];
-    baseLayer.current.setUrl(config.url);
-    baseLayer.current.options.attribution = config.attribution;
-    baseLayer.current.options.maxNativeZoom = config.maxNativeZoom;
+    instance.removeLayer(baseLayer.current);
+    baseLayer.current = L.tileLayer(config.url, { attribution: config.attribution, maxZoom: config.maxZoom, maxNativeZoom: config.maxNativeZoom }).addTo(instance);
     const labelUrl = LABELS[basemap];
-    if (labelUrl && !labelLayer.current) labelLayer.current = L.tileLayer(labelUrl, { maxZoom: 19, maxNativeZoom: 16, opacity: 0.9 }).addTo(instance);
-    else if (labelUrl && labelLayer.current) labelLayer.current.setUrl(labelUrl);
-    else if (!labelUrl && labelLayer.current) { instance.removeLayer(labelLayer.current); labelLayer.current = null; }
+    if (labelLayer.current) { instance.removeLayer(labelLayer.current); labelLayer.current = null; }
+    if (labelUrl) labelLayer.current = L.tileLayer(labelUrl, { attribution: IMAGERY_ATTRIBUTION, maxZoom: 19, maxNativeZoom: 16, opacity: 0.9 }).addTo(instance);
     instance.attributionControl.setPrefix('<a href="https://leafletjs.com/">Leaflet</a>');
   }, [basemap]);
 
