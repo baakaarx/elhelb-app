@@ -3,7 +3,6 @@ node_modules/
 dist/
 public/
 dashboard/public/fonts/
-.vercel/
 web-build/
 *.tsbuildinfo
 .env
