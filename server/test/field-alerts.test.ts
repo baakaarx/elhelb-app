@@ -338,3 +338,14 @@ test('the battery reading survives the fixes that carry none', async () => {
   assert.equal(Number(rep.battery?.percent), 9, 'the card has to find the last reported level');
   assert.equal(Number(rep.gap?.battery), 9, 'and so does the low-battery warning');
 });
+
+test('a malformed page size is refused as a request, never as a database failure', async () => {
+  // `Number('1.5')` is finite, so the old clamp passed 1.5 straight into SQLite's LIMIT, which
+  // only accepts an integer: the manager's justification panel answered 500 instead of ignoring
+  // the page size. The same endpoint must never turn a query string into a server error.
+  for (const value of ['1.5', '2.999', '-0.5', 'abc', '', '9999', '0']) {
+    const res = await client.get('/api/idle-reports').query({ limit: value }).set('Authorization', `Bearer ${token}`);
+    assert.equal(res.status, 200, `limit=${JSON.stringify(value)} → ${res.status} ${JSON.stringify(res.body)}`);
+    assert.ok(Array.isArray(res.body.reports));
+  }
+});

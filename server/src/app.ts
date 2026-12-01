@@ -2886,7 +2886,12 @@ export function createApp(overrides: Partial<Config> = {}) {
   });
   app.get('/api/idle-reports', auth, (req, res) => {
     const isAdmin = res.locals.user.role === 'admin';
-    const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+    // SQLite's LIMIT takes an integer. `Number('1.5')` is finite, so the old clamp passed 1.5 to
+    // the driver and the manager's justification panel answered 500 instead of a page of rows.
+    // Anything that is not a positive number falls back to the default page size.
+    const requestedLimit = Number(req.query.limit);
+    const limit = Number.isFinite(requestedLimit) && requestedLimit >= 1
+      ? Math.min(200, Math.floor(requestedLimit)) : 50;
     const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : undefined;
     let where = isAdmin ? '1=1' : 'idle_reports.user_id=?';
     const params: any[] = isAdmin ? [] : [res.locals.user.id];
