@@ -30,3 +30,21 @@ test('invalid dates and months remain clear 400s, and export authorization is un
  }
  for(const path of ['/api/monthly','/api/monthly.csv','/api/monthly.xlsx','/api/kpis.xlsx','/api/visits.xlsx'])assert.equal((await client.get(path)).status,401,path);
 });
+
+test('an undecodable path segment is a bad request, not a server failure', async () => {
+  // Express's router raises a URIError (with `.status = 400`) for a path such as `/api/customers/%FF`.
+  // The error handler only knew about JSON-parse and size errors, so every such probe produced a
+  // 500 and a logged stack trace. Percent-encoded junk is trivially reachable from any client.
+  const previous = console.error;
+  const logs: unknown[][] = [];
+  console.error = (...args: unknown[]) => logs.push(args);
+  try {
+    for (const path of ['/api/customers/%FF', '/api/orders/%E0%A4%A', '/api/visits/%FF', '/api/reports/%FF', '/api/daily-reports/%FF/pdf', '/api/reps/%FF/route']) {
+      const result = await client.get(path).set(auth);
+      assert.equal(result.status, 400, `${path} → ${result.status}`);
+      assert.ok(result.body.error, path);
+      assert.doesNotMatch(String(result.body.error), /URIError|Failed to decode/, path);
+    }
+    assert.equal(logs.length, 0, 'a client mistake should not be logged as a server error');
+  } finally { console.error = previous; }
+});

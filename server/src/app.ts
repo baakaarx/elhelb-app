@@ -3440,6 +3440,19 @@ export function createApp(overrides: Partial<Config> = {}) {
   app.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (error.type === 'entity.parse.failed') { res.status(400).json({ error: 'JSON غير صالح.' }); return; }
     if (error.type === 'entity.too.large') { res.status(413).json({ error: 'حجم الطلب أكبر من المسموح.' }); return; }
+    /*
+     * A malformed percent-encoding in a path segment (`/api/customers/%FF`) makes the router
+     * throw a URIError before any handler runs. Express marks it `status = 400`, but this handler
+     * only knew about body-parser errors, so a single junk URL answered 500 and printed a stack
+     * trace — a client-supplied path was being reported as a server fault. Only a 4xx carried by
+     * the error is honoured here; a genuine internal failure still has no numeric status and
+     * stays a logged 500.
+     */
+    const status = Number(error?.status ?? error?.statusCode);
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+      if (status === 413) { res.status(413).json({ error: 'حجم الطلب أكبر من المسموح.' }); return; }
+      res.status(status).json({ error: 'الطلب غير صالح — راجع العنوان والبيانات.' }); return;
+    }
     console.error(error);
     res.status(500).json({ error: 'حدث خطأ في الخادم. حاول مرة أخرى.' });
   });
