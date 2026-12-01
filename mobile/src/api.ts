@@ -225,8 +225,17 @@ export async function stopShift(shiftId: string) {
     throw new ApiError('تعذر التأكد من إنهاء الوردية المطلوبة. حدّث الشاشة وراجع حالة التتبع.', 503, 'SHIFT_CONFIRMATION_UNCERTAIN');
   return result;
 }
-export const reportIdle = (reason: string, location: { lat: number; lng: number; accuracy: number | null }, deviceId: string) =>
-  post<{ id: string; idleMinutes: number }>('/api/shifts/idle', { reason, location, deviceId });
+/**
+ * The justification carries its own ID so a lost reply can be retried. Without it the office got a
+ * second «سكون» row for one stop — the exact number a manager reads as a pattern.
+ */
+export async function reportIdle(id: string, reason: string, location: { lat: number; lng: number; accuracy: number | null }, deviceId: string) {
+  const result = await request<{ id: string; idleMinutes: number; duplicate: boolean }>('/api/shifts/idle',
+    { method: 'POST', body: JSON.stringify({ id, reason, location, deviceId }) }, undefined, { safeWriteDeadline: true });
+  if (!result || result.id !== id || typeof result.duplicate !== 'boolean' || !Number.isFinite(result.idleMinutes))
+    throw new ApiError('تعذر التأكد من وصول تبرير الوقوف. لا تكرره؛ حدّث الشاشة وراجع مدير المتابعة.', 503, 'IDLE_CONFIRMATION_UNCERTAIN');
+  return result;
+}
 /** Which social sign-ins this server can actually verify (it owns the client ids, not the app). */
 export const authProviders = () =>
   get<{ google: boolean; apple: boolean }>('/api/auth/providers').catch(() => ({ google: false, apple: false }));

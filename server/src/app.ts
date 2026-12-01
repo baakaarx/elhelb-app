@@ -1158,7 +1158,10 @@ export function createApp(overrides: Partial<Config> = {}) {
     invalidateKpis(); broadcast();
     res.json({ shift });
   });
-  const idleSchema = z.object({ reason: z.string().trim().min(5).max(1000), location: gpsLocation, deviceId: z.string().trim().min(3).max(120) }).strict();
+  // The phone names the justification so a lost reply can be retried: the same ID is the same
+  // stop, and a retry must not file a second «سكون» row. `id` is optional only so an older APK
+  // that never sent one keeps working until it is updated.
+  const idleSchema = z.object({ id: z.uuid().optional(), reason: z.string().trim().min(5).max(1000), location: gpsLocation, deviceId: z.string().trim().min(3).max(120) }).strict();
   app.post('/api/shifts/idle', repOnly, (req, res) => {
     const parsed = idleSchema.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'سبب الوقوف مطلوب مع الموقع — لا يمكن ترك الحقل فارغًا.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
@@ -1167,13 +1170,39 @@ export function createApp(overrides: Partial<Config> = {}) {
     const shift = store.get('SELECT * FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', res.locals.user.id);
     const now = Date.now();
     const lastLoc = store.get('SELECT recorded_at FROM locations WHERE user_id=? ORDER BY recorded_at DESC LIMIT 1', res.locals.user.id);
-    const idleMinutes = lastLoc ? Math.round((now - Number(lastLoc.recorded_at)) / 60000) : 0;
-    const id = randomUUID();
+    let idleMinutes = lastLoc ? Math.round((now - Number(lastLoc.recorded_at)) / 60000) : 0;
+    const parsedId = parsed.data.id;
+    let id = parsedId ?? randomUUID(), duplicate = false;
+    if (parsedId) {
+      // Identity, validation and insertion share the write lock: a concurrent retry cannot read
+      // «nothing yet» and insert a second row for the same justification.
+      try { store.transaction(() => {
+        const old = store.get('SELECT * FROM idle_reports WHERE id=?', parsedId);
+        if (old) {
+          const same = old.user_id === res.locals.user.id && old.reason === parsed.data.reason
+            && old.device_id === parsed.data.deviceId
+            && old.lat === parsed.data.location.lat && old.lng === parsed.data.location.lng
+            && old.accuracy === (parsed.data.location.accuracy ?? null);
+          if (!same) throw Object.assign(new Error('المعرّف ده مستخدم لتبرير سكون تاني ببيانات مختلفة. التبرير الجديد لم يُسجّل؛ حدّث الشاشة وأعد المحاولة.'), { idleGate: true, statusCode: 409, code: 'IDLE_REPORT_IN_USE' });
+          duplicate = true; return;
+        }
+        store.run('INSERT INTO idle_reports(id,user_id,shift_id,lat,lng,accuracy,reason,duration_minutes,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+          id, res.locals.user.id, shift?.id ?? null, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, parsed.data.reason, idleMinutes, parsed.data.deviceId, now);
+        store.audit(res.locals.user.id, 'shift.idle_report', { reason: parsed.data.reason, idleMinutes, deviceId: parsed.data.deviceId });
+      }); } catch (error) {
+        if ((error as { idleGate?: boolean })?.idleGate) { const e = error as { statusCode: number; message: string; code: string }; res.status(e.statusCode).json({ error: e.message, code: e.code }); return; }
+        throw error;
+      }
+      // A retry confirms the row already stored, including the silence it measured then.
+      const stored = store.get('SELECT duration_minutes FROM idle_reports WHERE id=?', parsedId);
+      idleMinutes = Number(stored?.duration_minutes ?? idleMinutes);
+      res.status(duplicate ? 200 : 201).json({ id, idleMinutes, duplicate });
+      return;
+    }
     store.run('INSERT INTO idle_reports(id,user_id,shift_id,lat,lng,accuracy,reason,duration_minutes,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
       id, res.locals.user.id, shift?.id ?? null, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, parsed.data.reason, idleMinutes, parsed.data.deviceId, now);
     store.audit(res.locals.user.id, 'shift.idle_report', { reason: parsed.data.reason, idleMinutes, deviceId: parsed.data.deviceId });
-    invalidateKpis(); broadcast();
-    res.status(201).json({ id, idleMinutes });
+    res.status(201).json({ id, idleMinutes, duplicate });
   });
   app.post('/api/shifts/stop', repOnly, (req, res) => {
     // Older clients sent no ID; retain their behavior until every phone is updated. New clients
