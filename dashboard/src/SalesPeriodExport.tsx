@@ -33,7 +33,9 @@ export default function SalesPeriodExport({timezone}:{timezone?:string}){
   <p className="muted small">الفواتير المؤكدة بصافي التصحيحات وقت التنزيل، حسب تاريخ البيع في توقيت النظام. يعرض مشتريات العملاء وترتيب المهندسين بالقيمة. الحساب المتوقف يظهر (مفصول)، والبيع غير المنسوب أو لحساب محذوف لا يدخل الترتيب. أسماء العملاء والمهندسين هي الأسماء الحالية.</p>
   <p className="muted small">كل تنزيل يُنشأ على حدة؛ لو حدث تصحيح بين تنزيل Excel وPDF قد تختلف الأرقام.</p>
   <div className="work-form"><label className="field"><span>نوع الفترة</span><select value={kind} disabled={busy} onChange={e=>{setKind(e.target.value as typeof kind);setError('');setFile(null);}}><option value="month">شهري</option><option value="year">سنوي</option></select></label>
-   {kind==='month'?<label className="field"><span>الشهر</span><input type="month" min="1900-01" max="9998-12" value={month} disabled={busy} onChange={e=>{setMonth(e.target.value);setFile(null);}} /></label>:<label className="field"><span>السنة</span><input type="number" min="1900" max="9998" step="1" value={year} disabled={busy} onChange={e=>{setYear(e.target.value);setFile(null);}} /></label>}
+   {/* The server refuses a period that has not started (400 DATE_FUTURE). The pickers say so
+       before the download does: no month after this one, no year after this one. */}
+   {kind==='month'?<label className="field"><span>الشهر</span><input type="month" min="1900-01" max={localMonth(timezone)} value={month} disabled={busy} onChange={e=>{setMonth(e.target.value);setFile(null);}} /></label>:<label className="field"><span>السنة</span><input type="number" min="1900" max={Number(localMonth(timezone).slice(0,4))} step="1" value={year} disabled={busy} onChange={e=>{setYear(e.target.value);setFile(null);}} /></label>}
    <button type="button" className="btn primary" disabled={busy||!period} onClick={()=>void download('xlsx')}>تنزيل Excel</button>
    <button type="button" className="btn ghost" disabled={busy||!period} onClick={()=>void download('pdf')}>تنزيل PDF</button></div>
   {busy&&<p role="status">جارٍ إعداد التقرير…</p>}{error&&<p className="error" role="alert">{error}</p>}
