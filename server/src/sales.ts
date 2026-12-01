@@ -19,6 +19,14 @@ const OPTIONS_PAGE_SIZE = 50;
 const bodySale = z.object({ id, customerId:entityId, warehouseId:entityId, orderId:entityId.optional(), repId:entityId.nullable().optional(), paid:money,
   lines:z.array(z.object({productId:entityId,qty:quantity,price:money,productSnapshot:z.object({name:z.string(),unit:z.string(),unitSize:z.string()}).strict().optional()}).strict()).max(100).default([]) }).strict();
 const bodyEntry = z.object({id,customerId:entityId,amount:money}).strict();
+/**
+ * A debt correction names the amount it changes, in piasters, signed: a typo of 5000 that should
+ * have been 500 is `-450000`. The sign is the whole point, so the amount carries it instead of
+ * two fields that a caller could set at once.
+ */
+const openingCorrectionBody=z.object({id,reason:z.string().trim().min(5).max(500),balancePiasters:z.number().int().safe(),revision:z.number().int().nonnegative(),
+  amountPiasters:z.number().int().refine(value=>value!==0,{message:'اكتب فرق المديونية.'})}).strict();
+
 const correctionBody=z.object({id,reason:z.string().trim().min(5).max(500),balancePiasters:z.number().int().safe(),revision:z.number().int().nonnegative(),
   lines:z.array(z.object({lineId:entityId,correctedMilli:z.number().int().nonnegative().max(100_000_000),returnedMilli:z.number().int().nonnegative().max(100_000_000),damagedMilli:z.number().int().nonnegative().max(100_000_000).optional(),stockKind:z.enum(['returned','error']).nullable()}).strict()).max(100),
   cash:z.object({kind:z.enum(['error','refund']),amountPiasters:z.number().int().positive().max(100_000_000_000)}).strict().nullable()}).strict();
@@ -65,8 +73,9 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     - COALESCE((SELECT SUM(amount_piasters) FROM office_receipts_v1 WHERE customer_id=?),0)
     - COALESCE((SELECT SUM(cl.amount_piasters) FROM office_correction_lines_v1 cl JOIN office_corrections_v1 x ON x.id=cl.correction_id JOIN office_sales_v1 s ON s.id=x.sale_id WHERE s.customer_id=?),0)
     + COALESCE((SELECT SUM(x.cash_piasters) FROM office_sales_v1 s JOIN office_corrections_v1 x ON x.sale_id=s.id WHERE s.customer_id=?),0)
-    + COALESCE((SELECT SUM(x.cash_piasters) FROM office_receipts_v1 r JOIN office_corrections_v1 x ON x.receipt_id=r.id WHERE r.customer_id=?),0) AS amount`,customerId,customerId,customerId,customerId,customerId,customerId)?.amount || 0);
-  const duplicate = (table:'office_sales_v1'|'office_receipts_v1'|'office_debts_v1'|'office_corrections_v1', entryId:string, payload:string, userId:string) => {
+    + COALESCE((SELECT SUM(x.cash_piasters) FROM office_receipts_v1 r JOIN office_corrections_v1 x ON x.receipt_id=r.id WHERE r.customer_id=?),0)
+    + COALESCE((SELECT SUM(amount_piasters) FROM office_debt_corrections_v1 WHERE customer_id=?),0) AS amount`,customerId,customerId,customerId,customerId,customerId,customerId,customerId)?.amount || 0);
+  const duplicate = (table:'office_sales_v1'|'office_receipts_v1'|'office_debts_v1'|'office_corrections_v1'|'office_debt_corrections_v1', entryId:string, payload:string, userId:string) => {
     const old = store.get(`SELECT actor_id,request_json FROM ${table} WHERE id=?`,entryId);
     if (!old) return 0;
     return old.actor_id === userId && old.request_json === payload ? 1 : -1;
@@ -265,11 +274,13 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       receipts AS (SELECT customer_id,SUM(amount_piasters) AS amount FROM office_receipts_v1 GROUP BY customer_id),
       line_corrections AS (SELECT s.customer_id,SUM(cl.amount_piasters) AS amount FROM office_correction_lines_v1 cl JOIN office_corrections_v1 x ON x.id=cl.correction_id JOIN office_sales_v1 s ON s.id=x.sale_id GROUP BY s.customer_id),
       sale_cash AS (SELECT s.customer_id,SUM(x.cash_piasters) AS amount FROM office_sales_v1 s JOIN office_corrections_v1 x ON x.sale_id=s.id GROUP BY s.customer_id),
-      receipt_cash AS (SELECT r.customer_id,SUM(x.cash_piasters) AS amount FROM office_receipts_v1 r JOIN office_corrections_v1 x ON x.receipt_id=r.id GROUP BY r.customer_id)
-      SELECT c.id,c.name,c.phone,COALESCE(d.amount,0)+COALESCE(s.amount,0)-COALESCE(r.amount,0)-COALESCE(l.amount,0)+COALESCE(sc.amount,0)+COALESCE(rc.amount,0) AS balance
+      receipt_cash AS (SELECT r.customer_id,SUM(x.cash_piasters) AS amount FROM office_receipts_v1 r JOIN office_corrections_v1 x ON x.receipt_id=r.id GROUP BY r.customer_id),
+      debt_corrections AS (SELECT customer_id,SUM(amount_piasters) AS amount FROM office_debt_corrections_v1 GROUP BY customer_id)
+      SELECT c.id,c.name,c.phone,COALESCE(d.amount,0)+COALESCE(s.amount,0)-COALESCE(r.amount,0)-COALESCE(l.amount,0)+COALESCE(sc.amount,0)+COALESCE(rc.amount,0)+COALESCE(dc.amount,0) AS balance
       FROM customers c LEFT JOIN debts d ON d.customer_id=c.id LEFT JOIN sales s ON s.customer_id=c.id
       LEFT JOIN receipts r ON r.customer_id=c.id LEFT JOIN line_corrections l ON l.customer_id=c.id
-      LEFT JOIN sale_cash sc ON sc.customer_id=c.id LEFT JOIN receipt_cash rc ON rc.customer_id=c.id ORDER BY c.rowid`).map(c=>({...c,balance:Number(c.balance)}));
+      LEFT JOIN sale_cash sc ON sc.customer_id=c.id LEFT JOIN receipt_cash rc ON rc.customer_id=c.id
+      LEFT JOIN debt_corrections dc ON dc.customer_id=c.id ORDER BY c.rowid`).map(c=>({...c,balance:Number(c.balance)}));
     const debtors=accounts.filter(c=>c.balance>0).sort((a,b)=>b.balance-a.balance);
     const creditors=accounts.filter(c=>c.balance<0).sort((a,b)=>a.balance-b.balance);
     const latest=store.all(`SELECT s.id,(SELECT number FROM office_invoice_numbers_v1 n WHERE n.sale_id=s.id) AS invoiceNumber,s.order_id AS orderId,c.name AS customerName,w.name AS warehouseName,
@@ -319,6 +330,23 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       cashRemaining:Number(record.paid)-Number(store.get(`SELECT COALESCE(SUM(cash_piasters),0) AS n FROM office_corrections_v1 WHERE ${key}=?`,targetId)?.n||0),snapshot:snapshot??null};
   }
   const readDetail=(type:string,targetId:string):ReturnType<typeof detail>=>{let result:ReturnType<typeof detail>=null;store.transaction(()=>{result=detail(type,targetId);});return result;};
+  /**
+   * The old balance — the debt a customer walked in with — was recorded exactly once and could
+   * never be changed, so one mistyped digit meant editing the database by hand while every
+   * running total silently disagreed with the paper. It gets the same shape as the other two
+   * correction targets: the original amount, the corrections applied to it, and the revision that
+   * makes a stale screen fail loudly instead of overwriting a colleague.
+   */
+  const openingDetail=(customerId:string)=>{
+    const record=store.get('SELECT d.id,d.customer_id AS customerId,d.amount_piasters AS amount,d.created_at AS createdAt,d.actor_name AS actorName,c.name AS currentName,c.phone AS currentPhone FROM office_debts_v1 d JOIN customers c ON c.id=d.customer_id WHERE d.customer_id=?',customerId);
+    if(!record)return null;
+    const events=store.all('SELECT id,reason,amount_piasters AS amount,actor_name AS actorName,created_at AS createdAt FROM office_debt_corrections_v1 WHERE customer_id=? ORDER BY created_at,rowid',customerId);
+    const corrected=events.reduce((sum,event)=>sum+Number(event.amount),0);
+    const current=Number(record.amount)+corrected;
+    const version=createHash('sha256').update(JSON.stringify({record,events})).digest('hex');
+    return {type:'opening',record,lines:[],events,version,revision:events.length,correctedAmount:corrected,currentAmount:current,
+      balancePiasters:balance(customerId),cashRemaining:0,snapshot:null};
+  };
   router.get('/invoice/:saleId/pdf',async(req,res)=>{
     const id=String(req.params.saleId);if(!z.uuid().safeParse(id).success){res.status(404).json({error:'البيعة غير موجودة.'});return;}
     const current=readDetail('sale',id);if(!current){res.status(404).json({error:'البيعة غير موجودة.'});return;}
@@ -330,7 +358,9 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     }catch(error){console.error('[invoice pdf]',error);res.status(500).json({error:'تعذر إنشاء ملف الفاتورة. حاول مرة أخرى.'});}
   });
   router.get('/corrections/:type/:targetId',(req,res)=>{
-    const result=readDetail(String(req.params.type),String(req.params.targetId));
+    const type=String(req.params.type),targetId=String(req.params.targetId);
+    const opening=():ReturnType<typeof openingDetail>=>{let value:ReturnType<typeof openingDetail>=null;store.transaction(()=>{value=openingDetail(targetId);});return value;};
+    const result=type==='opening'?opening():readDetail(type,targetId);
     if(!result){res.status(404).json({error:'العملية غير موجودة.'});return;}
     res.setHeader('Cache-Control','private, no-store');res.json(result);
   });
@@ -347,6 +377,48 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
       store.run('INSERT INTO cancelled_corrections_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
       store.audit(actor.id,'sales.correction_cancelled',{correctionId:requestId});
+    });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
+    res.json({ok:true,state,requestId});
+  });
+  router.post('/corrections/opening/:customerId',(req,res)=>{
+    const customerId=String(req.params.customerId), parsed=openingCorrectionBody.safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'راجع بيانات تصحيح المديونية وسببه.'});return;}
+    const data=parsed.data,actor=res.locals.user,request=JSON.stringify({customerId,...data});
+    const old=duplicate('office_debt_corrections_v1',data.id,request,actor.id);
+    if(old){res.status(old===1?200:409).json(old===1?{ok:true,duplicate:true,requestId:data.id}:{error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}
+    let replay=false;
+    try{store.transaction(()=>{
+      if(store.get('SELECT 1 FROM cancelled_debt_corrections_v1 WHERE id=?',data.id))throw Error('REQUEST_CANCELLED');
+      const locked=duplicate('office_debt_corrections_v1',data.id,request,actor.id);
+      if(locked===1){replay=true;return;} if(locked===-1)throw Error('REQUEST_CONFLICT');
+      const current=openingDetail(customerId);if(!current)throw Error('NOT_FOUND');
+      if(current.balancePiasters!==data.balancePiasters || current.revision!==data.revision)throw Error('STALE');
+      const next=current.currentAmount+Number(data.amountPiasters);
+      // The debt cannot go below zero: a negative opening balance would read as a credit the
+      // customer never gave, and every running total would start from a lie.
+      if(next<0)throw Error('QUANTITY');
+      store.run('INSERT INTO office_debt_corrections_v1 VALUES(?,?,?,?,?,?,?,?)',data.id,customerId,data.amountPiasters,data.reason,actor.id,actor.name,request,Date.now());
+      store.audit(actor.id,'sales.debt_correction',{correctionId:data.id,customerId,amountPiasters:data.amountPiasters});
+    });}catch(e){const code=(e as Error).message;const errors:Record<string,string>={
+      REQUEST_CANCELLED:'التصحيح ده اتوقف قبل التسجيل؛ راجع المكتب قبل إنشاء تصحيح آخر.',
+      REQUEST_CONFLICT:'رقم العملية مستخدم لبيانات مختلفة.',NOT_FOUND:'المديونية دي مش مسجلة للعميل.',
+      STALE:'المديونية اتغيرت؛ افتحها وراجعها من جديد.',QUANTITY:'التصحيح يخلي المديونية أقل من صفر.'};
+      if(errors[code]){res.status(409).json({error:errors[code],code});return;}throw e;}
+    if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
+    res.status(201).json({ok:true,duplicate:false,requestId:data.id});
+  });
+  // A cancelled debt correction must not land after the office gave up waiting for it.
+  router.post('/corrections/opening/settle-rejection',(req,res)=>{
+    const parsed=z.object({id:z.uuid()}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'معرّف التصحيح غير صحيح.'});return;}
+    const requestId=parsed.data.id,actor=res.locals.user;
+    let state:'recorded'|'cancelled'='cancelled';
+    try{store.transaction(()=>{
+      if(store.get('SELECT 1 FROM office_debt_corrections_v1 WHERE id=?',requestId)){state='recorded';return;}
+      const guard=store.get('SELECT actor_id FROM cancelled_debt_corrections_v1 WHERE id=?',requestId);
+      if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
+      store.run('INSERT INTO cancelled_debt_corrections_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
+      store.audit(actor.id,'sales.debt_correction_cancelled',{correctionId:requestId});
     });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
     res.json({ok:true,state,requestId});
   });
