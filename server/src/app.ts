@@ -3078,6 +3078,12 @@ export function createApp(overrides: Partial<Config> = {}) {
     try { dayBounds(from, config.timezone); dayBounds(to, config.timezone); } catch { return { error: { error: 'نطاق التواريخ غير صحيح.', code: 'DATE_INVALID' } }; }
     if (to < from) return { error: { error: 'تاريخ النهاية قبل البداية.', code: 'DATE_ORDER' } };
     if (rangeTooLong(from, to)) return { error: RANGE_ERROR };
+    // A range that begins after today cannot be a register: no visit, sale or fix exists in it
+    // yet. It used to be answered with a full list of every engineer and a row of zeros, which
+    // exports to a file that looks exactly like a quiet month — a mistyped fiscal year (2036 for
+    // 2026) produced a spreadsheet of zeros with the requested year in its name. Today itself is
+    // allowed because the day is still running.
+    if (from > today) return { error: { error: 'الفترة كلها بعد النهارده؛ مفيش بيانات تتقرأ منها. راجع السنة أو الشهر.', code: 'DATE_FUTURE' } };
     return { from, to };
   }
   app.get('/api/kpis', adminOnly, (req, res) => {
@@ -3185,7 +3191,15 @@ export function createApp(overrides: Partial<Config> = {}) {
     return { from, to, start, end };
   }
   function checkedMonthBounds(month: string, res: express.Response) {
-    try { return monthBounds(month); }
+    try {
+      const bounds = monthBounds(month);
+      // Same rule as the exported registers: a month that has not started yet has nothing to
+      // report, and a zeroed page with the month's name on it reads as a real quiet month.
+      if (bounds.from > localDate(config.timezone)) {
+        res.status(400).json({ error: 'الشهر ده لسه ما بدأش؛ مفيش بيانات تتقرأ منه.', code: 'DATE_FUTURE' }); return null;
+      }
+      return bounds;
+    }
     catch (error) {
       // Only date-validation failures are client errors; never return a raw exception message.
       const reason = error instanceof Error ? error.message : '';

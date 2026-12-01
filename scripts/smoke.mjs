@@ -75,6 +75,8 @@ const fix = (lat = 31.2, lng = 29.9, accuracy = 8) => ({ lat, lng, accuracy });
 const signIn = (email, password, client = 'admin') => post('/api/auth/login', null, { email, password }, client);
 const limiterHint = res => (res?.status === 429 ? ' — the login limiter (15 per 15 min per address) is in the way: wait a quarter of an hour or run from another address' : '');
 const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(Date.now());
+// A period the office has not reached yet: a register must refuse it rather than answer zeros.
+const nextYear = String(Number(today.slice(0, 4)) + 1);
 const runaway = `smoke.${Date.now()}@smoke.test`;
 
 const adminLogin = await signIn(ADMIN_EMAIL, ADMIN_PASSWORD);
@@ -382,6 +384,7 @@ check('the engineer summary carries what the phone draws',
 check('a month that does not exist is refused', (await get('/api/monthly?month=2026-13', admin)).status === 400);
 check('an inverted date range is refused', (await get(`/api/kpis?from=${today}&to=2000-01-01`, admin)).status === 400);
 check('two years at once is refused', (await get('/api/kpis?from=2020-01-01&to=2026-01-01', admin)).status === 400);
+check('a period that has not started is refused, not answered with zeros', (await get(`/api/kpis?from=${nextYear}-01-01&to=${nextYear}-01-02`, admin)).body?.code === 'DATE_FUTURE');
 
 section('the registers the owner asks for on paper');
 const visitsCsv = await get(`/api/visits.csv?from=${today}&to=${today}`, admin);
