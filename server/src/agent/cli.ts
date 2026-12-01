@@ -24,7 +24,7 @@ function getArg(name: string) {
 async function main() {
   const config = readConfig();
   const store = new Store(config.dbPath, { seedDefaultPriceTiers: !config.production });
-  const agent = new ElHelpAgent(store, config.timezone, { retentionDays: config.retentionDays });
+  const agent = new ElHelpAgent(store, config.timezone, { retentionDays: config.retentionDays, staleGpsMinutes: config.staleGpsMinutes, idleReasonMinutes: config.idleReasonMinutes });
 
   if (cmd === 'skills') {
     console.log('Loaded skills:');

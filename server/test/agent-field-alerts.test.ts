@@ -14,6 +14,9 @@ const config = {
   dbPath: ':memory:', production: false, retentionDays: 30, timezone: 'Africa/Cairo',
   adminEmail: 'admin@mandoub.test', adminPassword: 'TestPassword123!', allowedOrigins: [], port: 0,
   staleGpsMinutes: 10,
+  // The «بلا زيارات» alert waits this long into the shift; it is the installation's
+  // IDLE_REASON_MINUTES, the same number /api/health publishes.
+  idleReasonMinutes: 60,
 };
 const instance = createApp(config);
 const { store } = instance;
@@ -44,7 +47,7 @@ function addVisit(userId: string, checkedInAt: number, customer: string) {
 }
 
 function codesFor(repId: string) {
-  const result = fieldAlerts(store, { timezone: config.timezone });
+  const result = fieldAlerts(store, { timezone: config.timezone, staleGpsMinutes: config.staleGpsMinutes, idleReasonMinutes: config.idleReasonMinutes });
   return (result.details.alerts as Array<{ repId: string; code: string }>)
     .filter(a => a.repId === repId)
     .map(a => a.code);

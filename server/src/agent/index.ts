@@ -14,7 +14,7 @@ export class ElHelpAgent {
   startedAt = Date.now();
   version = '1.0.0-local';
 
-  constructor(private store: Store, private timezone: string, private config: { retentionDays: number }) {
+  constructor(private store: Store, private timezone: string, private config: { retentionDays: number; staleGpsMinutes: number; idleReasonMinutes: number }) {
     this.refreshSkills();
   }
 
@@ -56,7 +56,7 @@ export class ElHelpAgent {
         break;
       }
       case 'field-alerts': {
-        const r = fieldAlerts(this.store, { timezone: this.timezone });
+        const r = fieldAlerts(this.store, { timezone: this.timezone, staleGpsMinutes: this.config.staleGpsMinutes, idleReasonMinutes: this.config.idleReasonMinutes });
         result = { summary: r.summary, details: r.details, suggestions: r.suggestions, skill: 'elhelp-agent-core' };
         break;
       }
