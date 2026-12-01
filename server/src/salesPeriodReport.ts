@@ -14,6 +14,10 @@ function bounds(period:string,timezone:string){
  const year=Number(period.slice(0,4)),month=period.length===7?Number(period.slice(5)):null;
  if(year<1900||year>9998||(month!==null&&(month<1||month>12)))throw Object.assign(new Error('اختار شهرًا أو سنة صحيحة.'),{statusCode:400});
  const first=month?`${period}-01`:`${period}-01-01`;
+ // A period that has not started yet holds no confirmed sale. Answering it built a report of
+ // zeros under the requested month's name — a mistyped year (2036 for 2026) downloaded as a
+ // spreadsheet that looks like a quiet period rather than like a mistake.
+ if(first>localDate(timezone))throw Object.assign(new Error('الفترة دي لسه ما بدأتش؛ مفيش مبيعات مؤكدة تتقرأ منها. راجع الشهر أو السنة.'),{statusCode:400});
  const last=month?`${period}-${String(new Date(Date.UTC(year,month,0)).getUTCDate()).padStart(2,'0')}`:`${period}-12-31`;
  return {start:dayBounds(first,timezone).start,end:dayBounds(last,timezone).end};
 }
