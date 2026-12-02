@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { hashPassword } from '../src/auth.js';
 
 /**
  * «رقم التشغيلة والصلاحية».
@@ -296,4 +297,20 @@ test('a transfer carries the batch and the date to the destination shelf', async
   assert.equal(here.find((l: any) => l.batch === 'MOVE-ME').qty, 2, 'the source keeps two');
   assert.equal(there.find((l: any) => l.batch === 'MOVE-ME').qty, 4, 'the destination has four, same batch');
   assert.equal(there.find((l: any) => l.batch === 'MOVE-ME').expiresOn, day(45), 'and the same expiry date');
+});
+
+test('the batches are the office\'s business, not the field engineer\'s', async () => {
+  // A rep may sell from a shelf; they may not decide what a delivery's batch number or expiry is,
+  // and they may not browse the company's expiry exposure.
+  const repEmail = `rep-lots-${Date.now()}@test.local`;
+  instance.store.run('INSERT INTO users(id,name,email,password_hash,role,created_at) VALUES (?,?,?,?,?,?)',
+    randomUUID(), 'مهندس تشغيلات', repEmail, hashPassword('RepPassword123!'), 'rep', Date.now());
+  const asRep = { Authorization: `Bearer ${(await client.post('/api/auth/login').send({ email: repEmail, password: 'RepPassword123!' })).body.token}` };
+  assert.ok(asRep.Authorization.length > 20, 'the rep logged in');
+  const product = await item('صنف صلاحية مهندس');
+  await open(product, 1);
+  const receive = await client.post('/api/stock/lots').set(asRep).send({ id: randomUUID(), warehouseId: warehouse, productId: product, batch: 'NOPE', expiresOn: day(10), qty: 1 });
+  assert.equal(receive.status, 403);
+  assert.equal((await client.get('/api/stock/lots').set(asRep)).status, 403);
+  assert.equal((await client.get('/api/stock/expiring').set(asRep)).status, 403);
 });
