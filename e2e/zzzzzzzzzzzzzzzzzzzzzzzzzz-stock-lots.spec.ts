@@ -45,9 +45,11 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   const after = (await (await page.request.get(`/api/warehouse/stock?warehouseId=${warehouse}`, { headers })).json()).stock.find((x: { id: string }) => x.id === product).qty;
   expect(after).toBe(26);
 
-  // It shows in the warehouse's own lot table, with what is left.
-  await expect(panel).toContainText('B-2026-14');
-  await expect(panel).toContainText('٢٦');
+  // It shows in the warehouse's own lot table, with what is left. The panel also holds the alert
+  // list and a warehouse picker full of names, so the assertion is pinned to the table row.
+  const row = panel.locator('table.kpi-table tbody tr').filter({ hasText: 'B-2026-14' });
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('٢٦');
 
   // And the alert list answers «what expires next» in words, not as a raw date.
   const alerts = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' });

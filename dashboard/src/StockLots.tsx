@@ -20,8 +20,12 @@ type Warehouse = { id: string; name: string; damaged?: boolean };
 const qtyText = (value: number) => value.toLocaleString('ar-EG', { maximumFractionDigits: 3 });
 const parseQty = (value: string) => { const normalized = normalizeDecimal(value); return /^\d+(\.\d+)?$/.test(normalized) ? Number(normalized) : NaN; };
 /** «باقي ٥ أيام» reads better than a date the reader has to subtract from today. */
-const daysText = (days: number | null) =>
-  days === null ? 'بدون صلاحية' : days < 0 ? `منتهية من ${Math.abs(days)} يوم` : days === 0 ? 'تنتهي اليوم' : `باقي ${days} يوم`;
+/** Arabic-Indic digits, like every other number on the page: «باقي ٧ يوم», not «باقي 7 يوم». */
+const daysText = (days: number | null) => {
+  if (days === null) return 'بدون صلاحية';
+  const count = Math.abs(days).toLocaleString('ar-EG');
+  return days < 0 ? `منتهية من ${count} يوم` : days === 0 ? 'تنتهي اليوم' : `باقي ${count} يوم`;
+};
 
 export default function StockLots() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
