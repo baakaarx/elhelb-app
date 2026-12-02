@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import type { Store } from './db.js';
+import { officeToday } from './businessDate.js';
 
 /**
  * «رقم التشغيلة والصلاحية».
@@ -47,11 +48,6 @@ function addDays(date: string, days: number): string {
   const [year, month, day] = date.split('-').map(Number);
   const moved = new Date(Date.UTC(year, month - 1, day + days));
   return moved.toISOString().slice(0, 10);
-}
-
-function localToday(timezone: string): string {
-  try { return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(new Date()); }
-  catch { return new Date().toISOString().slice(0, 10); }
 }
 
 export function createStockLotsRouter(store: Store, timezone: string) {
@@ -122,7 +118,7 @@ export function createStockLotsRouter(store: Store, timezone: string) {
     if (outcome === 'product') { res.status(400).json({ error: 'الصنف غير موجود.' }); return; }
     if (outcome === 'damaged') { res.status(409).json({ error: 'مخزن التالف للعرض واستقبال مرتجعات الفواتير فقط.', code: 'DAMAGED_READ_ONLY' }); return; }
     if (outcome === 'no-stock') { res.status(409).json({ error: 'الصنف مالوش رصيد في المخزن ده؛ سجّل رصيد افتتاحي الأول.', code: 'STOCK_NOT_INITIALIZED' }); return; }
-    const today = localToday(timezone);
+    const today = officeToday(timezone);
     const row = store.get(`${select} WHERE l.id=?`, data.id);
     res.status(outcome === 'replay' ? 200 : 201).json({ ok: true, duplicate: outcome === 'replay', lot: shape(row, today) });
   });
@@ -138,7 +134,7 @@ export function createStockLotsRouter(store: Store, timezone: string) {
     if (req.query.hasLeft === '1') where.push('l.milli_qty > COALESCE((SELECT SUM(t2.milli_qty) FROM stock_lot_takes_v1 t2 WHERE t2.lot_id=l.id),0)');
     const rows = store.all(`${select}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}
       ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at LIMIT 500`, ...params);
-    const today = localToday(timezone);
+    const today = officeToday(timezone);
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({ lots: rows.map(row => shape(row, today)).filter(lot => lot.qty > 0 || req.query.hasLeft !== '1'), today });
   });
@@ -150,7 +146,7 @@ export function createStockLotsRouter(store: Store, timezone: string) {
   router.get('/expiring', (req, res) => {
     if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
     const days = Math.min(365, Math.max(1, Math.floor(Number(req.query.days) || 30)));
-    const today = localToday(timezone);
+    const today = officeToday(timezone);
     // Filter before the limit. Selecting 500 rows and dropping the far-future ones afterwards
     // truncated the list on a busy catalogue — the very lots about to expire could be the ones cut.
     // Lots with no expiry date never appear here: they cannot expire.
