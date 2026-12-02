@@ -7,6 +7,7 @@ import { salesPeriodReport, salesPeriodXlsx } from './salesPeriodReport.js';
 import { XLSX_CONTENT_TYPE } from './xlsx.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
+import { officeToday } from './businessDate.js';
 import { lotsFor, takeFromLot } from './stockLots.js';
 
 const id = z.uuid();
@@ -123,11 +124,7 @@ const correctionBody=z.object({id,reason:z.string().trim().min(5).max(500),balan
   cash:z.object({kind:z.enum(['error','refund']),amountPiasters:z.number().int().positive().max(100_000_000_000)}).strict().nullable()}).strict();
 
 /** Office-only confirmed sales; a priced order is not itself a sale or a payment. */
-/** The office's own calendar date; the server's midnight would shift the day by two hours in Cairo. */
-function localToday(timezone: string): string {
-  try { return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(new Date()); }
-  catch { return new Date().toISOString().slice(0, 10); }
-}
+
 
 export function createSalesRouter(store: Store, timezone:string, onOrderSold:(orderId:string)=>void = ()=>{}) {
   const router = Router();
@@ -684,7 +681,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
           // Batches are consumed when they exist, oldest expiry first. A shelf with no recorded
           // batches keeps selling exactly as before: the feature is additive, so every invoice
           // written before this release — and every item whose batches nobody recorded — still works.
-          const batch = takeBatches(store, data.id, data.warehouseId, line.productId, line.qtyMilli, localToday(timezone));
+          const batch = takeBatches(store, data.id, data.warehouseId, line.productId, line.qtyMilli, officeToday(timezone));
           if (batch === 'expired') throw Error('LOT_EXPIRED');
           if (batch === 'short') throw Error('LOT_SHORT');
           store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),data.id,line.productId,line.name,line.unit,line.unitSize,line.qtyMilli,line.priceCents,line.amount);
