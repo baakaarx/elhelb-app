@@ -30,7 +30,8 @@ test('بحث المديونيات والطيّ وبحث الفاتورة وال�
   await panel.getByRole('button',{name:'طي القائمة'}).click();await expect(panel.locator('tbody tr')).not.toBeVisible();
   await panel.getByRole('button',{name:'فتح القائمة'}).click();await expect(panel.locator('tbody tr')).toBeVisible();
   await panel.getByRole('button',{name:'تسجيل دفعة'}).click();
-  await expect(page.locator('#sales-receipt select')).toHaveValue(clients[11].id);
+  // The form now holds a second select (how the money arrived), so name which one.
+  await expect(page.locator('#sales-receipt select').first()).toHaveValue(clients[11].id);
   expect(await page.locator('.stats .stat').last().innerText()).toBe(total);
   await input.fill('غير موجود إطلاقا');await expect(panel.getByText('لا توجد نتائج مطابقة للبحث.')).toBeVisible();
   await input.fill('');await expect(panel.getByRole('button',{name:/عرض كل النتائج/})).toBeVisible();
