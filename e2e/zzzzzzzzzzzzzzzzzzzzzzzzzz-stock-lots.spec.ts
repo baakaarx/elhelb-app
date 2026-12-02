@@ -41,17 +41,19 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   await form.getByRole('button', { name: 'تسجيل الاستلام' }).click();
 
   await expect(panel.getByRole('status')).toContainText('اتسجلت تشغيلة B-2026-14');
-  // The delivery is stock: the shelf grew by what was received.
+  // The delivery is stock: the shelf grew by what was received on top of the opening two.
   const after = (await (await page.request.get(`/api/warehouse/stock?warehouseId=${warehouse}`, { headers })).json()).stock.find((x: { id: string }) => x.id === product).qty;
   expect(after).toBe(26);
+  expect(after).toBe(2 + 24);
 
   // It shows in the warehouse's own lot table, with what is left. The panel also holds the alert
   // list and a warehouse picker full of names, so the assertion is pinned to the table row.
   // The table is rendered with the warehouse's lots; waiting for it first keeps the row assertion
-  // from passing for the wrong reason.
+  // from passing for the wrong reason. The row shows what this batch still holds — 24 — not the
+  // 26 on the shelf, because the opening 2 were never given a batch number.
   await expect(panel.locator('table.kpi-table')).toBeVisible();
   const row = panel.locator('table.kpi-table tbody tr').filter({ hasText: 'B-2026-14' });
-  await expect(row).toContainText('٢٦');
+  await expect(row).toContainText('٢٤');
 
   // And the alert list answers «what expires next» in words, not as a raw date.
   const alerts = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' });
