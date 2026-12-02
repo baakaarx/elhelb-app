@@ -535,13 +535,16 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
 @media print {
   @page { size:A4; margin:12mm; }
   body { background:white !important; }
+  /* Kept as a second line of defence for engines without :has(): if the flow rule below does not
+     apply, everything except the invoice is still invisible rather than printed behind it. */
   body * { visibility:hidden !important; }
   .invoice-print,.invoice-print * { visibility:visible !important; }
-  /* The invoice alone is visible, so it is lifted to the top of the page. `position:absolute` with
-     only `top` set left a trailing body fragment behind on some Chromium builds: the printed sheet
-     came out as two pages with a blank second one, which is exactly what a customer would fax back
-     as «الفاكس طلع صفحتين». Pulling the rest of the app out of the flow removes its height instead. */
-  body:has(.invoice-print) #root > *:not(:has(.invoice-print)) { display:none !important; }
+  /* Hiding the app with `visibility` left it in the flow: the page was still a full app tall, so a
+     676px invoice on a 996px sheet printed as two pages with a blank second one. Everything that
+     does not contain the invoice is now removed from the flow; the invoice and the elements inside
+     it are put back, and the chain of ancestors around it collapses to the invoice's own height. */
+  body :not(:has(.invoice-print)) { display:none !important; }
+  .invoice-print, .invoice-print * { display:revert !important; }
   .invoice-print { position:static; width:100%; padding:0; box-shadow:none; border:0; background:white; color:black; }
   .invoice-print .kpi-table-wrap { overflow:visible !important; }
   .invoice-print .kpi-table { min-width:0; width:100%; table-layout:fixed; }
