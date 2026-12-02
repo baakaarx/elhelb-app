@@ -16,8 +16,6 @@ import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser
 import { dayBounds, distanceMeters, haversine, localDate, type GeoPoint } from './geo.js';
 import { classifySilence, LOW_BATTERY_PERCENT, PRESENT_FRESH_MS, stationaryMinutes } from './fieldStatus.js';
 import { elapsedMinutesText } from './elapsedTime.js';
-import { newDailyReportSchema, dailyReportRow, listDailyReports, insertDailyReport, sameDailyReport, validateReportDate } from './dailyReports.js';
-import { dailyReportPdf } from './dailyPdf.js';
 import { deleteAccountPage, privacyPage } from './privacy.js';
 import { OauthError, verifyIdToken } from './oauth.js';
 import { verifyTotp } from './totp.js';
@@ -28,6 +26,8 @@ import { createStockLotsRouter } from './stockLots.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountWorkPriorities } from './workPriorities.js';
 import { createNotifier, mountPushRoutes } from './pushRoutes.js';
+import { mountDailyReports } from './dailyReportsRoutes.js';
+import { mountPriceTiers } from './priceTiersRoutes.js';
 import { createWarehouseRouter, createStaffRouter } from './warehouse.js';
 import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
@@ -1898,62 +1898,8 @@ export function createApp(overrides: Partial<Config> = {}) {
     position: z.number().int().min(0).max(99).optional(),
   });
 
-  app.get('/api/price-tiers', adminOnly, (_req, res) => {
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ tiers: (store.all(`${tierSelect} ORDER BY t.active DESC, t.position, t.name COLLATE NOCASE`) as Array<Record<string, any>>).map(row => asTier(row)) });
-  });
-
-  app.post('/api/price-tiers', adminOnly, (req, res) => {
-    const parsed = tierFields.strict().safeParse(req.body ?? {});
-    if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'اسم نوع السعر مطلوب.' }); return; }
-    const name = parsed.data.name.trim(), id = randomUUID();
-    try {
-      store.transaction(() => {
-        if (store.get('SELECT id FROM price_tiers WHERE name COLLATE NOCASE=?', name)) throw customerGateError(409, `«${name}» موجود في قائمة الأنواع بالفعل.`, 'TIER_EXISTS');
-        const top = Number(store.get('SELECT COALESCE(MAX(position), -1) AS m FROM price_tiers')?.m ?? -1);
-        store.run('INSERT INTO price_tiers(id,name,position,created_at,updated_at) VALUES (?,?,?,?,?)', id, name, parsed.data.position ?? top + 1, Date.now(), Date.now());
-        store.audit(res.locals.user.id, 'tier.create', { tierId: id, name });
-      });
-    } catch (error) { if (sendCustomerGateError(error,res)) return; throw error; }
-    res.status(201).json({ tier: asTier(store.get(`${tierSelect} WHERE t.id=?`, id)!) });
-  });
-
-  app.patch('/api/price-tiers/:id', adminOnly, (req, res) => {
-    const parsed = tierFields.partial().extend({ active: z.boolean().optional() }).strict().safeParse(req.body ?? {});
-    if (!parsed.success || Object.keys(parsed.data).length === 0) {
-      res.status(400).json({ error: parsed.success ? 'مفيش حاجة تتغير.' : parsed.error.issues[0]?.message || 'بيانات غير صحيحة.' }); return;
-    }
-    const id = String(req.params.id), data = parsed.data;
-    try {
-      store.transaction(() => {
-        const current = store.get('SELECT * FROM price_tiers WHERE id=?', id);
-        if (!current) throw customerGateError(404, 'نوع السعر غير موجود.');
-        const name = data.name === undefined ? current.name : data.name.trim();
-        if (name !== current.name && store.get('SELECT id FROM price_tiers WHERE name COLLATE NOCASE=? AND id<>?', name, id)) throw customerGateError(409, `«${name}» موجود بالفعل كنوع تاني في القائمة.`, 'TIER_EXISTS');
-        if (data.active === false && current.active && !Number(store.get('SELECT COUNT(*) AS c FROM price_tiers WHERE active=1 AND id<>?', id)?.c || 0)) throw customerGateError(409, 'ده نوع السعر الوحيد الشغال — الوقف بيسيب القائمة من غير عمود. اعمل واحد تاني الأول.', 'LAST_TIER');
-        store.run('UPDATE price_tiers SET name=?, position=?, active=?, updated_at=? WHERE id=?', name, data.position ?? current.position, data.active === undefined ? current.active : Number(data.active), Date.now(), id);
-        store.audit(res.locals.user.id, 'tier.update', { tierId: id, fields: Object.keys(data) });
-      });
-    } catch (error) { if (sendCustomerGateError(error,res)) return; throw error; }
-    res.json({ tier: asTier(store.get(`${tierSelect} WHERE t.id=?`, id)!) });
-  });
-
-  app.delete('/api/price-tiers/:id', adminOnly, (req, res) => {
-    const id = String(req.params.id); let unquoted = 0;
-    try {
-      store.transaction(() => {
-        const current = store.get('SELECT * FROM price_tiers WHERE id=?', id);
-        if (!current) throw customerGateError(404, 'نوع السعر غير موجود.');
-        const priced = Number(store.get('SELECT COUNT(*) AS c FROM product_prices WHERE tier_id=?', id)?.c || 0);
-        if (priced) throw customerGateError(409, `${priced} صنف ليه سعر تحت «${current.name}» — الحذف يمسح الأسعار دي. وقّف النوع بدل الحذف.`, 'TIER_HAS_PRICES');
-        if (current.active && !Number(store.get('SELECT COUNT(*) AS c FROM price_tiers WHERE active=1 AND id<>?', id)?.c || 0)) throw customerGateError(409, 'ده نوع السعر الوحيد الشغال — اعمل نوع تاني قبل الحذف.', 'LAST_TIER');
-        unquoted = Number(store.get('SELECT COUNT(*) AS c FROM customers WHERE price_tier_id=?', id)?.c || 0);
-        store.run('DELETE FROM price_tiers WHERE id=?', id);
-        store.audit(res.locals.user.id, 'tier.delete', { name: current.name, unquoted });
-      });
-    } catch (error) { if (sendCustomerGateError(error,res)) return; throw error; }
-    res.json({ ok: true, unquoted });
-  });
+  // «أنواع الأسعار» and the two refusals that keep the order form usable.
+  mountPriceTiers(app, { store, adminOnly, gateError: customerGateError, sendGateError: sendCustomerGateError });
 
   app.post('/api/visits/check-in', repOnly, (req, res) => {
     const parsed = newVisit.safeParse(req.body);
@@ -3272,112 +3218,11 @@ export function createApp(overrides: Partial<Config> = {}) {
   });
 
   // ---- Daily engineer reports: one report per day with multiple visit rows ----
-  app.post('/api/daily-reports', repOnly, (req, res) => {
-    const parsed = newDailyReportSchema.safeParse(req.body);
-    if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات التقرير اليومي: الاسم والتاريخ وزيارة واحدة على الأقل والتوقيع مطلوبة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
-    const data = parsed.data;
-    let duplicate = false;
-    try { store.transaction(() => {
-      if (deletedReport('daily_report.delete', data.id)) throw deletedReportError();
-      const existing = dailyReportRow(store, data.id);
-      if (existing) {
-        if (existing.userId !== res.locals.user.id || !sameDailyReport(existing, data))
-          throw Object.assign(new Error('معرّف التقرير مستخدم لبيانات مختلفة.'), { statusCode: 409, code: 'DAILY_REPORT_ID_IN_USE', reportGate: true });
-        duplicate = true; return;
-      }
-      // A retry only confirms the already stored report. Date limits still apply to every new insert.
-      try { validateReportDate(data.reportDate, config.timezone, config.retentionDays); }
-      catch (error) { throw Object.assign(error as Error, { statusCode: 422, reportGate: true }); }
-      const sameDay = store.get('SELECT id FROM daily_reports WHERE user_id=? AND report_date=?', res.locals.user.id, data.reportDate);
-      if (sameDay) throw Object.assign(new Error('سبق إرسال تقرير لهذا اليوم. لو محتاج تعديله، كلّم مدير المتابعة.'), { statusCode: 409, code: 'DAILY_REPORT_EXISTS', reportId: sameDay.id, reportGate: true });
-      const shift = store.get('SELECT id FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', res.locals.user.id);
-      insertDailyReport(store, res.locals.user.id, shift?.id || null, data, Date.now(), config.timezone);
-      store.audit(res.locals.user.id, 'daily_report.create', { reportId: data.id, date: data.reportDate, visits: data.visits.length });
-    }); } catch (error) {
-      if ((error as any)?.reportGate) { const e = error as any; res.status(e.statusCode).json({ error: e.message, code: e.code, ...(e.reportId ? { reportId: e.reportId } : {}) }); return; }
-      throw error;
-    }
-    const report = dailyReportRow(store, data.id)!;
-    if (!duplicate) {
-      io.to('admins').emit('daily-report', report);
-      invalidateKpis(); broadcast();
-    }
-    res.status(duplicate ? 200 : 201).json({ report, duplicate });
-  });
-  app.get('/api/daily-reports', auth, (req, res) => {
-    const isAdmin = res.locals.user.role === 'admin';
-    const status = req.query.status === 'new' || req.query.status === 'reviewed' ? req.query.status : undefined;
-    const repId = isAdmin && typeof req.query.repId === 'string' ? req.query.repId : undefined;
-    const invalidDate = (value: unknown) => value !== undefined && !(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value));
-    if (invalidDate(req.query.date) || invalidDate(req.query.from) || invalidDate(req.query.to)) { res.status(400).json({ error: 'التاريخ غير صحيح.' }); return; }
-    const date = typeof req.query.date === 'string' ? req.query.date : undefined;
-    const from = typeof req.query.from === 'string' ? req.query.from : undefined;
-    const to = typeof req.query.to === 'string' ? req.query.to : undefined;
-    try {
-      if (date) validateReportDate(date, config.timezone, 3650);
-      for (const day of [from, to]) if (day) dayBounds(day, config.timezone);
-    } catch { res.status(400).json({ error: 'التاريخ غير صحيح.' }); return; }
-    if (from && to && to < from) { res.status(400).json({ error: 'تاريخ النهاية قبل البداية.' }); return; }
-    if (startsInFuture(from ?? date, to)) { res.status(400).json(DATE_FUTURE); return; }
-    res.json({ reports: listDailyReports(store, { userId: isAdmin ? undefined : res.locals.user.id, repId, status, date, from, to }) });
-  });
-  app.get('/api/daily-reports/:id', auth, (req, res) => {
-    const report = dailyReportRow(store, String(req.params.id));
-    if (!report) { res.status(404).json({ error: 'التقرير غير موجود.' }); return; }
-    if (res.locals.user.role !== 'admin' && report.userId !== res.locals.user.id) { res.status(403).json({ error: 'يمكنك عرض تقاريرك فقط.' }); return; }
-    res.json({ report });
-  });
-  app.patch('/api/daily-reports/:id', adminOnly, (req, res) => {
-    const parsed = z.object({ status: z.literal('reviewed') }).strict().safeParse(req.body);
-    const report = dailyReportRow(store, String(req.params.id));
-    if (!parsed.success || !report) { res.status(400).json({ error: 'بيانات التحديث غير صحيحة.' }); return; }
-    let changed = false;
-    store.transaction(() => {
-      changed = Number(store.run("UPDATE daily_reports SET status='reviewed', reviewed_at=? WHERE id=? AND status<>'reviewed'", Date.now(), report.id).changes) > 0;
-      if (changed) store.audit(res.locals.user.id, 'daily_report.review', { reportId: report.id });
-    });
-    const saved = dailyReportRow(store, report.id);
-    if (!saved) { res.status(404).json({ error: 'التقرير غير موجود.' }); return; }
-    if (changed) {
-      notifyUser(saved.userId, 'تمت مراجعة تقريرك اليومي', 'مدير المتابعة راجع تقرير اليوم. افتح التطبيق لمراجعة حالته.', { type: 'daily_report_reviewed', reportId: saved.id });
-      io.to('admins').emit('daily-report', saved);
-      invalidateKpis(); broadcast();
-    }
-    res.json({ report: saved });
-  });
-  app.get('/api/daily-reports/:id/pdf', auth, async (req, res) => {
-    const report = dailyReportRow(store, String(req.params.id));
-    if (!report) { res.status(404).json({ error: 'التقرير غير موجود.' }); return; }
-    if (res.locals.user.role !== 'admin' && report.userId !== res.locals.user.id) { res.status(403).json({ error: 'يمكنك عرض تقاريرك فقط.' }); return; }
-    try {
-      const pdf = await dailyReportPdf(report, config.timezone);
-      store.audit(res.locals.user.id, 'daily_report.pdf', { reportId: report.id });
-      res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="elhelb-daily-report-${report.reportDate}.pdf"`);
-      res.setHeader('Cache-Control', 'private, no-store');
-      res.send(pdf);
-    } catch (e) { console.error(e); res.status(500).json({ error: 'تعذر إنشاء ملف PDF.' }); return; }
-  });
-  /**
-   * Deleting a signed daily report also drops its visit rows (`daily_report_visits` cascades from
-   * the report). This is the paper register, so the button exists for a duplicate day — a report
-   * sent twice, or sent with yesterday's date — and nothing else.
-   */
-  app.delete('/api/daily-reports/:id', adminOnly, (req, res) => {
-    const report = dailyReportRow(store, String(req.params.id));
-    if (!report) { res.status(404).json({ error: 'التقرير غير موجود.' }); return; }
-    let deleted = false;
-    store.transaction(() => {
-      const locked = dailyReportRow(store, report.id);
-      if (!locked) return;
-      store.run("INSERT OR IGNORE INTO report_deletion_guards(action,id_digest) VALUES ('daily_report.delete',report_id_digest(?))", locked.id);
-      store.run('DELETE FROM daily_reports WHERE id=?', locked.id);
-      store.audit(res.locals.user.id, 'daily_report.delete', { reportId: locked.id, repId: locked.userId, reportDate: locked.reportDate });
-      deleted = true;
-    });
-    if (!deleted) { res.status(404).json({ error: 'التقرير غير موجود.' }); return; }
-    invalidateKpis(); broadcast();
-    res.json({ ok: true, report: { id: report.id, userId: report.userId, reportDate: report.reportDate } });
+  // «التقرير اليومي»: the rep's own account of their day, and the office's review of it.
+  mountDailyReports(app, {
+    store, config, auth, adminOnly, repOnly, notifyUser,
+    emitToAdmins: (event, payload) => { io.to('admins').emit(event, payload as never); },
+    refreshCaches: () => { invalidateKpis(); broadcast(); },
   });
 
   // ---- Local Agent (بدون API خارجي) ----
