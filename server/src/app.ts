@@ -25,10 +25,13 @@ import { createAgentRouter } from './agent/router.js';
 import { createFieldCollectionsRouter } from './fieldCollections.js';
 import { createStockRouter } from './stock.js';
 import { createStockLotsRouter } from './stockLots.js';
+import { mountAccountRoutes } from './accountRoutes.js';
+import { mountWorkPriorities } from './workPriorities.js';
+import { createNotifier, mountPushRoutes } from './pushRoutes.js';
 import { createWarehouseRouter, createStaffRouter } from './warehouse.js';
 import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
-import { isPushToken, sendPush } from './push.js';
+
 import { installArabicValidation } from './zodArabic.js';
 
 const CONSENT_VERSION = '1.0';
@@ -76,12 +79,6 @@ const pointSchema = z.object({
   recordedAt: z.number().int().nonnegative(),
 }).strict();
 const batchSchema = z.object({ points: z.array(pointSchema).min(1).max(100) }).strict();
-const pushTokenSchema = z.object({
-  token: z.string().trim().min(20).max(256).refine(isPushToken, 'Expo push token غير صالح.'),
-  platform: z.enum(['ios', 'android']),
-  deviceId: z.string().trim().min(3).max(120),
-}).strict();
-const pushTokenDeleteSchema = z.object({ deviceId: z.string().trim().min(3).max(120) }).strict();
 const mockLocationSchema = z.object({
   shiftId: z.uuid(), deviceId: z.string().trim().min(3).max(120),
 }).strict();
@@ -321,71 +318,17 @@ export function createApp(overrides: Partial<Config> = {}) {
   app.use('/api/stock', auth, createStockRouter(store));
   app.use('/api/stock', auth, createStockLotsRouter(store, config.timezone));
   app.use('/api/sales-insights', adminOnly, createInsightsRouter(store,config.timezone));
-  app.get('/api/work-priorities', adminOnly, (_req, res) => {
-    const waitingOrders = store.all(`SELECT o.id,c.name AS customerName,COALESCE(u.name,o.rep_name_snapshot) AS repName,o.sent_at AS sentAt
-      FROM orders o JOIN customers c ON c.id=o.customer_id LEFT JOIN users u ON u.id=o.user_id
-      WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) ORDER BY o.sent_at,o.id LIMIT 10`);
-    const orderCount = Number(store.get("SELECT COUNT(*) AS c FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)")?.c || 0);
-    const unassignedCustomers = Number(store.get('SELECT COUNT(*) AS c FROM customers WHERE active=1 AND rep_id IS NULL')?.c || 0);
-    const openVisits = store.all(`SELECT v.id,v.customer_name AS customerName,u.name AS repName,v.checked_in_at AS checkedInAt
-      FROM visits v JOIN users u ON u.id=v.user_id WHERE v.status='open' ORDER BY v.checked_in_at LIMIT 10`);
-    const openVisitCount = Number(store.get("SELECT COUNT(*) AS c FROM visits WHERE status='open'")?.c || 0);
-    const emptyStock = store.all(`SELECT w.name AS warehouseName,p.name AS productName,p.unit,p.unit_size AS unitSize
-      FROM warehouse_stock s JOIN products p ON p.id=s.product_id JOIN warehouses w ON w.id=s.warehouse_id
-      WHERE p.active=1 AND s.milli_qty=0 AND w.id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1) ORDER BY w.name,p.name LIMIT 20`);
-    const emptyStockCount = Number(store.get('SELECT COUNT(*) AS c FROM warehouse_stock s JOIN products p ON p.id=s.product_id WHERE p.active=1 AND s.milli_qty=0 AND s.warehouse_id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1)')?.c || 0);
-    const warehouses = Number(store.get('SELECT COUNT(*) AS c FROM warehouses WHERE id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1)')?.c || 0);
-    const uninitialized = Number(store.get(`SELECT COUNT(*) AS c FROM warehouses w CROSS JOIN products p
-      LEFT JOIN warehouse_stock s ON s.warehouse_id=w.id AND s.product_id=p.id WHERE p.active=1 AND s.product_id IS NULL AND w.id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1)`)?.c || 0);
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ waitingOrders,orderCount,unassignedCustomers,openVisits,openVisitCount,emptyStock,emptyStockCount,warehouses,uninitialized });
-  });
+  // «أولويات الشغل» — the morning screen — answers only questions about the books, so it lives in
+  // its own module with no dependency beyond the store.
+  mountWorkPriorities(app, { store, adminOnly });
+
   const repOnly = requireAuth(store, 'rep');
   const locationLimiter = rateLimit({ windowMs: 60000, limit: 240, standardHeaders: 'draft-8', legacyHeaders: false, keyGenerator: (_req, res) => String(res.locals.user.id), message: { error: 'تحديثات موقع كثيرة جدًا. حاول بعد دقيقة.' } });
   const mockLocationLimiter = rateLimit({ windowMs: 60 * 60000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false, keyGenerator: (_req, res) => String(res.locals.user.id), message: { error: 'تم تسجيل بلاغات كثيرة عن الموقع الوهمي. حاول بعد ساعة.' } });
   const pushRegistrationLimiter = rateLimit({ windowMs: 60 * 60000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false, keyGenerator: (_req, res) => String(res.locals.user.id), message: { error: 'طلبات تسجيل الإشعارات كثيرة. حاول بعد ساعة.' } });
-  function notifyUser(userId: string, title: string, body: string, data: Record<string, unknown>) {
-    const tokens = store.all('SELECT token FROM push_tokens WHERE user_id=?', userId) as Array<{ token: string }>;
-    if (!tokens.length) return;
-    void sendPush(tokens.map(row => ({ to: String(row.token), title, body, data }))).then(result => {
-      try {
-        for (const token of result.invalid) store.run('DELETE FROM push_tokens WHERE token=?', token);
-        if (result.failed) console.warn(`[push] ${result.failed} notification(s) were not accepted; token records remain registered for future events.`);
-      } catch (error) { console.error('[push] could not update push-token state:', error); }
-    }).catch(error => console.error('[push] send failed without affecting the saved operation:', error));
-  }
-  app.get('/api/push/status', repOnly, (_req, res) => {
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ enabled: !!store.get('SELECT 1 FROM push_tokens WHERE user_id=? LIMIT 1', res.locals.user.id) });
-  });
-  app.post('/api/push/token', repOnly, pushRegistrationLimiter, (req, res) => {
-    const parsed = pushTokenSchema.safeParse(req.body);
-    if (!parsed.success) { res.status(400).json({ error: 'رمز الإشعارات أو بيانات الجهاز غير صالحة.' }); return; }
-    const user = res.locals.user;
-    const boundDevice = String(user.device_id || '').trim();
-    if (!boundDevice) {
-      res.status(409).json({ error: 'ابدأ وردية من هذا الهاتف مرة واحدة قبل تفعيل إشعارات المراجعة.', code: 'DEVICE_NOT_BOUND' }); return;
-    }
-    if (parsed.data.deviceId !== boundDevice) {
-      res.status(403).json({ error: 'رمز الإشعارات صادر من هاتف غير مرتبط بالحساب.', code: 'DEVICE_MISMATCH' }); return;
-    }
-    const owner = store.get('SELECT user_id, device_id FROM push_tokens WHERE token=?', parsed.data.token) as { user_id: string; device_id: string } | undefined;
-    if (owner && (owner.user_id !== user.id || owner.device_id !== parsed.data.deviceId)) {
-      res.status(409).json({ error: 'رمز الإشعارات مرتبط بحساب أو جهاز آخر.', code: 'PUSH_TOKEN_IN_USE' }); return;
-    }
-    const now = Date.now();
-    store.run(`INSERT INTO push_tokens(token,user_id,platform,device_id,created_at,updated_at) VALUES (?,?,?,?,?,?)
-      ON CONFLICT(user_id,device_id) DO UPDATE SET token=excluded.token, platform=excluded.platform, updated_at=excluded.updated_at`,
-    parsed.data.token, user.id, parsed.data.platform, parsed.data.deviceId, now, now);
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ ok: true });
-  });
-  app.delete('/api/push/token', repOnly, (req, res) => {
-    const parsed = pushTokenDeleteSchema.safeParse(req.body);
-    if (!parsed.success) { res.status(400).json({ error: 'معرّف الجهاز غير صالح.' }); return; }
-    store.run('DELETE FROM push_tokens WHERE user_id=? AND device_id=?', res.locals.user.id, parsed.data.deviceId);
-    res.json({ ok: true });
-  });
+  // Notifications: token ownership, the device rule, and the one sender the rest of the API uses.
+  const notifyUser = createNotifier(store);
+  mountPushRoutes(app, { store, repOnly, registrationLimiter: pushRegistrationLimiter });
   app.post('/api/security/mock-location', repOnly, mockLocationLimiter, (req, res) => {
     const parsed = mockLocationSchema.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'بيانات رصد الموقع غير صالحة.' }); return; }
@@ -900,64 +843,14 @@ export function createApp(overrides: Partial<Config> = {}) {
     res.json({ ok: true });
   });
   // ---- Public privacy policy: both app stores require a reachable URL for it ----
-  app.get('/privacy', (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=600');
-    res.type('html').send(privacyPage(config));
-  });
-  // ---- Public deletion page: the web link Google Play asks for in Data safety ----
-  // It has to open without the app and without a login, and say exactly what is erased.
-  app.get('/delete-account', (_req, res) => {
-    res.setHeader('Cache-Control', 'public, max-age=600');
-    res.type('html').send(deleteAccountPage(config));
-  });
-
-  // ---- Right to erasure, from inside the app ----
-  // The stores require a real in-app deletion path, not an email address. The typed email is
-  // the confirmation step: it cannot be triggered by a stray tap or a replayed request.
-  const deleteAccountSchema = z.object({
-    confirm: z.literal(true),
-    email: z.email().max(254).transform(value => value.toLowerCase().trim()),
-  }).strict();
-  app.delete('/api/me', auth, (req, res) => {
-    const parsed = deleteAccountSchema.safeParse(req.body ?? {});
-    if (!parsed.success) { res.status(400).json({ error: 'أكّد الحذف بكتابة بريد حسابك.', code: 'CONFIRM_REQUIRED' }); return; }
-    const user = res.locals.user;
-    if (parsed.data.email !== String(user.email).toLowerCase()) {
-      res.status(422).json({ error: 'البريد المكتوب لا يطابق بريد الحساب.', code: 'EMAIL_MISMATCH' }); return;
-    }
-    if (user.role === 'admin') {
-      const admins = Number(store.get("SELECT COUNT(*) AS c FROM users WHERE role='admin' AND active=1 AND access_scope='full'")?.c || 0);
-      // Deleting the only manager would leave an installation nobody can administer.
-      if (admins <= 1) {
-        res.status(409).json({ error: 'هذا آخر حساب مدير. أضف مديرًا آخر أو احذف الحساب من قاعدة البيانات على السيرفر.', code: 'LAST_ADMIN' }); return;
-      }
-    }
-    const snapshot = { id: user.id, role: user.role };
-    // One transaction: a half-deleted account (sessions gone, rows left behind) is worse than
-    // none, and SQLite does not support nesting them.
-    let lastAdmin = false;
-    store.transaction(() => {
-      // Recheck inside the write lock: two full admins can otherwise delete one another's
-      // last available administrator between the preflight count and the deletion.
-      const current = store.get('SELECT role,active,access_scope FROM users WHERE id=?', user.id);
-      if (current?.role === 'admin' && current.active && current.access_scope === 'full'
-          && Number(store.get("SELECT COUNT(*) AS c FROM users WHERE role='admin' AND active=1 AND access_scope='full'")?.c || 0) <= 1) { lastAdmin = true; return; }
-      endShift(user.id);
-      store.run('DELETE FROM sessions WHERE user_id=?', user.id);
-      // The company order and its author name remain; the account and field data are erased.
-      if (user.role === 'rep') store.run('UPDATE orders SET rep_name_snapshot=? WHERE user_id=?', user.name, user.id);
-      store.run('DELETE FROM users WHERE id=?', user.id);
-      // The audit trail outlives the account on purpose: it records that the deletion happened
-      // without keeping anything that identifies the person beyond a short opaque prefix.
-      store.run('INSERT INTO audit_log(user_id,action,created_at,metadata) VALUES (?,?,?,?)',
-        `deleted:${String(snapshot.id).slice(0, 8)}`, 'account.delete', Date.now(), JSON.stringify({ role: snapshot.role }));
-    });
-    if (lastAdmin) { res.status(409).json({ error: 'هذا آخر حساب مدير. أضف مديرًا آخر أو احذف الحساب من قاعدة البيانات على السيرفر.', code: 'LAST_ADMIN' }); return; }
-    io.in(`user:${snapshot.id}`).disconnectSockets(true);
-    clearSessionCookies(req, res);
-    invalidateDistanceForUser(snapshot.id);
-    invalidateKpis(); broadcast();
-    res.json({ ok: true });
+  // Account lifecycle lives in its own module: the two public pages the stores require, and erasure
+  // from inside the app with its last-manager rule and its outliving audit trail.
+  mountAccountRoutes(app, {
+    store, config, auth,
+    endShift,
+    disconnectUser: id => { io.in(`user:${id}`).disconnectSockets(true); },
+    invalidateDistanceForUser,
+    refreshCaches: () => { invalidateKpis(); broadcast(); },
   });
 
   app.get('/api/overview', adminOnly, (_req, res) => res.json(overview()));
