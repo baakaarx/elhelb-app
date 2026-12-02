@@ -173,25 +173,34 @@ export function createStockLotsRouter(store: Store, timezone: string) {
 }
 
 /** Exported for the sales router: the lots a sale may draw from, oldest expiry first. */
-export function lotsFor(store: Store, warehouseId: string, productId: string) {
+/**
+ * The batches of one item on one shelf, earliest expiry first, with what is left of each.
+ *
+ * This is the single ordering the whole module agrees on: a sale takes from the front of it, a
+ * stocktake shrinks it from the front, and a transfer moves from the front. Keeping the query in one
+ * place is what stops those three from drifting into three slightly different definitions of «oldest».
+ */
+export function lotsFor(store: Store, warehouseId: string, productId: string): Array<{ id: string; batch: string; expiresOn: string | null; left: number }> {
   return store.all(`SELECT l.id,l.batch,l.expires_on AS expiresOn,
       l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
     FROM stock_lots_v1 l WHERE l.warehouse_id=? AND l.product_id=?
     ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at`, warehouseId, productId)
-    .filter((row: any) => Number(row.left) > 0);
+    .map((row: any) => ({ id: String(row.id), batch: String(row.batch), expiresOn: row.expiresOn === null ? null : String(row.expiresOn), left: Number(row.left) }))
+    .filter(lot => lot.left > 0);
 }
 
 /**
- * Take `milli` from a lot for a sale. Returns false when the lot cannot cover it, so the caller can
- * refuse the invoice instead of writing a take that does not exist on the shelf.
+ * Take `milli` from one lot. Returns false when the lot cannot cover it, so a caller can refuse the
+ * invoice instead of writing a take that does not exist on the shelf.
+ *
+ * `saleId` is whatever owns the take: an invoice id, a transfer's key, or a stocktake's reason. The
+ * column is named for the first caller, not for the only one.
  */
-export function takeFromLot(store: Store, saleId: string, lotId: string, milliQty: number): boolean {
+export function takeFromLot(store: Store, saleId: string, lotId: string, milliQty: number, now = Date.now()): boolean {
   const lot = store.get(`SELECT l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
     FROM stock_lots_v1 l WHERE l.id=?`, lotId);
   if (!lot || Number(lot.left) < milliQty) return false;
-  const existing = store.get('SELECT milli_qty AS qty FROM stock_lot_takes_v1 WHERE sale_id=? AND lot_id=?', saleId, lotId);
-  if (existing) store.run('UPDATE stock_lot_takes_v1 SET milli_qty=milli_qty+? WHERE sale_id=? AND lot_id=?', milliQty, saleId, lotId);
-  else store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?)', saleId, lotId, milliQty, Date.now());
+  store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?) ON CONFLICT(sale_id,lot_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty', saleId, lotId, milliQty, now);
   return true;
 }
 

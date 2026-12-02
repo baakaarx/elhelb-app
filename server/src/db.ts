@@ -776,6 +776,11 @@ export class Store {
       { table:'shifts', column:'start_lat', sql:'ALTER TABLE shifts ADD COLUMN start_lat REAL' },
       { table:'shifts', column:'start_lng', sql:'ALTER TABLE shifts ADD COLUMN start_lng REAL' },
       { table:'shifts', column:'start_accuracy', sql:'ALTER TABLE shifts ADD COLUMN start_accuracy REAL' },
+      // A per-account second factor. The installation-wide ADMIN_TOTP_SECRET still works as a
+      // fallback for the one account that predates this, but a secret shared by an installation is a
+      // secret every operator who reads the environment file holds.
+      { table:'users', column:'totp_secret', sql:"ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''" },
+      { table:'users', column:'totp_confirmed_at', sql:"ALTER TABLE users ADD COLUMN totp_confirmed_at INTEGER" },
       { table:'users', column:'oauth_provider', sql:"ALTER TABLE users ADD COLUMN oauth_provider TEXT NOT NULL DEFAULT ''" },
       { table:'users', column:'oauth_subject', sql:"ALTER TABLE users ADD COLUMN oauth_subject TEXT NOT NULL DEFAULT ''" },
       { table:'users', column:'approval_status', sql:"ALTER TABLE users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'" },

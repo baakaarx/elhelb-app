@@ -910,6 +910,79 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
   );
 }
 
+/** Whether the second factor is on, and the two halves of turning it on. */
+function TwoFactorPanel() {
+  const [status, setStatus] = useState<{ enabled: boolean } | null>(null);
+  const [password, setPassword] = useState('');
+  const [enrolment, setEnrolment] = useState<{ secret: string; uri: string; instructions: string } | null>(null);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const load = useCallback(() => {
+    api<{ enabled: boolean }>('/api/me/2fa').then(setStatus).catch(() => setStatus(null));
+  }, []);
+  useEffect(load, [load]);
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true); setNote(null);
+    try { await work(); } catch (error) { setNote({ kind: 'error', text: error instanceof Error ? error.message : 'فشل الطلب' }); }
+    finally { setBusy(false); }
+  };
+  if (!status) return null;
+  return (
+    <div className="card">
+      <h3>المصادقة الثنائية {status.enabled ? <span className="pill ok">مفعّلة</span> : <span className="pill">غير مفعّلة</span>}</h3>
+      {status.enabled ? (
+        <>
+          <p className="muted">الدخول بحسابك محتاج رمز من تطبيق المصادقة بعد كلمة المرور. إيقافها محتاج كلمة المرور الحالية.</p>
+          <form
+            className="row"
+            onSubmit={event => { event.preventDefault(); void run(async () => {
+              await api('/api/me/2fa', { method: 'DELETE', body: JSON.stringify({ password }) });
+              setPassword(''); setNote({ kind: 'ok', text: 'اتوقفت المصادقة الثنائية على حسابك.' }); load();
+            }); }}
+          >
+            <input type="password" value={password} placeholder="كلمة المرور الحالية" onChange={e => setPassword(e.target.value)} required />
+            <button className="btn danger" disabled={busy || !password}>إيقاف</button>
+          </form>
+        </>
+      ) : enrolment ? (
+        <>
+          <p className="muted">{enrolment.instructions}</p>
+          <p className="mono small">السر: {enrolment.secret}</p>
+          {/* Not rendered as a QR image: the URL is what the authenticator needs, and the apps accept
+              it pasted or typed, so the screen works without a QR library. */}
+          <p className="mono small break">{enrolment.uri}</p>
+          <form
+            className="row"
+            onSubmit={event => { event.preventDefault(); void run(async () => {
+              await api('/api/me/2fa/confirm', { method: 'POST', body: JSON.stringify({ code }) });
+              setEnrolment(null); setCode(''); setNote({ kind: 'ok', text: 'اتفعّلت المصادقة الثنائية. هتطلب منك الرمز مع كل دخول.' }); load();
+            }); }}
+          >
+            <input inputMode="numeric" value={code} placeholder="الرمز من التطبيق" onChange={e => setCode(e.target.value)} required />
+            <button className="btn" disabled={busy || code.trim().length < 6}>تأكيد</button>
+          </form>
+        </>
+      ) : (
+        <>
+          <p className="muted">حماية إضافية لحسابك: بعد كلمة المرور يطلب رمزًا من تطبيق المصادقة. مطلوبة لحساب مدير.</p>
+          <form
+            className="row"
+            onSubmit={event => { event.preventDefault(); void run(async () => {
+              const next = await api<{ secret: string; uri: string; instructions: string }>('/api/me/2fa/enable', { method: 'POST', body: JSON.stringify({ password }) });
+              setEnrolment(next); setPassword('');
+            }); }}
+          >
+            <input type="password" value={password} placeholder="كلمة المرور الحالية" onChange={e => setPassword(e.target.value)} required />
+            <button className="btn" disabled={busy || !password}>تفعيل</button>
+          </form>
+        </>
+      )}
+      {note && <p className={note.kind === 'ok' ? 'ok-text' : 'error'}>{note.text}</p>}
+    </div>
+  );
+}
+
 function DeleteAccountPanel({ user, onDeleted }: { user: User; onDeleted: () => void }) {
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1023,6 +1096,7 @@ function Account({ user, overview, onDeleted }: { user: User; overview: Overview
         </div>
       </div>
       <ChangePasswordPanel />
+      <TwoFactorPanel />
       <DeleteAccountPanel user={user} onDeleted={onDeleted} />
     </section>
   );
