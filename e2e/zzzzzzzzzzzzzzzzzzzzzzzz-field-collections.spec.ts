@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { signInAsManager } from './helpers';
-import { E2E_REP_PASSWORD, E2E_REPS } from './fixtures';
+import { submitLogin } from './helpers';
+import { E2E_ADMIN, E2E_REP_PASSWORD, E2E_REPS } from './fixtures';
 
 /**
  * The office side of a field collection, end to end.
@@ -16,7 +16,11 @@ import { E2E_REP_PASSWORD, E2E_REPS } from './fixtures';
  * A balance is per customer, so it is the one number this file can assert safely.
  */
 test('طلب تحصيل معلّق ما بيغيّرش الرصيد، والموافقة بتسجّل دفعة واحدة', async ({ page }) => {
-  await signInAsManager(page);
+  // A real sign-in, not the shared setup token: this file runs last, and a session minted at the
+  // start of the suite can already be expired by the time the late files run.
+  await page.goto('/');
+  await submitLogin(page, E2E_ADMIN.email, E2E_ADMIN.password);
+  await expect(page.getByRole('button', { name: 'خروج' })).toBeVisible();
   const token = await page.evaluate(() => localStorage.getItem('mandoub.token'));
   const headers = { 'X-Mandoub-Token': token!, 'X-Mandoub-Client': 'admin' };
   const send = async (path: string, data: object, h: object = headers) => {
@@ -73,7 +77,11 @@ test('طلب تحصيل معلّق ما بيغيّرش الرصيد، والمو
 });
 
 test('رفض الطلب ما بيغيّرش الرصيد وبيوضّح السبب للمهندس', async ({ page }) => {
-  await signInAsManager(page);
+  // A real sign-in, not the shared setup token: this file runs last, and a session minted at the
+  // start of the suite can already be expired by the time the late files run.
+  await page.goto('/');
+  await submitLogin(page, E2E_ADMIN.email, E2E_ADMIN.password);
+  await expect(page.getByRole('button', { name: 'خروج' })).toBeVisible();
   const token = await page.evaluate(() => localStorage.getItem('mandoub.token'));
   const headers = { 'X-Mandoub-Token': token!, 'X-Mandoub-Client': 'admin' };
   const send = async (path: string, data: object, h: object = headers) => {
