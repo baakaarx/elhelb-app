@@ -62,7 +62,7 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   await expect(alert).toContainText('باقي ٧ يوم');
 });
 
-test('صلاحية منتهية بتظهر منفصلة، والبيع بيخصم الأقرب انتهاءً أولًا', async ({ page }) => {
+test('صلاحية منتهية بتظهر منفصلة، والبيع بيرفض المنتهي قبل ما يخصم', async ({ page }) => {
   await page.goto('/');
   await submitLogin(page, E2E_ADMIN.email, E2E_ADMIN.password);
   await expect(page.getByRole('button', { name: 'خروج' })).toBeVisible();
@@ -90,10 +90,21 @@ test('صلاحية منتهية بتظهر منفصلة، والبيع بيخص�
   const expiredRow = alerts.locator('li').filter({ hasText: 'OLD-BATCH' });
   await expect(expiredRow).toContainText('منتهية من ٥ يوم');
 
-  // A sale of four must empty the expired batch first, then take one from the fresh one.
+  // A sale would have taken the expired units first, so it is refused rather than served: the date
+  // on the carton is what makes the whole feature worth having.
   const customer = (await send('/api/customers', { name: `عميل انتهاء ${stamp}` })).customer.id;
-  await send('/api/sales', { id: randomUUID(), customerId: customer, warehouseId: warehouse, paid: 0, lines: [{ productId: product, qty: 4, price: 100 }] });
+  const refused = await page.request.post('/api/sales', {
+    headers, data: { id: randomUUID(), customerId: customer, warehouseId: warehouse, paid: 0, lines: [{ productId: product, qty: 4, price: 100 }] },
+  });
+  expect(refused.status()).toBe(409);
+  expect((await refused.json()).code).toBe('LOT_EXPIRED');
+
+  // The way out is a person, not the till: a stocktake writes the three expired units off (13 on the
+  // shelf, the opening one plus 3 + 10), and only then does the fresh batch become sellable.
+  await send('/api/stock/counts', { id: randomUUID(), warehouseId: warehouse, productId: product, countedQty: 10, reason: 'سحب تشغيلة منتهية الصلاحية' });
+  const sold = await send('/api/sales', { id: randomUUID(), customerId: customer, warehouseId: warehouse, paid: 0, lines: [{ productId: product, qty: 4, price: 100 }] });
+  expect(sold.ok).toBe(true);
   const remaining = (await (await page.request.get(`/api/stock/lots?warehouseId=${warehouse}&productId=${product}`, { headers })).json()).lots as Array<{ batch: string; qty: number }>;
   expect(remaining.find(l => l.batch === 'OLD-BATCH').qty).toBe(0);
-  expect(remaining.find(l => l.batch === 'NEW-BATCH').qty).toBe(9);
+  expect(remaining.find(l => l.batch === 'NEW-BATCH').qty).toBe(6);
 });
