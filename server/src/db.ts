@@ -218,6 +218,31 @@ export class Store {
       CREATE TABLE IF NOT EXISTS warehouse_item_requests_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, request_json TEXT NOT NULL, product_id TEXT NOT NULL
       );
+      -- «رقم التشغيلة والصلاحية». A shelf can hold the same product from two deliveries that expire
+      -- on different dates, so the batch lives on the receipt, not on the product. Quantities are in
+      -- thousandths like every other stock column. A lot is written when goods come in (kind in or
+      -- opening); selling records which lot it took from, which is what makes a recall possible.
+      CREATE TABLE IF NOT EXISTS stock_lots_v1 (
+        id TEXT PRIMARY KEY,
+        warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        -- The supplier's own batch number, as printed on the bag or the tin.
+        batch TEXT NOT NULL,
+        -- Local calendar date, YYYY-MM-DD, and null when the delivery carries no expiry.
+        expires_on TEXT,
+        milli_qty INTEGER NOT NULL CHECK(milli_qty >= 0),
+        movement_id TEXT REFERENCES inventory_movements(id) ON DELETE SET NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS stock_lots_v1_lookup ON stock_lots_v1(warehouse_id, product_id, expires_on);
+      -- What each invoice line actually took, so «متبقي في التشغيلة» is a subtraction, not a guess.
+      CREATE TABLE IF NOT EXISTS stock_lot_takes_v1 (
+        sale_id TEXT NOT NULL,
+        lot_id TEXT NOT NULL REFERENCES stock_lots_v1(id) ON DELETE RESTRICT,
+        milli_qty INTEGER NOT NULL CHECK(milli_qty > 0),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (sale_id, lot_id)
+      );
       -- A stocktake is counted on paper, then confirmed: one row holds what the book said and what
       -- the counter found, so the reason for a correction is readable months later. The stock change
       -- itself is an ordinary inventory movement, which is what the warehouse history already shows.

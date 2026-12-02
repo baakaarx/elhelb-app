@@ -1,0 +1,228 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { randomUUID } from 'node:crypto';
+import type { Store } from './db.js';
+
+/**
+ * «رقم التشغيلة والصلاحية».
+ *
+ * A shelf can hold two deliveries of the same product that expire months apart, so the batch belongs
+ * to the receipt, not to the catalogue item. This module records a lot when goods come in, reports
+ * which lots are near or past their date, and — importantly — does not pretend to know which lot a
+ * sale took when nobody said. A sale that is not tied to a lot is reported as «بدون تشغيلة» rather
+ * than being assigned to the oldest lot, because a recall needs the truth, not a guess.
+ *
+ * Dates are the operator's local calendar dates (`YYYY-MM-DD`), the same day boundary the rest of
+ * the office uses. Nothing here uses the server's own midnight, which would shift the day by two
+ * hours in Cairo.
+ */
+
+const id = z.uuid();
+const dateText = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'التاريخ لازم يكون بصيغة سنة-شهر-يوم.');
+
+const receiveBody = z.object({
+  id,
+  warehouseId: z.string().trim().min(1).max(64),
+  productId: z.string().trim().min(1).max(64),
+  batch: z.string().trim().min(1).max(80),
+  /** Null is a real answer: not every delivery carries an expiry date. */
+  expiresOn: dateText.nullish(),
+  qty: z.number().finite().positive().max(1_000_000_000),
+}).strict();
+
+const milli = (value: number) => Math.round(value * 1000);
+
+/** Whole days from today (local) to the expiry date; negative is already expired. */
+function daysLeft(expiresOn: string | null, today: string): number | null {
+  if (!expiresOn) return null;
+  const start = Date.parse(`${today}T00:00:00Z`);
+  const end = Date.parse(`${expiresOn}T00:00:00Z`);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  return Math.round((end - start) / 86_400_000);
+}
+
+/** Today as the office's own calendar date, not the server's midnight. */
+/** `YYYY-MM-DD` moved by whole days. Date-only arithmetic, so no timezone can shift the result. */
+function addDays(date: string, days: number): string {
+  const [year, month, day] = date.split('-').map(Number);
+  const moved = new Date(Date.UTC(year, month - 1, day + days));
+  return moved.toISOString().slice(0, 10);
+}
+
+function localToday(timezone: string): string {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(new Date()); }
+  catch { return new Date().toISOString().slice(0, 10); }
+}
+
+export function createStockLotsRouter(store: Store, timezone: string) {
+  const router = Router();
+  const isAdmin = (res: any) => res.locals.user.role === 'admin';
+
+  const shape = (row: any, today: string) => ({
+    id: row.id,
+    warehouseId: row.warehouseId, warehouseName: row.warehouseName,
+    productId: row.productId, productName: row.productName, unit: row.unit, unitSize: row.unitSize,
+    batch: row.batch,
+    expiresOn: row.expiresOn ?? null,
+    daysLeft: daysLeft(row.expiresOn ?? null, today),
+    /** What is still on the shelf in this lot: received minus what invoices took from it. */
+    qty: Number(row.received) / 1000 - Number(row.taken) / 1000,
+    receivedAt: row.createdAt,
+  });
+
+  const select = `SELECT l.id,l.warehouse_id AS warehouseId,w.name AS warehouseName,l.product_id AS productId,p.name AS productName,
+      p.unit,p.unit_size AS unitSize,l.batch,l.expires_on AS expiresOn,l.created_at AS createdAt,
+      l.milli_qty AS received,
+      COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS taken
+    FROM stock_lots_v1 l JOIN warehouses w ON w.id=l.warehouse_id JOIN products p ON p.id=l.product_id`;
+
+  /**
+   * A delivery. The lot and the stock increase are written in one transaction, so a lot can never
+   * claim goods that the warehouse does not hold.
+   */
+  router.post('/lots', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
+    const parsed = receiveBody.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات التشغيلة: الصنف ورقم التشغيلة والتاريخ والكمية.' }); return; }
+    const data = parsed.data, receiveMilli = milli(data.qty), actor = res.locals.user;
+    if (receiveMilli < 1) { res.status(400).json({ error: 'الكمية لازم تكون أكبر من صفر.' }); return; }
+    if (Math.abs(data.qty * 1000 - receiveMilli) > 1e-6) { res.status(400).json({ error: 'الكمية تقبل لحد ٣ أرقام بعد العلامة العشرية.' }); return; }
+    if (data.expiresOn && !Number.isFinite(Date.parse(`${data.expiresOn}T00:00:00Z`))) { res.status(400).json({ error: 'تاريخ الصلاحية غير صحيح.' }); return; }
+    type Outcome = 'ok' | 'replay' | 'conflict' | 'warehouse' | 'product' | 'damaged' | 'no-stock';
+    let outcome = 'ok' as Outcome;
+    try {
+      store.transaction(() => {
+        const previous = store.get('SELECT id,warehouse_id AS warehouseId,product_id AS productId,batch,expires_on AS expiresOn,milli_qty AS qty FROM stock_lots_v1 WHERE id=?', data.id);
+        if (previous) {
+          // The same delivery replayed: same batch, same date, same quantity. Anything else under
+          // the same id is a different delivery and must not be merged into this one.
+          outcome = String(previous.warehouseId) === data.warehouseId && String(previous.productId) === data.productId
+            && String(previous.batch) === data.batch && String(previous.expiresOn ?? '') === String(data.expiresOn ?? '')
+            && Number(previous.qty) === receiveMilli ? 'replay' : 'conflict';
+          return;
+        }
+        if (store.get('SELECT 1 FROM cancelled_warehouse_requests_v1 WHERE id=?', data.id)) { outcome = 'conflict'; return; }
+        if (!store.get('SELECT id FROM warehouses WHERE id=?', data.warehouseId)) { outcome = 'warehouse'; return; }
+        if (!store.get('SELECT id FROM products WHERE id=?', data.productId)) { outcome = 'product'; return; }
+        if (store.get('SELECT 1 FROM damaged_warehouse_v1 WHERE warehouse_id=?', data.warehouseId)) { outcome = 'damaged'; return; }
+        // A batch is stock that arrived; a warehouse with no balance for the item needs an opening
+        // balance first, exactly like an ordinary movement.
+        if (!store.get('SELECT 1 FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', data.warehouseId, data.productId)) { outcome = 'no-stock'; return; }
+        store.run('UPDATE warehouse_stock SET milli_qty=milli_qty+? WHERE warehouse_id=? AND product_id=?', receiveMilli, data.warehouseId, data.productId);
+        store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?)`, data.id, 'in', data.productId, null, data.warehouseId, receiveMilli,
+          `تشغيلة ${data.batch}${data.expiresOn ? ` · صلاحية ${data.expiresOn}` : ''}`, actor.id, actor.name, Date.now());
+        store.run(`INSERT INTO stock_lots_v1(id,warehouse_id,product_id,batch,expires_on,milli_qty,movement_id,created_at)
+          VALUES(?,?,?,?,?,?,?,?)`, data.id, data.warehouseId, data.productId, data.batch, data.expiresOn ?? null, receiveMilli, data.id, Date.now());
+        store.audit(actor.id, 'warehouse.lot.receive', { lotId: data.id, warehouseId: data.warehouseId, productId: data.productId, batch: data.batch, expiresOn: data.expiresOn ?? null, qty: data.qty });
+      });
+    } catch (error) { throw error; }
+    if (outcome === 'conflict') { res.status(409).json({ error: 'رقم التشغيلة مستخدم لاستلام مختلف.', code: 'REQUEST_CONFLICT' }); return; }
+    if (outcome === 'warehouse') { res.status(400).json({ error: 'المخزن غير موجود.' }); return; }
+    if (outcome === 'product') { res.status(400).json({ error: 'الصنف غير موجود.' }); return; }
+    if (outcome === 'damaged') { res.status(409).json({ error: 'مخزن التالف للعرض واستقبال مرتجعات الفواتير فقط.', code: 'DAMAGED_READ_ONLY' }); return; }
+    if (outcome === 'no-stock') { res.status(409).json({ error: 'الصنف مالوش رصيد في المخزن ده؛ سجّل رصيد افتتاحي الأول.', code: 'STOCK_NOT_INITIALIZED' }); return; }
+    const today = localToday(timezone);
+    const row = store.get(`${select} WHERE l.id=?`, data.id);
+    res.status(outcome === 'replay' ? 200 : 201).json({ ok: true, duplicate: outcome === 'replay', lot: shape(row, today) });
+  });
+
+  /** The lots on the shelf, optionally for one warehouse or item, with what is left in each. */
+  router.get('/lots', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
+    const where: string[] = [];
+    const params: any[] = [];
+    if (typeof req.query.warehouseId === 'string' && req.query.warehouseId) { where.push('l.warehouse_id=?'); params.push(req.query.warehouseId); }
+    if (typeof req.query.productId === 'string' && req.query.productId) { where.push('l.product_id=?'); params.push(req.query.productId); }
+    // `hasLeft=1` is the shelf as it stands: an empty lot is history, not stock.
+    if (req.query.hasLeft === '1') where.push('l.milli_qty > COALESCE((SELECT SUM(t2.milli_qty) FROM stock_lot_takes_v1 t2 WHERE t2.lot_id=l.id),0)');
+    const rows = store.all(`${select}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at LIMIT 500`, ...params);
+    const today = localToday(timezone);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ lots: rows.map(row => shape(row, today)).filter(lot => lot.qty > 0 || req.query.hasLeft !== '1'), today });
+  });
+
+  /**
+   * What needs attention: lots already past their date, and lots expiring within `days` (30 by
+   * default). Expired stock is not deleted and not silently written off — an operator decides.
+   */
+  router.get('/expiring', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
+    const days = Math.min(365, Math.max(1, Math.floor(Number(req.query.days) || 30)));
+    const today = localToday(timezone);
+    // Filter before the limit. Selecting 500 rows and dropping the far-future ones afterwards
+    // truncated the list on a busy catalogue — the very lots about to expire could be the ones cut.
+    // Lots with no expiry date never appear here: they cannot expire.
+    const scoped = typeof req.query.warehouseId === 'string' && req.query.warehouseId;
+    const rows = store.all(`${select}
+      WHERE l.expires_on IS NOT NULL AND l.expires_on <= ?
+        AND l.milli_qty > COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0)
+        ${scoped ? 'AND l.warehouse_id=?' : ''}
+      ORDER BY l.expires_on, l.created_at LIMIT 500`, addDays(today, days), ...(scoped ? [scoped] : []));
+    const lots = rows.map(row => shape(row, today));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      today, days,
+      expired: lots.filter(lot => (lot.daysLeft as number) < 0),
+      soon: lots.filter(lot => (lot.daysLeft as number) >= 0),
+    });
+  });
+
+  return router;
+}
+
+/** Exported for the sales router: the lots a sale may draw from, oldest expiry first. */
+export function lotsFor(store: Store, warehouseId: string, productId: string) {
+  return store.all(`SELECT l.id,l.batch,l.expires_on AS expiresOn,
+      l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
+    FROM stock_lots_v1 l WHERE l.warehouse_id=? AND l.product_id=?
+    ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at`, warehouseId, productId)
+    .filter((row: any) => Number(row.left) > 0);
+}
+
+/**
+ * Take `milli` from a lot for a sale. Returns false when the lot cannot cover it, so the caller can
+ * refuse the invoice instead of writing a take that does not exist on the shelf.
+ */
+export function takeFromLot(store: Store, saleId: string, lotId: string, milliQty: number): boolean {
+  const lot = store.get(`SELECT l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
+    FROM stock_lots_v1 l WHERE l.id=?`, lotId);
+  if (!lot || Number(lot.left) < milliQty) return false;
+  const existing = store.get('SELECT milli_qty AS qty FROM stock_lot_takes_v1 WHERE sale_id=? AND lot_id=?', saleId, lotId);
+  if (existing) store.run('UPDATE stock_lot_takes_v1 SET milli_qty=milli_qty+? WHERE sale_id=? AND lot_id=?', milliQty, saleId, lotId);
+  else store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?)', saleId, lotId, milliQty, Date.now());
+  return true;
+}
+
+/**
+ * Bring the recorded batches down to match a physical count.
+ *
+ * A stocktake that finds less than the books say is usually a write-off a person made in the aisle:
+ * breakage, an expired carton, a supplier taking back a crate. The shelf number falls either way, but
+ * if the batches kept their old quantities the store would hold "stock" that does not exist — and the
+ * next sale would take it from a lot that is not there. So the shortfall is removed from the batches
+ * the way a sale removes it: earliest expiry first, because that is also the order a storekeeper
+ * would pull from the shelf.
+ *
+ * A count above the books adds nothing to any batch: goods that appeared from nowhere have no known
+ * delivery, and inventing one would be worse than leaving them as shelf stock without a batch.
+ */
+export function shrinkLotsTo(store: Store, warehouseId: string, productId: string, milliQty: number, reason: string): void {
+  if (milliQty <= 0) return;
+  const lots = store.all(`SELECT l.id,l.expires_on AS expiresOn,
+      l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
+    FROM stock_lots_v1 l WHERE l.warehouse_id=? AND l.product_id=?
+    ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at`, warehouseId, productId) as Array<{ id: string; expiresOn: string | null; left: number }>;
+  let remaining = milliQty;
+  for (const lot of lots) {
+    if (remaining <= 0) break;
+    const available = Number(lot.left);
+    if (available <= 0) continue;
+    const take = Math.min(available, remaining);
+    // A stocktake is not a sale, so the take is keyed by the count, not by an invoice.
+    store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?) ON CONFLICT(sale_id,lot_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty',
+      `stocktake:${reason}`.slice(0, 120), lot.id, take, Date.now());
+    remaining -= take;
+  }
+}

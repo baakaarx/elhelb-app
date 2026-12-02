@@ -16,6 +16,70 @@ const cents = (n: number) => Math.round(n * 100);
 const milli = (n: number) => Math.round(n * 1000);
 const exact = (n: number, scale: number) => hasDecimalPrecision(n, scale === 100 ? 2 : 3);
 const OPTIONS_PAGE_SIZE = 50;
+/**
+ * Give a returned quantity back to the batches the invoice took it from, in reverse order of
+ * consumption. A return that went back to a different batch would inflate one lot's remaining count
+ * and leave the true one short — and the lot that was actually recalled would show as empty.
+ *
+ * A line sold before batches existed has no takes to give back, so the goods return to the shelf with
+ * no batch, exactly as they left. That is not a guess: it is the same answer the sale gave.
+ */
+function returnToBatches(store: Store, saleId: string, lineId: string, milliQty: number): void {
+  const line = store.get('SELECT product_id AS productId FROM office_sales_lines_v1 WHERE id=?', lineId) as { productId: string } | undefined;
+  if (!line) return;
+  const takes = store.all(`SELECT t.lot_id AS lotId,t.milli_qty AS q FROM stock_lot_takes_v1 t
+    JOIN stock_lots_v1 lot ON lot.id=t.lot_id
+    WHERE t.sale_id=? AND lot.product_id=? AND t.milli_qty>0
+    ORDER BY t.created_at DESC, t.rowid DESC`, saleId, line.productId) as Array<{ lotId: string; q: number }>;
+  if (takes.length === 0) return;
+  let remaining = milliQty;
+  for (const take of takes) {
+    if (remaining <= 0) break;
+    const give = Math.min(Number(take.q), remaining);
+    // Takes are per sale and lot; a second correction on the same invoice reduces the same row.
+    store.run('UPDATE stock_lot_takes_v1 SET milli_qty=milli_qty-? WHERE sale_id=? AND lot_id=? AND milli_qty>=?', give, saleId, take.lotId, give);
+    remaining -= give;
+  }
+}
+
+/**
+ * Consume batches oldest-expiry-first for one invoice line, and record the takes so a lot's
+ * remaining quantity is a subtraction rather than a guess.
+ *
+ * Four answers, and the honest ones are the point:
+ *   - the warehouse has no recorded batches for the item: nothing is consumed, the sale proceeds.
+ *     That is the whole catalogue as it stood before this feature existed.
+ *   - batches cover the line: they are consumed oldest first, expired ones included only to be
+ *     refused — see `expired` below.
+ *   - the line would have to draw on an expired batch: refused with LOT_EXPIRED. Selling past the
+ *     date is the one mistake a storekeeper is never allowed to make quietly.
+ *   - the batches cover only part of the line: refused with LOT_SHORT, because assigning the rest to
+ *     an arbitrary batch turns «من أي تشغيلة؟» into a guess.
+ *
+ * `today` is the office's calendar date, passed in so the deadline is the operator's midnight.
+ */
+function takeBatches(store: Store, saleId: string, warehouseId: string, productId: string, milliQty: number, today: string): 'ok' | 'short' | 'expired' {
+  const lots = store.all(`SELECT l.id,l.expires_on AS expiresOn,l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
+    FROM stock_lots_v1 l WHERE l.warehouse_id=? AND l.product_id=?
+    ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at`, warehouseId, productId) as Array<{id:string;expiresOn:string|null;left:number}>;
+  // No recorded batches at all: the item predates the feature, and the invoice is none of its
+  // business. This is what keeps every existing test and every existing invoice working.
+  if (lots.length === 0) return 'ok';
+  let remaining = milliQty;
+  for (const lot of lots) {
+    if (remaining <= 0) break;
+    const available = Number(lot.left);
+    if (available <= 0) continue;
+    // Expired stock is not medicine for «الرصيد كفاية»: it is still on the shelf only because
+    // nobody has written it off yet. Refusing here is what makes the expiry date mean something.
+    if (lot.expiresOn !== null && lot.expiresOn < today) return 'expired';
+    const take = Math.min(available, remaining);
+    store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?) ON CONFLICT(sale_id,lot_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty', saleId, lot.id, take, Date.now());
+    remaining -= take;
+  }
+  return remaining <= 0 ? 'ok' : 'short';
+}
+
 const bodySale = z.object({ id, customerId:entityId, warehouseId:entityId, orderId:entityId.optional(), repId:entityId.nullable().optional(), paid:money,
   lines:z.array(z.object({productId:entityId,qty:quantity,price:money,productSnapshot:z.object({name:z.string(),unit:z.string(),unitSize:z.string()}).strict().optional()}).strict()).max(100).default([]) }).strict();
 /**
@@ -44,6 +108,12 @@ const correctionBody=z.object({id,reason:z.string().trim().min(5).max(500),balan
   cash:z.object({kind:z.enum(['error','refund']),amountPiasters:z.number().int().positive().max(100_000_000_000)}).strict().nullable()}).strict();
 
 /** Office-only confirmed sales; a priced order is not itself a sale or a payment. */
+/** The office's own calendar date; the server's midnight would shift the day by two hours in Cairo. */
+function localToday(timezone: string): string {
+  try { return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(new Date()); }
+  catch { return new Date().toISOString().slice(0, 10); }
+}
+
 export function createSalesRouter(store: Store, timezone:string, onOrderSold:(orderId:string)=>void = ()=>{}) {
   const router = Router();
   // Full office authorization is applied by the parent router. Every export is generated from
@@ -100,6 +170,8 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       PRODUCT_CHANGED:'بيانات الصنف اتغيرت. الفاتورة لم تُسجّل؛ حدّث البيانات وراجعها قبل البيع.',
       ORDER_PRODUCT_CHANGED:'وحدة أو عبوة صنف في الطلبية تختلف عن الصنف الحالي في المخزن. الفاتورة لم تُسجّل؛ راجع المكتب قبل البيع.',
       NO_OPENING:'خلّي المخازن تسجّل الرصيد الافتتاحي للصنف الأول.', SHORT:'الكمية المطلوبة أكبر من رصيد المخزن.',
+      LOT_SHORT:'الكمية المطلوبة أكبر من التشغيلات المسجلة لهذا الصنف؛ راجع أرقام التشغيلات أو استلم الكمية أولًا.',
+      LOT_EXPIRED:'فيه كمية منتهية الصلاحية هي اللي هتتخصم؛ اسحب المنتهي من المخزن الأول (جرد أو تالف) قبل البيع.',
       PAID:'المبلغ المدفوع أكبر من إجمالي الفاتورة.', BIG:'إجمالي الفاتورة أكبر من المسموح.',
       OPENING:'المديونية القديمة للعميل اتسجلت قبل كده.', PAYMENT:'الدفعة أكبر من المبلغ المتبقي على العميل.',
     };
@@ -474,6 +546,8 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
             if(!stock || Number(stock.milli_qty)>Number.MAX_SAFE_INTEGER-good)throw Error('STOCK');
             store.run('UPDATE warehouse_stock SET milli_qty=milli_qty+? WHERE warehouse_id=? AND product_id=?',good,current.record.warehouseId,product.product_id);
             store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,?,?,?)",randomUUID(),product.product_id,current.record.warehouseId,good,`${x.stockKind==='error'?'تصحيح خصم مخزون بالخطأ':'إرجاع بضاعة سليمة'} لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
+            // The goods came out of a batch; they go back into it, so its remaining count stays true.
+            returnToBatches(store, current.record.id, x.lineId, good);
           }
           if(damaged){
             const damagedId=damagedWarehouse(now);
@@ -591,13 +665,19 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
         for (const line of calculated) {
           if (!store.get('SELECT 1 FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',data.warehouseId,line.productId)) throw Error('NO_OPENING');
           if (!store.run('UPDATE warehouse_stock SET milli_qty=milli_qty-? WHERE warehouse_id=? AND product_id=? AND milli_qty>=?',line.qtyMilli,data.warehouseId,line.productId,line.qtyMilli).changes) throw Error('SHORT');
+          // Batches are consumed when they exist, oldest expiry first. A shelf with no recorded
+          // batches keeps selling exactly as before: the feature is additive, so every invoice
+          // written before this release — and every item whose batches nobody recorded — still works.
+          const batch = takeBatches(store, data.id, data.warehouseId, line.productId, line.qtyMilli, localToday(timezone));
+          if (batch === 'expired') throw Error('LOT_EXPIRED');
+          if (batch === 'short') throw Error('LOT_SHORT');
           store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),data.id,line.productId,line.name,line.unit,line.unitSize,line.qtyMilli,line.priceCents,line.amount);
           store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES(?,'out',?,?,NULL,?,?,?,?,?)",randomUUID(),line.productId,data.warehouseId,line.qtyMilli,`صرف للفاتورة رقم ${invoiceNumber}`,actor.id,actor.name,now);
         }
         if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=? AND user_id IS NOT NULL',now,data.orderId);
         store.audit(actor.id,'sales.confirm',{saleId:data.id,customerId:data.customerId,orderId:data.orderId??null});
       });
-    } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الفاتورة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء فاتورة أخرى.',code:'REQUEST_CANCELLED'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_CHANGED','ORDER_LINES','ORDER_SOLD','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }
+    } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الفاتورة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء فاتورة أخرى.',code:'REQUEST_CANCELLED'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_CHANGED','ORDER_LINES','ORDER_SOLD','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','LOT_SHORT','LOT_EXPIRED','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     if(data.orderId){try{onOrderSold(data.orderId);}catch(e){console.error('[sales] order notification failed',e);}}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});

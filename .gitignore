@@ -29,3 +29,7 @@ keystore.properties
 mobile/android/
 mobile/ios/
 .DS_Store
+
+# Generated hand-off bundles and review snapshots; rebuilt on demand, never committed.
+delivery/
+it-delivery/

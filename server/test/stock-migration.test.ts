@@ -32,3 +32,15 @@ test('an existing database with the old four-kind check keeps its movements', ()
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('opening the same database twice does not rebuild or lose anything', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'elhelp-idem-'));
+  const path = join(dir, 'db.sqlite');
+  const first = new Store(path);
+  first.run("INSERT INTO warehouses(id,name,created_at) VALUES('w1','مخزن',1)");
+  first.close();
+  const second = new Store(path);
+  assert.equal(second.all('SELECT id FROM warehouses').length, 1);
+  second.close();
+  rmSync(dir, { recursive: true, force: true });
+});

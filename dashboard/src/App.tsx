@@ -24,6 +24,7 @@ import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, Report, RouteR
 import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
 import StockSettlements from './StockSettlements';
+import StockLots from './StockLots';
 
 type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections';
 const tabs: { id: Tab; label: string }[] = [
@@ -540,7 +541,10 @@ export default function App() {
         {tab === 'customers' && <Customers timezone={overview?.timezone} />}
         {tab === 'products' && (typeof globalThis.crypto?.randomUUID === 'function' ? <Sales timezone={overview?.timezone} userId={user.id} ordersVersion={ordersVersion} requestedOrderId={invoiceOrderId} onOrderRequestHandled={()=>setInvoiceOrderId(null)} /> : <section className="page"><h2>المبيعات</h2><p className="error" role="alert">المتصفح لا يوفر حماية معرّفات العمليات على هذا الرابط. افتح اللوحة على نفس جهاز السيرفر عبر localhost، أو استخدم رابط HTTPS آمنًا ومتصفحًا حديثًا.</p></section>)}
         {tab === 'warehouses' && <Warehouses userId={user.id} />}
-        {tab === 'stocktakes' && <StockSettlements timezone={overview?.timezone} />}
+        {tab === 'stocktakes' && <>
+          <StockSettlements timezone={overview?.timezone} />
+          <StockLots />
+        </>}
         {tab === 'collections' && <Collections timezone={overview?.timezone} />}
         {tab === 'staff' && <Staff />}
   {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} />}
