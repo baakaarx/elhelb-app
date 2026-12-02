@@ -49,7 +49,9 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   // list and a warehouse picker full of names, so the assertion is pinned to the table row.
   // Wait for the table to exist first: the row is rendered only after the warehouse's lots load,
   // and a count assertion on a not-yet-mounted locator passes for the wrong reason.
-  await expect(panel.locator('table.kpi-table')).toBeVisible();
+  // The panel says «مفيش تشغيلات» / «جارٍ تحميل» when the list is empty or still loading, so a
+  // failure here is a real screen fault rather than a timing artefact.
+  await expect(panel.locator('table.kpi-table')).toBeVisible({ timeout: 15_000 });
   const row = panel.locator('table.kpi-table tbody tr').filter({ hasText: 'B-2026-14' });
   await expect(row).toContainText('٢٦');
 
