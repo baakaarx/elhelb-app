@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { signInAsManager } from './helpers';
-import { E2E_REPS } from './fixtures';
+import { E2E_REP_PASSWORD, E2E_REPS } from './fixtures';
 
 /**
  * The office side of a field collection, end to end.
@@ -32,7 +32,7 @@ test('طلب تحصيل معلّق ما بيغيّرش الرصيد، والمو
   await send('/api/warehouse/movements', { id: randomUUID(), kind: 'opening', productId: product.id, toWarehouseId: warehouse.id, qty: 10 });
   await send('/api/sales', {
     id: randomUUID(), customerId: customer.id, warehouseId: warehouse.id, repId: rep.id,
-    lines: [{ productId: product.id, qty: 1, price: 500 }], paid: 0, method: 'cash',
+    lines: [{ productId: product.id, qty: 1, price: 500 }], paid: 0,
   });
   // The balance lives on the statement, not on the customer list.
   const balanceOf = async () => (await (await page.request.get(`/api/sales/statement/${customer.id}`, { headers })).json()).balance;
@@ -40,7 +40,7 @@ test('طلب تحصيل معلّق ما بيغيّرش الرصيد، والمو
   expect(before).toBeGreaterThan(0);
 
   // The engineer files the claim through the phone's API, with the phone's own session.
-  const login = await page.request.post('/api/auth/login', { data: { email: E2E_REPS[0].email, password: E2E_REPS[0].password, deviceId: 'e2e-field-collection' } });
+  const login = await page.request.post('/api/auth/login', { data: { email: E2E_REPS[0].email, password: E2E_REP_PASSWORD, deviceId: 'e2e-field-collection' } });
   expect(login.ok(), await login.text()).toBeTruthy();
   const phoneToken = (await login.json()).token;
   const requestId = randomUUID();
@@ -86,7 +86,7 @@ test('رفض الطلب ما بيغيّرش الرصيد وبيوضّح السب
   const customer = (await send('/api/customers', { name: `عميل رفض ${Date.now()}`, repId: rep.id })).customer;
   // The balance lives on the statement, not on the customer list.
   const balanceOf = async () => (await (await page.request.get(`/api/sales/statement/${customer.id}`, { headers })).json()).balance;
-  const login = await page.request.post('/api/auth/login', { data: { email: E2E_REPS[0].email, password: E2E_REPS[0].password, deviceId: 'e2e-field-reject' } });
+  const login = await page.request.post('/api/auth/login', { data: { email: E2E_REPS[0].email, password: E2E_REP_PASSWORD, deviceId: 'e2e-field-reject' } });
   const phoneToken = (await login.json()).token;
   const filed = await page.request.post('/api/field-collections', {
     headers: { 'X-Mandoub-Token': phoneToken, 'X-Mandoub-Client': 'mobile' },
