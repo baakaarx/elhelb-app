@@ -1638,17 +1638,7 @@ export function createApp(overrides: Partial<Config> = {}) {
    * list: the day an order line or an invoice references `products`, the guard covers it on its own, and
    * the names come from SQLite rather than from a request.
    */
-  const referencingTables = (parent: string) => {
-    const tables = store.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'") as Array<{ name: string }>;
-    const found: Array<{ table: string; column: string }> = [];
-    for (const row of tables) {
-      if (row.name === parent) continue;
-      for (const fk of store.all(`PRAGMA foreign_key_list(${row.name})`) as Array<Record<string, any>>) {
-        if (String(fk.table) === parent) found.push({ table: row.name, column: String(fk.from) });
-      }
-    }
-    return found;
-  };
+  const referencingTables = (parent: string) => store.referencedBy(parent);
   /** Which records hold this row: `[{ table: 'product_prices', rows: 3 }]`. Non-empty means: do not delete. */
   const rowsHolding = (parent: string, id: string) => referencingTables(parent)
     .map(entry => ({ table: entry.table, rows: Number(store.get(`SELECT COUNT(*) AS c FROM ${entry.table} WHERE ${entry.column}=?`, id)?.c || 0) }))

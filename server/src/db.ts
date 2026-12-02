@@ -1017,6 +1017,27 @@ export class Store {
   }
   hasColumn(table: string, column: string): boolean { return this.columns(table).has(column); }
   /** Every column of a table, for the migrations that rebuild one and must copy what is there. */
+  /**
+   * Which tables declare a foreign key into `parent`, with the column that points at it.
+   *
+   * `PRAGMA foreign_key_list` takes no bound parameter, so the table name has to be interpolated —
+   * which is why this lives next to `hasTable`/`columns` and quotes the identifier rather than
+   * letting callers build the statement themselves. Every caller feeds it a name read from
+   * `sqlite_master`, never from a request, and the quoting is the second belt.
+   */
+  referencedBy(parent: string): Array<{ table: string; column: string }> {
+    const tables = this.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'") as Array<{ name: string }>;
+    const found: Array<{ table: string; column: string }> = [];
+    for (const { name } of tables) {
+      if (name === parent) continue;
+      const quoted = `"${name.replace(/"/g, '""')}"`;
+      for (const fk of this.all(`PRAGMA foreign_key_list(${quoted})`) as Array<Record<string, any>>) {
+        if (String(fk.table) === parent) found.push({ table: name, column: String(fk.from) });
+      }
+    }
+    return found;
+  }
+
   columns(table: string): Set<string> {
     // Identifiers cannot be parameterised; the name is validated against the live schema first, so
     // the only value that reaches the SQL is one SQLite has just reported as a real table.
