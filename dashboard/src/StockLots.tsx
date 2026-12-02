@@ -47,6 +47,7 @@ export default function StockLots() {
   // cancel the other, and the lot table stayed empty until something happened to re-run it.
   const alertsRequest = useRef(0);
   const warehouseRequest = useRef(0);
+  const warehouseListRequest = useRef(0);
 
   /**
    * Alerts only. This must not touch the warehouse table: it is re-run after every delivery, and
@@ -56,21 +57,29 @@ export default function StockLots() {
    * a list of five hundred lots across all of them; it needs the ones on the shelf in front of it.
    */
   const loadAlerts = useCallback(async () => {
+    if (!warehouseId) return;
     const ticket = ++alertsRequest.current;
     try {
-      const [warehouseList, alerts] = await Promise.all([
-        api<{ warehouses: Warehouse[] }>('/api/warehouse/warehouses'),
-        api<{ expired: Lot[]; soon: Lot[] }>(`/api/stock/expiring?days=30${warehouseId ? `&warehouseId=${encodeURIComponent(warehouseId)}` : ''}`),
-      ]);
+      const alerts = await api<{ expired: Lot[]; soon: Lot[] }>(`/api/stock/expiring?days=30&warehouseId=${encodeURIComponent(warehouseId)}`);
       if (ticket !== alertsRequest.current) return;
-      setWarehouses(warehouseList.warehouses);
       setExpired(alerts.expired); setSoon(alerts.soon);
-      // Choose a first warehouse once. Re-asserting it on every alert refresh re-ran the lot load
-      // and blanked the table the reader was looking at.
-      setWarehouseId(current => current || warehouseList.warehouses.find(w => !w.damaged)?.id || '');
       setError('');
-    } catch (e) { if (ticket === alertsRequest.current) setError(e instanceof Error ? e.message : 'تعذر تحميل التشغيلات والصلاحيات.'); }
+    } catch (e) { if (ticket === alertsRequest.current) setError(e instanceof Error ? e.message : 'تعذر تحميل الصلاحيات.'); }
   }, [warehouseId]);
+
+  /** The warehouse list is stable; load it once and pick a shelf the first time. */
+  const loadWarehouses = useCallback(async () => {
+    const ticket = ++warehouseListRequest.current;
+    try {
+      const list = await api<{ warehouses: Warehouse[] }>('/api/warehouse/warehouses');
+      if (ticket !== warehouseListRequest.current) return;
+      setWarehouses(list.warehouses);
+      // Choose a first warehouse once. Re-asserting it on every refresh re-ran the lot load and
+      // blanked the table the reader was looking at.
+      setWarehouseId(current => current || list.warehouses.find(w => !w.damaged)?.id || '');
+    } catch (e) { if (ticket === warehouseListRequest.current) setError(e instanceof Error ? e.message : 'تعذر تحميل المخازن.'); }
+  }, []);
+  useEffect(() => { void loadWarehouses(); }, [loadWarehouses]);
   useEffect(() => { void loadAlerts(); }, [loadAlerts]);
 
   const loadWarehouse = useCallback(async () => {
@@ -115,8 +124,7 @@ export default function StockLots() {
         : `اتسجلت تشغيلة ${result.lot.batch}: ${qtyText(result.lot.qty)} ${chosen.unit}${result.lot.expiresOn ? ` · تنتهي ${result.lot.expiresOn}` : ' · بدون صلاحية'}.`);
       receiveId.current = null;
       setBatch(''); setExpiresOn(''); setQty(''); setProductId('');
-      await loadWarehouse();
-      await loadAlerts();
+      await Promise.all([loadWarehouse(), loadAlerts()]);
     } catch (e) { setError(e instanceof Error ? e.message : 'تعذر تسجيل الاستلام.'); }
     finally { setBusy(false); }
   }
