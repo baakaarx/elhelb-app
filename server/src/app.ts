@@ -24,6 +24,7 @@ import { verifyTotp } from './totp.js';
 import { createAgentRouter } from './agent/router.js';
 import { createFieldCollectionsRouter } from './fieldCollections.js';
 import { createStockRouter } from './stock.js';
+import { createStockLotsRouter } from './stockLots.js';
 import { createWarehouseRouter, createStaffRouter } from './warehouse.js';
 import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
@@ -318,6 +319,7 @@ export function createApp(overrides: Partial<Config> = {}) {
   // the engineer files his own; each route checks the role it needs.
   app.use('/api/field-collections', auth, createFieldCollectionsRouter(store));
   app.use('/api/stock', auth, createStockRouter(store));
+  app.use('/api/stock', auth, createStockLotsRouter(store, config.timezone));
   app.use('/api/sales-insights', adminOnly, createInsightsRouter(store,config.timezone));
   app.get('/api/work-priorities', adminOnly, (_req, res) => {
     const waitingOrders = store.all(`SELECT o.id,c.name AS customerName,COALESCE(u.name,o.rep_name_snapshot) AS repName,o.sent_at AS sentAt
