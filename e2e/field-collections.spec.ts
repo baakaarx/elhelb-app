@@ -54,7 +54,9 @@ test('طلب تحصيل معلّق ما بيغيّرش الرصيد، والمو
   expect(await balanceOf()).toBe(before);
 
   await page.getByRole('button', { name: 'تحصيل الميدان', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'تحصيل الميدان' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'تحصيل الميدان' })).toBeVisible();
+  // The shell has its own status regions, so every assertion below is scoped to this page.
+  const pageRoot = page.locator('section.page').filter({ has: page.getByRole('heading', { level: 2, name: 'تحصيل الميدان' }) });
   const row = page.locator('li.panel').filter({ hasText: customer.name });
   await expect(row).toContainText('مستني المكتب');
   await expect(row).toContainText('٣٠٠');
@@ -62,12 +64,12 @@ test('طلب تحصيل معلّق ما بيغيّرش الرصيد، والمو
   // Approving is what writes the payment — once.
   await row.locator('select').selectOption('cash');
   await row.getByRole('button', { name: 'تأكيد واستلام' }).click();
-  await expect(page.getByRole('status')).toContainText('اتسجل في حسابه');
+  await expect(pageRoot.getByRole('status')).toContainText('اتسجل في حسابه');
   expect(await balanceOf()).toBe(before - 300);
 
   // The approved tab shows the link back to the payment it created, and the money doesn't move twice.
   await page.getByRole('button', { name: 'اتأكد', exact: true }).click();
-  const approved = page.locator('li.panel').filter({ hasText: customer.name });
+  const approved = pageRoot.locator('li.panel').filter({ hasText: customer.name });
   await expect(approved).toContainText('اتسجلت دفعة في حساب العميل');
   expect(await balanceOf()).toBe(before - 300);
 });
@@ -96,13 +98,14 @@ test('رفض الطلب ما بيغيّرش الرصيد وبيوضّح السب
   const before = await balanceOf();
 
   await page.getByRole('button', { name: 'تحصيل الميدان', exact: true }).click();
-  const row = page.locator('li.panel').filter({ hasText: customer.name });
+  const pageRoot = page.locator('section.page').filter({ has: page.getByRole('heading', { level: 2, name: 'تحصيل الميدان' }) });
+  const row = pageRoot.locator('li.panel').filter({ hasText: customer.name });
   // A rejection without a reason is a dead end for the engineer, so the button stays disabled.
   const reject = row.getByRole('button', { name: 'رفض' });
   await expect(reject).toBeDisabled();
   await row.getByRole('textbox').fill('الإيصال مش واضح');
   await reject.click();
-  await expect(page.getByRole('status')).toContainText('ما اتحسبتش');
+  await expect(pageRoot.getByRole('status')).toContainText('ما اتحسبتش');
   expect(await balanceOf()).toBe(before);
 
   // The engineer reads the decision, and sees why, on his own list.
