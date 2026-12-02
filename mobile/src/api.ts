@@ -363,3 +363,25 @@ export async function checkOutVisit(id: string, body: CheckOutBody, expectedToke
   if (!confirmedCheckOut(id, body, result)) throw new ApiError('تعذر التأكد من حفظ نتيجة الزيارة. لا تكررها، وراجع المكتب.', 503, 'ACTION_CONFIRMATION_UNCERTAIN');
   return result;
 }
+
+/* ---------------------------------------------- تحصيل الميدان: طلب بيتأكده المكتب */
+
+export type FieldCollection = {
+  id: string; customerId: string; customerName: string; amount: number; note: string;
+  status: 'pending' | 'approved' | 'rejected'; decidedByName?: string; decidedAt?: number | null;
+  /** ليه المكتب رفض. فاضي على الطلبات المعلّقة، وبيظهر للمهندس في قائمته. */
+  reason?: string;
+  receiptId?: string | null; createdAt: number; hasImage?: boolean;
+};
+
+/**
+ * بيسجّل اللي المهندس قبضه، من غير ما يلمس حساب العميل. المكتب بس هو اللي بيأكّد،
+ * والتأكيد هو اللي بيسجل الدفعة. الطلب المعلّق ما بيغيّرش أي رصيد.
+ */
+export const createFieldCollection = (input: { id: string; customerId: string; amount: number; note?: string; receiptImage?: string | null }) =>
+  post<{ ok: true; duplicate: boolean; requestId: string; collection: FieldCollection }>('/api/field-collections', input);
+
+export const myFieldCollections = () => get<{ collections: FieldCollection[] }>('/api/field-collections/mine');
+
+export const cancelFieldCollection = (id: string) =>
+  request<{ ok: true; state: string; requestId: string }>(`/api/field-collections/${encodeURIComponent(id)}`, { method: 'DELETE' });

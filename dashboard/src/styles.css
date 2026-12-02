@@ -535,9 +535,20 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
 @media print {
   @page { size:A4; margin:12mm; }
   body { background:white !important; }
+  /* The invoice alone is printed.
+     Measured on the failing runner: a 676px invoice on a 996px sheet printed as two pages, the
+     second one blank. The invoice was never the problem — the app shell around it is one viewport
+     tall (`min-height:100%` on the grid, `height:100vh` on the sticky sidebar), and `visibility`
+     hides a box without removing its height. So the shell's boxes are flattened to nothing here and
+     the invoice, absolutely positioned as before, is what paginates. Nothing inside the invoice
+     changes, and no ancestor of it is removed from the document. */
+  html, body { margin:0 !important; padding:0 !important; }
+  /* `display:contents` removes the shell's own box — and with it the grid column, the 100% minimum
+     height and the padding — while keeping the invoice in the document and in the page. */
+  .app, .content { display:contents !important; }
+  .sidebar, .topbar { display:none !important; }
   body * { visibility:hidden !important; }
-  .invoice-print,.invoice-print * { visibility:visible !important; }
-  .invoice-print { position:absolute; top:0; left:0; right:0; bottom:auto; height:auto; width:100%; padding:0; box-shadow:none; border:0; background:white; color:black; }
+  .invoice-print, .invoice-print * { visibility:visible !important; }
   .invoice-print .kpi-table-wrap { overflow:visible !important; }
   .invoice-print .kpi-table { min-width:0; width:100%; table-layout:fixed; }
   .invoice-print .kpi-table th,.invoice-print .kpi-table td { white-space:normal; overflow-wrap:anywhere; padding:5px; font-size:9pt; }
