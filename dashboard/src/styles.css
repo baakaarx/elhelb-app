@@ -535,21 +535,27 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
 @media print {
   @page { size:A4; margin:12mm; }
   body { background:white !important; }
-  /* Kept as a second line of defence for engines without :has(): if the flow rule below does not
-     apply, everything except the invoice is still invisible rather than printed behind it. */
+  /* The invoice alone is printed. `visibility` hides the rest of the app, but a hidden element still
+     occupies its layout box — and the sidebar is `position:sticky; height:100vh`, which in print is a
+     whole sheet. That is what made a 676px invoice print as a first page and a blank second one.
+     No shell element is taller than the paper now; the sidebar is out of the flow entirely. */
+  body { margin:0 !important; }
+  /* Only boxes that can be a whole sheet tall are removed. `.page-head` stays in the document — the
+     suite asserts it is merely invisible — and costs one line of height. */
+  .sidebar, .sidebar-foot, .topbar { display:none !important; }
+  /* The shell is a two-column grid; with the sidebar gone the invoice would sit in the second
+     column and print half a page wide. One column, no padding from the screen layout. */
+  .app { display:block !important; grid-template-columns:none !important; }
+  .content { display:block !important; padding:0 !important; }
   body * { visibility:hidden !important; }
-  .invoice-print,.invoice-print * { visibility:visible !important; }
-  /* Hiding the app with `visibility` left it in the flow: the page was still a full app tall, so a
-     676px invoice on a 996px sheet printed as two pages with a blank second one. Everything that
-     does not contain the invoice is now removed from the flow; the invoice and the elements inside
-     it are put back, and the chain of ancestors around it collapses to the invoice's own height. */
-  /* Every ancestor of the invoice is put back explicitly before the siblings are removed: the
-     `:not(:has())` rule also matches the invoice's own parent chain otherwise, and the printed sheet
-     came out blank. */
-  body :has(.invoice-print) { display:revert !important; }
-  body :not(:has(.invoice-print)) { display:none !important; }
-  .invoice-print, .invoice-print * { display:revert !important; }
-  .invoice-print { position:static; width:100%; padding:0; box-shadow:none; border:0; background:white; color:black; }
+  .invoice-print, .invoice-print * { visibility:visible !important; }
+  /* The invoice shares <main> with the sales forms, notices and the statement panel. Hidden boxes
+     still take up their height and can push the paper to a second sheet, so any sibling branch that
+     does not contain the invoice is collapsed to nothing (its ancestors are untouched). */
+  .content > :not(:has(.invoice-print)):not(.invoice-print) { display:none !important; }
+  /* Inside the invoice's own wrapper: remove the siblings of the invoice, never its ancestors. */
+  .reveal-target:has(.invoice-print) > :not(:has(.invoice-print)) { display:none !important; }
+  .invoice-print { position:static; width:100%; height:auto; padding:0; box-shadow:none; border:0; background:white; color:black; }
   .invoice-print .kpi-table-wrap { overflow:visible !important; }
   .invoice-print .kpi-table { min-width:0; width:100%; table-layout:fixed; }
   .invoice-print .kpi-table th,.invoice-print .kpi-table td { white-space:normal; overflow-wrap:anywhere; padding:5px; font-size:9pt; }
