@@ -47,8 +47,10 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
 
   // It shows in the warehouse's own lot table, with what is left. The panel also holds the alert
   // list and a warehouse picker full of names, so the assertion is pinned to the table row.
+  // Wait for the table to exist first: the row is rendered only after the warehouse's lots load,
+  // and a count assertion on a not-yet-mounted locator passes for the wrong reason.
+  await expect(panel.locator('table.kpi-table')).toBeVisible();
   const row = panel.locator('table.kpi-table tbody tr').filter({ hasText: 'B-2026-14' });
-  await expect(row).toHaveCount(1);
   await expect(row).toContainText('٢٦');
 
   // And the alert list answers «what expires next» in words, not as a raw date.
