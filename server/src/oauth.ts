@@ -1,4 +1,4 @@
-import { createPublicKey, verify as verifySignature, type JsonWebKey } from 'node:crypto';
+import { createHash, createPublicKey, verify as verifySignature, type JsonWebKey } from 'node:crypto';
 
 /**
  * Verification of the ID tokens Google and Apple hand back after a sign-in.
@@ -17,6 +17,15 @@ export interface OauthIdentity {
   subject: string;
   /** Lower-cased email, or '' when the provider did not return one (Apple only sends it once). */
   email: string;
+  /**
+   * The token's own identity and issue time, used to refuse the same ID token twice.
+   *
+   * An ID token is a bearer credential valid for about an hour. Without this, one captured token
+   * could mint a new session on every replay — each with its own expiry — and the operator revoking
+   * sessions would watch them come back. The pair is what makes «once» enforceable.
+   */
+  tokenId: string;
+  issuedAt: number;
 }
 
 export class OauthError extends Error {
@@ -165,5 +174,7 @@ export async function verifyIdToken(
   }
   if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new OauthError('الرمز يحتوي بريدًا غير صالح.');
 
-  return { provider, subject, email };
+  // The token itself is not stored: only a one-way fingerprint, enough to recognise a replay.
+  const tokenId = createHash('sha256').update(token).digest('hex');
+  return { provider, subject, email, tokenId, issuedAt: Number(payload.iat || 0) };
 }

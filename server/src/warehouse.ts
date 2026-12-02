@@ -51,8 +51,8 @@ export function createWarehouseRouter(store: Store) {
     if (res.locals.user.role !== 'admin') { res.status(403).json({ error: 'المخازن لحسابات المكتب والمخازن فقط.' }); return; }
     next();
   });
-  const warehouseColumns = new Set(store.all('PRAGMA table_info(warehouses)').map(column => column.name));
-  const legacyColumns = new Set(store.all('PRAGMA table_info(stock_movements)').map(column => column.name));
+  const warehouseHasUpdatedAt = store.hasColumn('warehouses', 'updated_at');
+  const legacyColumns = store.columns('stock_movements');
   const legacyHistory = legacyColumns.size > 0 && !['id','kind','product_id','from_warehouse_id','to_warehouse_id','milli_qty','note','actor_id','actor_name','created_at'].every(column => legacyColumns.has(column)) && !!store.get('SELECT 1 FROM stock_movements LIMIT 1');
   const product = (productId: string) => store.get('SELECT id,name,category,unit,unit_size AS unitSize,active,min_milli_qty AS minMilli FROM products WHERE id=?', productId);
   router.get('/products', (_req, res) => {
@@ -181,7 +181,7 @@ export function createWarehouseRouter(store: Store) {
     let exists = false;
     store.transaction(() => {
       if (store.get('SELECT id FROM warehouses WHERE name=? COLLATE NOCASE', parsed.data.name)) { exists = true; return; }
-      if (warehouseColumns.has('updated_at')) store.run('INSERT INTO warehouses(id,name,created_at,updated_at) VALUES (?,?,?,?)', warehouseId, parsed.data.name, now, now);
+      if (warehouseHasUpdatedAt) store.run('INSERT INTO warehouses(id,name,created_at,updated_at) VALUES (?,?,?,?)', warehouseId, parsed.data.name, now, now);
       else store.run('INSERT INTO warehouses(id,name,created_at) VALUES (?,?,?)', warehouseId, parsed.data.name, now);
       store.audit(res.locals.user.id, 'warehouse.create', { warehouseId, name: parsed.data.name });
     });

@@ -92,9 +92,25 @@ const bodySale = z.object({ id, customerId:entityId, warehouseId:entityId, order
  * `advance` is the only way past «the payment cannot exceed what he owes»: paying before delivery
  * is a real thing in this trade, and once it is recorded the balance goes negative, which the
  * overview already reads as a credit in the customer's favour.
+ *
+ * An advance is not a licence to write any number. It is capped at what the customer could
+ * plausibly be paying for: what he already owes plus the value of the orders the field has sent and
+ * the office has not billed yet. Without that cap a mistyped «٥٠٠٠» on a «٥٠» order becomes a credit
+ * of 4,950 that nobody notices until the next statement, and the money was never real.
  */
 const PAYMENT_METHODS = ['cash','transfer','cheque'] as const;
 const bodyEntry = z.object({id,customerId:entityId,amount:money,method:z.enum(PAYMENT_METHODS).nullish(),advance:z.boolean().optional()}).strict();
+/**
+ * How far ahead of «what he actually owes» an advance may go: ten thousand pounds of standing
+ * allowance, on top of his balance and his unbilled orders.
+ *
+ * The number is deliberately far above a normal deposit and far below the billion the schema used to
+ * allow. A separate constant, not a rule buried in the route, because it is a business decision the
+ * office may want to revisit — and because the refusal names it, so the person who typed 50000 by
+ * mistake sees what the machine expected.
+ */
+const ADVANCE_ALLOWANCE_PIASTERS = 1_000_000;
+
 /**
  * A debt correction names the amount it changes, in piasters, signed: a typo of 5000 that should
  * have been 500 is `-450000`. The sign is the whole point, so the amount carries it instead of
@@ -135,7 +151,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       console.error('[sales period export]',error);res.status(500).json({error:'تعذر إنشاء تقرير المبيعات. حاول مرة أخرى.'});
     }
   });
-  const warehouseHasUpdatedAt = store.all('PRAGMA table_info(warehouses)').some(column => column.name === 'updated_at');
+  const warehouseHasUpdatedAt = store.hasColumn('warehouses', 'updated_at');
   // Called only within the correction transaction; never reclassify an existing real warehouse.
   const damagedWarehouse = (now: number): string => {
     const existing = store.get('SELECT warehouse_id FROM damaged_warehouse_v1 WHERE singleton=1');
@@ -164,7 +180,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
   };
   const fail = (code:string) => {
     const errors:Record<string,string> = {
-      CUSTOMER:'اختار عميل شغال من القائمة.', WAREHOUSE:'اختار مخزن صحيح.', ORDER:'الطلبية مش مرسلة للمكتب أو تخص عميل تاني.', ORDER_CHANGED:'الطلبية اتغيرت. حدّث البيانات وراجع الفاتورة من جديد.', ORDER_LINES:'اختار أصناف من الطلبية واكتب الكمية الفعلية وسعر المكتب.',
+      CUSTOMER:'اختار عميل شغال من القائمة.', WAREHOUSE:'اختار مخزن صحيح.', ORDER:'الطلبية مش مرسلة للمكتب أو تخص عميل تاني.', ORDER_LINES:'اختار أصناف من الطلبية واكتب الكمية الفعلية وسعر المكتب.',
       ORDER_SOLD:'الطلبية دي اتسجّلت لها فاتورة قبل كده.', REP:'المهندس المختار غير موجود أو موقوف.', ORDER_TOTAL:'الطلبية القديمة فيها اختلاف في الإجمالي. افتحها من شاشة الفاتورة وراجع الكميات والأسعار.', PRODUCT:'الصنف غير موجود أو موقوف.',
       DUPLICATE_PRODUCT:'اختار كل صنف مرة واحدة.', PRECISION:'الكمية تقبل ٣ أرقام عشرية والسعر رقمين عشريين.',
       PRODUCT_CHANGED:'بيانات الصنف اتغيرت. الفاتورة لم تُسجّل؛ حدّث البيانات وراجعها قبل البيع.',
@@ -174,6 +190,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       LOT_EXPIRED:'فيه كمية منتهية الصلاحية هي اللي هتتخصم؛ اسحب المنتهي من المخزن الأول (جرد أو تالف) قبل البيع.',
       PAID:'المبلغ المدفوع أكبر من إجمالي الفاتورة.', BIG:'إجمالي الفاتورة أكبر من المسموح.',
       OPENING:'المديونية القديمة للعميل اتسجلت قبل كده.', PAYMENT:'الدفعة أكبر من المبلغ المتبقي على العميل.',
+      ADVANCE_TOO_BIG:'العربون أكبر من اللي يستحقه العميل: مديونيته الحالية + طلبياته اللي المكتب لسه ما فاتورهاش. راجع المبلغ.',
     };
     return errors[code] || 'تعذر تسجيل العملية.';
   };
@@ -677,7 +694,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
         if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=? AND user_id IS NOT NULL',now,data.orderId);
         store.audit(actor.id,'sales.confirm',{saleId:data.id,customerId:data.customerId,orderId:data.orderId??null});
       });
-    } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الفاتورة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء فاتورة أخرى.',code:'REQUEST_CANCELLED'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_CHANGED','ORDER_LINES','ORDER_SOLD','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','LOT_SHORT','LOT_EXPIRED','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }
+    } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الفاتورة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء فاتورة أخرى.',code:'REQUEST_CANCELLED'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_LINES','ORDER_SOLD','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','LOT_SHORT','LOT_EXPIRED','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     if(data.orderId){try{onOrderSold(data.orderId);}catch(e){console.error('[sales] order notification failed',e);}}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
@@ -747,9 +764,29 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       // An advance is deliberately allowed to push the balance below zero; anything else still has
       // to be money the customer actually owes.
       if(cents(data.amount)>balance(data.customerId) && data.advance!==true)throw Error('PAYMENT');
+      // …but an advance still has to be plausible money. A deposit before the order exists is a
+      // normal thing in this trade, so the ceiling cannot be «what he already owes» — that would
+      // refuse the deposit that starts the relationship. It is what he owes, plus what the field has
+      // sent him and nobody has billed, plus a generous allowance for the order he is about to place.
+      // Above that the figure is a typo: a «٥٠٠٠» on a «٥٠» order would sit in his statement as a
+      // credit that never existed, and nobody notices until the next statement.
+      if(data.advance===true){
+        const owed = Math.max(0, balance(data.customerId));
+        // `orders.total` is in pounds (the catalogue's money columns are piasters; this one predates
+        // them), so it is converted rather than mixed into a piaster sum.
+        const unbilledPounds = Number(store.get(`SELECT COALESCE(SUM(o.total),0) AS total FROM orders o
+          WHERE o.customer_id=? AND o.status IN ('sent','priced')
+            AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)`, data.customerId)?.total || 0);
+        const unbilled = Math.round(unbilledPounds * 100);
+        if(cents(data.amount) > owed + unbilled + ADVANCE_ALLOWANCE_PIASTERS) {
+          throw Object.assign(new Error('ADVANCE_TOO_BIG'), { ceiling: (owed + unbilled + ADVANCE_ALLOWANCE_PIASTERS) / 100 });
+        }
+      }
       store.run('INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at,method) VALUES(?,?,?,?,?,?,?,?)',data.id,data.customerId,cents(data.amount),actor.id,actor.name,request,Date.now(),data.method??null);
       store.audit(actor.id,'sales.receipt',{receiptId:data.id,customerId:data.customerId,...(data.method?{method:data.method}:{}),...(data.advance?{advance:true}:{})});
-    });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الدفعة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء دفعة أخرى.',code:'REQUEST_CANCELLED'});return;}if(['CUSTOMER','PAYMENT'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
+    });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الدفعة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء دفعة أخرى.',code:'REQUEST_CANCELLED'});return;}if(code==='ADVANCE_TOO_BIG'){const ceiling=(e as Error & {ceiling?:number}).ceiling;
+        res.status(409).json({error:ceiling===undefined?fail(code):`${fail(code)} أقصى عربون مسموح دلوقتي ${ceiling.toLocaleString('ar-EG')} جنيه.`,code});return;}
+      if(['CUSTOMER','PAYMENT'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
   });
