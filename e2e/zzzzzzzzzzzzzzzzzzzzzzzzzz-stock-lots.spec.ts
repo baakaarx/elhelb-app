@@ -55,10 +55,10 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   const row = panel.locator('table.kpi-table tbody tr').filter({ hasText: 'B-2026-14' });
   await expect(row).toContainText('٢٤');
 
-  // And the alert list answers «what expires next» in words, not as a raw date.
-  const alerts = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' });
-  await expect(alerts).toContainText('باقي ٧ يوم');
-  await expect(alerts).toContainText('B-2026-14');
+  // And the alert list answers «what expires next» in words, not as a raw date. The shared test
+  // database already holds many lots from other runs, so the assertion is pinned to this one.
+  const alert = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' }).locator('li').filter({ hasText: 'B-2026-14' });
+  await expect(alert).toContainText('باقي ٧ يوم');
 });
 
 test('صلاحية منتهية بتظهر منفصلة، والبيع بيخصم الأقرب انتهاءً أولًا', async ({ page }) => {
