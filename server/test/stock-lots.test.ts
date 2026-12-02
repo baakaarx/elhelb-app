@@ -13,7 +13,14 @@ import { createApp } from '../src/app.js';
  *     recall can answer «من أي تشغيلة؟»;
  *   - a sale that would only be covered by guessing is refused instead of guessed.
  */
-const instance = createApp({ dbPath: ':memory:', production: false, timezone: 'Africa/Cairo', adminEmail: 'office@test.local', adminPassword: 'AdminPassword123!', allowedOrigins: [] });
+// The busy-catalogue test deliberately writes hundreds of lots; the production rate limit is 600 a
+// minute per identity, which a single-process test would otherwise trip. The limit itself is covered
+// by its own test in api.test.ts, so raising it here removes noise without hiding anything.
+const instance = createApp({
+  dbPath: ':memory:', production: false, timezone: 'Africa/Cairo',
+  adminEmail: 'office@test.local', adminPassword: 'AdminPassword123!', allowedOrigins: [],
+  apiRateLimit: { windowMs: 60_000, limit: 100_000 },
+});
 test.after(async () => instance.close());
 const client = request(instance.app);
 const login = async (email: string, password: string) => ({ Authorization: `Bearer ${(await client.post('/api/auth/login').send({ email, password })).body.token}` });
@@ -76,6 +83,48 @@ test('a delivery replay is the same delivery; a different one under the same id 
   const conflict = await client.post('/api/stock/lots').set(office).send({ ...body, batch: 'R-2' });
   assert.equal(conflict.status, 409);
   assert.equal(conflict.body.code, 'REQUEST_CONFLICT');
+});
+
+test('an expired batch is refused at the till, not quietly sold', async () => {
+  // The review asked for exactly this: the expiry date must mean something at the moment of sale.
+  const product = await item('صنف منتهي للبيع');
+  await open(product, 1);
+  await receive(product, 'PAST', day(-3), 5);
+  const customer = (await client.post('/api/customers').set(office).send({ name: `عميل منتهي ${Date.now()}` })).body.customer.id;
+  const sale = await client.post('/api/sales').set(office).send({
+    id: randomUUID(), customerId: customer, warehouseId: warehouse, paid: 0,
+    lines: [{ productId: product, qty: 1, price: 10 }],
+  });
+  assert.equal(sale.status, 409);
+  assert.equal(sale.body.code, 'LOT_EXPIRED');
+  // Nothing was deducted: the refused sale is not a stock movement.
+  const lots = (await client.get(`/api/stock/lots?productId=${product}&warehouseId=${warehouse}`).set(office)).body.lots;
+  assert.equal(lots[0].qty, 5);
+});
+
+test('a later batch is still sellable when an earlier one has expired', async () => {
+  const product = await item('صنف مختلط الصلاحية');
+  await open(product, 1);
+  await receive(product, 'PAST', day(-3), 2);
+  await receive(product, 'GOOD', day(90), 4);
+  const customer = (await client.post('/api/customers').set(office).send({ name: `عميل مختلط ${Date.now()}` })).body.customer.id;
+  const sale = await client.post('/api/sales').set(office).send({
+    id: randomUUID(), customerId: customer, warehouseId: warehouse, paid: 0,
+    lines: [{ productId: product, qty: 2, price: 10 }],
+  });
+  // The expired two are on the shelf and would be taken first, so this line is refused…
+  assert.equal(sale.body.code, 'LOT_EXPIRED');
+  // …but the four good units can be sold once the expired ones are written off, which is the
+  // stocktake form's job, not the till's.
+  const stocktake = await client.post('/api/stock/counts').set(office).send({
+    id: randomUUID(), warehouseId: warehouse, productId: product, countedQty: 4, reason: 'سحب منتهي الصلاحية',
+  });
+  assert.equal(stocktake.status, 201, JSON.stringify(stocktake.body));
+  const after = await client.post('/api/sales').set(office).send({
+    id: randomUUID(), customerId: customer, warehouseId: warehouse, paid: 0,
+    lines: [{ productId: product, qty: 2, price: 10 }],
+  });
+  assert.equal(after.status, 201, JSON.stringify(after.body));
 });
 
 test('a sale takes from the earliest expiry first and the lot reports what is left', async () => {
@@ -199,4 +248,52 @@ test('the alert list can be scoped to one warehouse', async () => {
   assert.equal(scoped.soon.some((lot: any) => lot.batch === 'THERE'), false);
   const all = (await client.get('/api/stock/expiring?days=30').set(office)).body;
   assert.equal(all.soon.some((lot: any) => lot.batch === 'THERE'), true, 'unscoped still covers every warehouse');
+});
+
+test('a returned batch goes back into the batch it came from, not another one', async () => {
+  // The review's point: returning goods to a different batch inflates one lot and starves another,
+  // and a recall of the lot that really held them would show it as empty.
+  const product = await item('صنف مرتجع تشغيلة');
+  await open(product, 1);
+  await receive(product, 'NEAR', day(20), 3);
+  await receive(product, 'FAR', day(300), 10);
+  const customer = (await client.post('/api/customers').set(office).send({ name: `عميل مرتجع ${Date.now()}` })).body.customer.id;
+  const saleId = randomUUID();
+  assert.equal((await client.post('/api/sales').set(office).send({
+    id: saleId, customerId: customer, warehouseId: warehouse, paid: 0,
+    lines: [{ productId: product, qty: 3, price: 100 }],
+  })).status, 201);
+  // The three came out of NEAR, which is now empty.
+  let lots = (await client.get(`/api/stock/lots?productId=${product}&warehouseId=${warehouse}`).set(office)).body.lots;
+  assert.equal(lots.find((l: any) => l.batch === 'NEAR').qty, 0);
+
+  // The correction screen's own detail route: this is what the office form reads.
+  const detail = (await client.get(`/api/sales/corrections/sale/${saleId}`).set(office)).body;
+  const line = detail.lines[0];
+  const correction = await client.post(`/api/sales/corrections/sale/${saleId}`).set(office).send({
+    id: randomUUID(), reason: 'العميل رجّع عبوة سليمة', balancePiasters: detail.balancePiasters, revision: detail.revision,
+    lines: [{ lineId: line.id, correctedMilli: 2000, returnedMilli: 1000, stockKind: 'returned' }],
+    cash: null,
+  });
+  assert.equal(correction.status, 201, JSON.stringify(correction.body));
+  lots = (await client.get(`/api/stock/lots?productId=${product}&warehouseId=${warehouse}`).set(office)).body.lots;
+  assert.equal(lots.find((l: any) => l.batch === 'NEAR').qty, 1, 'the unit returned to NEAR');
+  assert.equal(lots.find((l: any) => l.batch === 'FAR').qty, 10, 'and FAR is untouched');
+});
+
+test('a transfer carries the batch and the date to the destination shelf', async () => {
+  const product = await item('صنف تحويل تشغيلة');
+  const destination = (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن تحويل ${Date.now()}` })).body.warehouse.id;
+  await open(product, 1);
+  await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: product, toWarehouseId: destination, qty: 0.001 });
+  await receive(product, 'MOVE-ME', day(45), 6);
+  const moved = await client.post('/api/warehouse/movements').set(office).send({
+    id: randomUUID(), kind: 'transfer', productId: product, fromWarehouseId: warehouse, toWarehouseId: destination, qty: 4,
+  });
+  assert.equal(moved.status, 201, JSON.stringify(moved.body));
+  const here = (await client.get(`/api/stock/lots?productId=${product}&warehouseId=${warehouse}`).set(office)).body.lots;
+  const there = (await client.get(`/api/stock/lots?productId=${product}&warehouseId=${destination}`).set(office)).body.lots;
+  assert.equal(here.find((l: any) => l.batch === 'MOVE-ME').qty, 2, 'the source keeps two');
+  assert.equal(there.find((l: any) => l.batch === 'MOVE-ME').qty, 4, 'the destination has four, same batch');
+  assert.equal(there.find((l: any) => l.batch === 'MOVE-ME').expiresOn, day(45), 'and the same expiry date');
 });

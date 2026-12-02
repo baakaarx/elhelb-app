@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { shrinkLotsTo } from './stockLots.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 
@@ -111,6 +112,9 @@ export function createStockRouter(store: Store) {
             data.id, 'count', data.productId,
             diff < 0 ? data.warehouseId : null, diff > 0 ? data.warehouseId : null,
             Math.abs(diff), data.reason, actor.id, actor.name, Date.now());
+          // A shortfall is usually a write-off a person made in the aisle. The batches have to come
+          // down with the shelf, or the next sale would take goods that no longer exist.
+          if (diff < 0) shrinkLotsTo(store, data.warehouseId, data.productId, -diff, data.reason);
         }
         store.run(`INSERT INTO stocktakes_v1(id,warehouse_id,product_id,count_milli_qty,book_milli_qty,diff_milli_qty,reason,actor_id,actor_name,created_at,request_json)
           VALUES(?,?,?,?,?,?,?,?,?,?,?)`,

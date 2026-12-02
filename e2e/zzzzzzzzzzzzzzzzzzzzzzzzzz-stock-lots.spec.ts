@@ -59,8 +59,7 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   // chosen warehouse, so this run's batch is in it rather than buried under other shelves' lots.
   const alerts = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' });
   const alert = alerts.locator('li').filter({ hasText: 'B-2026-14' });
-  const panelText = (await alerts.innerText()).replace(/\s+/g, ' ').slice(0, 300);
-  await expect(alert, panelText).toContainText('باقي ٧ يوم');
+  await expect(alert).toContainText('باقي ٧ يوم');
 });
 
 test('صلاحية منتهية بتظهر منفصلة، والبيع بيخصم الأقرب انتهاءً أولًا', async ({ page }) => {

@@ -138,7 +138,7 @@ export default function StockLots() {
     {error && <p className="error" role="alert">{error}</p>}
     {message && <p className="ok-text" role="status">{message}</p>}
 
-    <div className="panel" aria-label="صلاحيات قريبة أو منتهية">
+    <section className="panel" aria-label="صلاحيات قريبة أو منتهية">
       <h4>صلاحيات محتاجة قرار</h4>
       {expired.length === 0 && soon.length === 0
         ? <p className="muted">مفيش صلاحية منتهية ولا قريبة خلال ٣٠ يوم.</p>
@@ -149,7 +149,7 @@ export default function StockLots() {
             {lot.expiresOn ? ` · ${lot.expiresOn}` : ''}
           </li>)}
         </ul>}
-    </div>
+    </section>
 
     <label className="field inline"><span>المخزن</span>
       <select value={warehouseId} onChange={e => { setWarehouseId(e.target.value); setProductId(''); }}>

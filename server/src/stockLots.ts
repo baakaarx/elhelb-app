@@ -194,3 +194,35 @@ export function takeFromLot(store: Store, saleId: string, lotId: string, milliQt
   else store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?)', saleId, lotId, milliQty, Date.now());
   return true;
 }
+
+/**
+ * Bring the recorded batches down to match a physical count.
+ *
+ * A stocktake that finds less than the books say is usually a write-off a person made in the aisle:
+ * breakage, an expired carton, a supplier taking back a crate. The shelf number falls either way, but
+ * if the batches kept their old quantities the store would hold "stock" that does not exist — and the
+ * next sale would take it from a lot that is not there. So the shortfall is removed from the batches
+ * the way a sale removes it: earliest expiry first, because that is also the order a storekeeper
+ * would pull from the shelf.
+ *
+ * A count above the books adds nothing to any batch: goods that appeared from nowhere have no known
+ * delivery, and inventing one would be worse than leaving them as shelf stock without a batch.
+ */
+export function shrinkLotsTo(store: Store, warehouseId: string, productId: string, milliQty: number, reason: string): void {
+  if (milliQty <= 0) return;
+  const lots = store.all(`SELECT l.id,l.expires_on AS expiresOn,
+      l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
+    FROM stock_lots_v1 l WHERE l.warehouse_id=? AND l.product_id=?
+    ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at`, warehouseId, productId) as Array<{ id: string; expiresOn: string | null; left: number }>;
+  let remaining = milliQty;
+  for (const lot of lots) {
+    if (remaining <= 0) break;
+    const available = Number(lot.left);
+    if (available <= 0) continue;
+    const take = Math.min(available, remaining);
+    // A stocktake is not a sale, so the take is keyed by the count, not by an invoice.
+    store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?) ON CONFLICT(sale_id,lot_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty',
+      `stocktake:${reason}`.slice(0, 120), lot.id, take, Date.now());
+    remaining -= take;
+  }
+}

@@ -11,6 +11,40 @@ const id = z.string().trim().min(1).max(64);
 const productFields = z.object({ name, category: z.enum(['fertilizer', 'pesticide', 'other']), unit: z.string().trim().min(1).max(40), unitSize: z.string().trim().max(60).default('') }).strict();
 
 /** مخازن مستقلة؛ الحركات تحفظ بالكسر بالألف، وتُنفَّذ كلها في معاملة واحدة. */
+/**
+ * «رقم التشغيلة والصلاحية» across a transfer.
+ *
+ * A transfer is not a sale: nothing is consumed, the goods only move. But the batch and the date must
+ * move with them, or the destination shelf would hold stock with no lot — and the source would claim
+ * to still have goods it no longer holds. Quantities are copied oldest-expiry-first, exactly the
+ * order a sale would have taken them, so the two features agree about which unit is which.
+ *
+ * Goods that had a batch travel as that same batch number; they are the same physical cartons.
+ */
+function transferBatches(store: Store, from: string, to: string, productId: string, milliQty: number, now: number): void {
+  if (from === to) return;
+  const lots = store.all(`SELECT l.id,l.batch,l.expires_on AS expiresOn,
+      l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
+    FROM stock_lots_v1 l WHERE l.warehouse_id=? AND l.product_id=?
+    ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at`, from, productId) as Array<{ id:string;batch:string;expiresOn:string|null;left:number }>;
+  if (lots.length === 0) return;
+  let remaining = milliQty;
+  for (const lot of lots) {
+    if (remaining <= 0) break;
+    const available = Number(lot.left);
+    if (available <= 0) continue;
+    const move = Math.min(available, remaining);
+    // Take the units out of the source lot, then open — or top up — the same batch at the destination.
+    store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?) ON CONFLICT(sale_id,lot_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty', `transfer:${to}:${now}`, lot.id, move, now);
+    const existing = store.get('SELECT id FROM stock_lots_v1 WHERE warehouse_id=? AND product_id=? AND batch=? AND expires_on IS ?', to, productId, lot.batch, lot.expiresOn) as { id: string } | undefined;
+    if (existing) store.run('UPDATE stock_lots_v1 SET milli_qty=milli_qty+? WHERE id=?', move, existing.id);
+    else store.run('INSERT INTO stock_lots_v1(id,warehouse_id,product_id,batch,expires_on,movement_id,milli_qty,created_at) VALUES(?,?,?,?,?,NULL,?,?)', randomUUID(), to, productId, lot.batch, lot.expiresOn, move, now);
+    remaining -= move;
+  }
+  // More than the recorded batches: the difference travels with no batch, the same answer the shelf
+  // already gives for an item that was never batched.
+}
+
 export function createWarehouseRouter(store: Store) {
   const router = Router();
   router.use((_req, res, next) => {
@@ -228,6 +262,8 @@ export function createWarehouseRouter(store: Store) {
         if (to && m.kind !== 'opening' && Number(store.get('SELECT milli_qty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',to,m.productId)!.milli_qty) > Number.MAX_SAFE_INTEGER-milli) throw new Error('STOCK_LIMIT');
         if (to && m.kind !== 'opening') store.run('INSERT INTO warehouse_stock(warehouse_id,product_id,milli_qty) VALUES (?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty', to, m.productId, milli);
         store.run('INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)', m.id,m.kind,m.productId,from,to,milli,m.note,res.locals.user.id,res.locals.user.name,Date.now());
+        // A transfer moves goods, so their batches and dates move with them.
+        if (m.kind === 'transfer' && from && to) transferBatches(store, from, to, m.productId, milli, Date.now());
         store.audit(res.locals.user.id, 'warehouse.movement', { movementId:m.id, kind:m.kind, productId:m.productId, from, to, qty:m.qty });
       });
     } catch (e) {
