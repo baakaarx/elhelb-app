@@ -655,6 +655,9 @@ export class Store {
       // now carries its own reorder point, in thousandths of its unit; null keeps the old default
       // so an untouched catalogue behaves exactly as before.
       { table:'products', column:'min_milli_qty', sql:'ALTER TABLE products ADD COLUMN min_milli_qty INTEGER' },
+      // Cash, transfer or cheque. Nullable with no default: the receipts already on file were
+      // recorded before the office asked the question, and a null means «not recorded», not «cash».
+      { table:'office_receipts_v1', column:'method', sql:"ALTER TABLE office_receipts_v1 ADD COLUMN method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque'))" },
       { table:'visits', column:'auto_closed', sql:'ALTER TABLE visits ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'recorded_offline', sql:'ALTER TABLE visits ADD COLUMN recorded_offline INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'customer_id', sql:'ALTER TABLE visits ADD COLUMN customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL' },

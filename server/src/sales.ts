@@ -18,7 +18,19 @@ const exact = (n: number, scale: number) => hasDecimalPrecision(n, scale === 100
 const OPTIONS_PAGE_SIZE = 50;
 const bodySale = z.object({ id, customerId:entityId, warehouseId:entityId, orderId:entityId.optional(), repId:entityId.nullable().optional(), paid:money,
   lines:z.array(z.object({productId:entityId,qty:quantity,price:money,productSnapshot:z.object({name:z.string(),unit:z.string(),unitSize:z.string()}).strict().optional()}).strict()).max(100).default([]) }).strict();
-const bodyEntry = z.object({id,customerId:entityId,amount:money}).strict();
+/**
+ * How the money arrived, and — for a customer with nothing due — whether it is an advance.
+ *
+ * The method is optional and defaults to null: every receipt already recorded, and every pending
+ * request sitting in an office tab, was written without one, and their stored request JSON is what
+ * makes a retry idempotent. Adding a required field would make every one of those replays a 409.
+ *
+ * `advance` is the only way past «the payment cannot exceed what he owes»: paying before delivery
+ * is a real thing in this trade, and once it is recorded the balance goes negative, which the
+ * overview already reads as a credit in the customer's favour.
+ */
+const PAYMENT_METHODS = ['cash','transfer','cheque'] as const;
+const bodyEntry = z.object({id,customerId:entityId,amount:money,method:z.enum(PAYMENT_METHODS).nullish(),advance:z.boolean().optional()}).strict();
 /**
  * A debt correction names the amount it changes, in piasters, signed: a typo of 5000 that should
  * have been 500 is `-450000`. The sign is the whole point, so the amount carries it instead of
@@ -231,7 +243,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       FROM office_sales_v1 s JOIN warehouses w ON w.id=s.warehouse_id
       LEFT JOIN office_sale_rep_v1 a ON a.sale_id=s.id LEFT JOIN orders o ON o.id=s.order_id LEFT JOIN users u ON u.id=o.user_id
       WHERE s.customer_id=? ORDER BY s.created_at DESC,s.rowid DESC LIMIT 101 OFFSET ?`,customer.id,so);
-    const receipts=store.all('SELECT id,amount_piasters AS amount,actor_name AS actorName,created_at AS createdAt FROM office_receipts_v1 WHERE customer_id=? ORDER BY created_at DESC,rowid DESC LIMIT 101 OFFSET ?',customer.id,ro);
+    const receipts=store.all('SELECT id,amount_piasters AS amount,actor_name AS actorName,created_at AS createdAt,method FROM office_receipts_v1 WHERE customer_id=? ORDER BY created_at DESC,rowid DESC LIMIT 101 OFFSET ?',customer.id,ro);
     const moreSales=sales.length>100,moreReceipts=receipts.length>100;
     const signed=balance(String(customer.id));
     res.json({customer,opening:opening?{...opening,amount:Number(opening.amount)/100}:null,balance:signed/100,due:Math.max(signed,0)/100,credit:Math.max(-signed,0)/100,moreSales,moreReceipts,salesOffset:so,receiptsOffset:ro,
@@ -288,7 +300,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       JOIN customers c ON c.id=s.customer_id JOIN warehouses w ON w.id=s.warehouse_id ORDER BY s.created_at DESC,s.rowid DESC LIMIT 50`);
     const soldItems=store.all(`SELECT product_name AS name,unit,unit_size AS unitSize,SUM(milli_qty) AS qty,SUM(line_piasters) AS amount
       FROM office_sales_lines_net_v1 WHERE milli_qty>0 GROUP BY product_id,product_name,unit,unit_size ORDER BY amount DESC,name COLLATE NOCASE`);
-    const payments=store.all(`SELECT c.name AS customerName,r.amount_piasters AS amount,r.created_at AS createdAt, EXISTS(SELECT 1 FROM office_corrections_v1 x WHERE x.receipt_id=r.id) AS corrected
+    const payments=store.all(`SELECT c.name AS customerName,r.amount_piasters AS amount,r.created_at AS createdAt,r.method, EXISTS(SELECT 1 FROM office_corrections_v1 x WHERE x.receipt_id=r.id) AS corrected
       FROM office_receipts_v1 r JOIN customers c ON c.id=r.customer_id ORDER BY r.created_at DESC,r.rowid DESC LIMIT 50`);
     const stock=store.all(`SELECT w.id AS warehouseId,w.name AS warehouseName,p.id AS productId,p.name AS productName,p.unit,p.unit_size AS unitSize,
       s.milli_qty AS qty FROM warehouse_stock s JOIN warehouses w ON w.id=s.warehouse_id JOIN products p ON p.id=s.product_id
@@ -310,7 +322,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       s.paid_piasters AS paid,s.created_at AS createdAt,s.actor_name AS actorName,c.name AS currentName,c.phone AS currentPhone,
       c.governorate AS currentGovernorate,c.district AS currentDistrict,c.village AS currentVillage,w.name AS currentWarehouse
       FROM office_sales_v1 s JOIN customers c ON c.id=s.customer_id JOIN warehouses w ON w.id=s.warehouse_id WHERE s.id=?`,targetId):
-      store.get('SELECT r.id,r.customer_id AS customerId,r.amount_piasters AS paid,r.created_at AS createdAt,r.actor_name AS actorName,c.name AS currentName FROM office_receipts_v1 r JOIN customers c ON c.id=r.customer_id WHERE r.id=?',targetId);
+      store.get('SELECT r.id,r.customer_id AS customerId,r.amount_piasters AS paid,r.created_at AS createdAt,r.actor_name AS actorName,r.method,c.name AS currentName FROM office_receipts_v1 r JOIN customers c ON c.id=r.customer_id WHERE r.id=?',targetId);
     if(!record)return null;
     const key=sale?'sale_id':'receipt_id';
     const events=store.all(`SELECT id,reason,cash_kind AS cashKind,cash_piasters AS cash,actor_name AS actorName,created_at AS createdAt FROM office_corrections_v1 WHERE ${key}=? ORDER BY created_at,rowid`,targetId)
@@ -652,9 +664,11 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       if(locked===1){replay=true;return;} if(locked===-1)throw Error('REQUEST_CONFLICT');
       if(store.get('SELECT 1 FROM cancelled_receipts_v1 WHERE id=?',data.id))throw Error('REQUEST_CANCELLED');
       if(!store.get('SELECT 1 FROM customers WHERE id=?',data.customerId))throw Error('CUSTOMER');
-      if(cents(data.amount)>balance(data.customerId))throw Error('PAYMENT');
-      store.run('INSERT INTO office_receipts_v1 VALUES(?,?,?,?,?,?,?)',data.id,data.customerId,cents(data.amount),actor.id,actor.name,request,Date.now());
-      store.audit(actor.id,'sales.receipt',{receiptId:data.id,customerId:data.customerId});
+      // An advance is deliberately allowed to push the balance below zero; anything else still has
+      // to be money the customer actually owes.
+      if(cents(data.amount)>balance(data.customerId) && data.advance!==true)throw Error('PAYMENT');
+      store.run('INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at,method) VALUES(?,?,?,?,?,?,?,?)',data.id,data.customerId,cents(data.amount),actor.id,actor.name,request,Date.now(),data.method??null);
+      store.audit(actor.id,'sales.receipt',{receiptId:data.id,customerId:data.customerId,...(data.method?{method:data.method}:{}),...(data.advance?{advance:true}:{})});
     });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الدفعة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء دفعة أخرى.',code:'REQUEST_CANCELLED'});return;}if(['CUSTOMER','PAYMENT'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});

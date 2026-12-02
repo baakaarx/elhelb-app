@@ -224,7 +224,7 @@ test('a retry of a previously accepted near-zero entry remains idempotent after 
  const response=await client.post('/api/sales/opening').set(auth).send(body);
  assert.equal(response.status,200);assert.equal(response.body.duplicate,true);
  const receiptId=randomUUID(), receipt={id:receiptId,customerId:cust,amount:1.000000001};
- app.store.run('INSERT INTO office_receipts_v1 VALUES(?,?,?,?,?,?,?)',receiptId,cust,100,adminLogin.body.user.id,adminLogin.body.user.name,JSON.stringify(receipt),Date.now());
+ app.store.run('INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at) VALUES(?,?,?,?,?,?,?)',receiptId,cust,100,adminLogin.body.user.id,adminLogin.body.user.name,JSON.stringify(receipt),Date.now());
  const retry=await client.post('/api/sales/receipts').set(auth).send(receipt);
  assert.equal(retry.status,200);assert.equal(retry.body.duplicate,true);
 });

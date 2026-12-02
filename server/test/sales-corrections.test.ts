@@ -93,7 +93,7 @@ test('statement paginates older sales and payments independently',async()=>{
   const id=randomUUID(),rid=randomUUID();sales.push(id);receipts.push(rid);
   instance.store.run('INSERT INTO office_sales_v1 VALUES(?,?,?,?,?,?,?,?,?,?)',id,null,c.id,warehouse.id,100,0,null,'اختبار','{}',i);
   instance.store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),id,product.id,'صنف','عبوة','',1000,100,100);
-  instance.store.run('INSERT INTO office_receipts_v1 VALUES(?,?,?,?,?,?,?)',rid,c.id,1,null,'اختبار','{}',i);
+  instance.store.run('INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at) VALUES(?,?,?,?,?,?,?)',rid,c.id,1,null,'اختبار','{}',i);
  }
  const first=await get(`/api/sales/statement/${c.id}`);assert.equal(first.sales.length,100);assert.equal(first.receipts.length,100);assert.equal(first.moreSales,true);assert.equal(first.moreReceipts,true);
  const older=await get(`/api/sales/statement/${c.id}?salesOffset=100&receiptsOffset=100`);assert.equal(older.sales[0].id,sales[0]);assert.equal(older.receipts[0].id,receipts[0]);assert.equal(older.moreSales,false);assert.equal(older.moreReceipts,false);
