@@ -48,14 +48,19 @@ export default function StockLots() {
   const alertsRequest = useRef(0);
   const warehouseRequest = useRef(0);
 
-  /** Alerts only. This must not touch the warehouse table: it is re-run after every delivery, and
-   *  clearing `stock` here hid the form and the table until the picker happened to change. */
+  /**
+   * Alerts only. This must not touch the warehouse table: it is re-run after every delivery, and
+   * clearing `stock` here hid the form and the table until the picker happened to change.
+   *
+   * The alert list is scoped to the chosen warehouse. An office with dozens of shelves cannot act on
+   * a list of five hundred lots across all of them; it needs the ones on the shelf in front of it.
+   */
   const loadAlerts = useCallback(async () => {
     const ticket = ++alertsRequest.current;
     try {
       const [warehouseList, alerts] = await Promise.all([
         api<{ warehouses: Warehouse[] }>('/api/warehouse/warehouses'),
-        api<{ expired: Lot[]; soon: Lot[] }>('/api/stock/expiring?days=30'),
+        api<{ expired: Lot[]; soon: Lot[] }>(`/api/stock/expiring?days=30${warehouseId ? `&warehouseId=${encodeURIComponent(warehouseId)}` : ''}`),
       ]);
       if (ticket !== alertsRequest.current) return;
       setWarehouses(warehouseList.warehouses);
@@ -65,7 +70,7 @@ export default function StockLots() {
       setWarehouseId(current => current || warehouseList.warehouses.find(w => !w.damaged)?.id || '');
       setError('');
     } catch (e) { if (ticket === alertsRequest.current) setError(e instanceof Error ? e.message : 'تعذر تحميل التشغيلات والصلاحيات.'); }
-  }, []);
+  }, [warehouseId]);
   useEffect(() => { void loadAlerts(); }, [loadAlerts]);
 
   const loadWarehouse = useCallback(async () => {

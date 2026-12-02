@@ -185,3 +185,18 @@ test('a busy catalogue does not push an urgent lot out of the alert list', async
   assert.equal(result.soon.some((lot: any) => lot.batch === 'URGENT'), true, 'the urgent batch survives a busy catalogue');
   assert.equal(result.soon.some((lot: any) => String(lot.batch).startsWith('FAR-')), false);
 });
+
+test('the alert list can be scoped to one warehouse', async () => {
+  // An office with many shelves needs the lots in front of it, not five hundred across the company.
+  const product = await item('صنف نطاق تنبيه');
+  const other = (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن تاني ${Date.now()}` })).body.warehouse.id;
+  await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: product, toWarehouseId: other, qty: 1 });
+  await open(product, 1);
+  await receive(product, 'HERE', day(5), 3);
+  await client.post('/api/stock/lots').set(office).send({ id: randomUUID(), warehouseId: other, productId: product, batch: 'THERE', expiresOn: day(5), qty: 3 });
+  const scoped = (await client.get(`/api/stock/expiring?days=30&warehouseId=${warehouse}`).set(office)).body;
+  assert.equal(scoped.soon.some((lot: any) => lot.batch === 'HERE'), true);
+  assert.equal(scoped.soon.some((lot: any) => lot.batch === 'THERE'), false);
+  const all = (await client.get('/api/stock/expiring?days=30').set(office)).body;
+  assert.equal(all.soon.some((lot: any) => lot.batch === 'THERE'), true, 'unscoped still covers every warehouse');
+});

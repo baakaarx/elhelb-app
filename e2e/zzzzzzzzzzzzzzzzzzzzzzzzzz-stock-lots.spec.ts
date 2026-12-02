@@ -55,9 +55,10 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   const row = panel.locator('table.kpi-table tbody tr').filter({ hasText: 'B-2026-14' });
   await expect(row).toContainText('٢٤');
 
-  // And the alert list answers «what expires next» in words, not as a raw date. The shared test
-  // database already holds many lots from other runs, so the assertion is pinned to this one.
-  const alert = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' }).locator('li').filter({ hasText: 'B-2026-14' });
+  // And the alert list answers «what expires next» in words, not as a raw date. It is scoped to the
+  // chosen warehouse, so this run's batch is in it rather than buried under other shelves' lots.
+  const alerts = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' });
+  const alert = alerts.locator('li').filter({ hasText: 'B-2026-14' });
   await expect(alert).toContainText('باقي ٧ يوم');
 });
 
@@ -82,9 +83,12 @@ test('صلاحية منتهية بتظهر منفصلة، والبيع بيخص�
   await lot('NEW-BATCH', 120, 10);
 
   await page.getByRole('button', { name: 'الجرد والتسويات', exact: true }).click();
+  // The picker defaults to the first non-damaged warehouse, so select this run's shelf first.
+  const picker = page.getByRole('region', { name: 'التشغيلات والصلاحية' }).locator('label.field').filter({ has: page.getByText('المخزن', { exact: true }) }).locator('select');
+  await picker.selectOption(warehouse);
   const alerts = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' });
-  await expect(alerts).toContainText('منتهية من ٥ يوم');
-  await expect(alerts).toContainText('OLD-BATCH');
+  const expiredRow = alerts.locator('li').filter({ hasText: 'OLD-BATCH' });
+  await expect(expiredRow).toContainText('منتهية من ٥ يوم');
 
   // A sale of four must empty the expired batch first, then take one from the fresh one.
   const customer = (await send('/api/customers', { name: `عميل انتهاء ${stamp}` })).customer.id;

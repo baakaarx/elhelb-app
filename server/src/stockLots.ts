@@ -154,10 +154,12 @@ export function createStockLotsRouter(store: Store, timezone: string) {
     // Filter before the limit. Selecting 500 rows and dropping the far-future ones afterwards
     // truncated the list on a busy catalogue — the very lots about to expire could be the ones cut.
     // Lots with no expiry date never appear here: they cannot expire.
+    const scoped = typeof req.query.warehouseId === 'string' && req.query.warehouseId;
     const rows = store.all(`${select}
       WHERE l.expires_on IS NOT NULL AND l.expires_on <= ?
         AND l.milli_qty > COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0)
-      ORDER BY l.expires_on, l.created_at LIMIT 500`, addDays(today, days));
+        ${scoped ? 'AND l.warehouse_id=?' : ''}
+      ORDER BY l.expires_on, l.created_at LIMIT 500`, addDays(today, days), ...(scoped ? [scoped] : []));
     const lots = rows.map(row => shape(row, today));
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
