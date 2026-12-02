@@ -592,7 +592,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     }
     return { meters: Math.round(meters), points };
   }
-  function listReports(filter: { userId?: string; type?: string; status?: string; repId?: string; from?: string; to?: string }) {
+  function listReports(filter: { userId?: string; type?: string; status?: string; repId?: string; from?: string; to?: string; limit?: number; offset?: number }) {
     const where: string[] = []; const params: any[] = [];
     if (filter.userId) { where.push('r.user_id=?'); params.push(filter.userId); }
     if (filter.repId) { where.push('r.user_id=?'); params.push(filter.repId); }
@@ -607,8 +607,14 @@ export function createApp(overrides: Partial<Config> = {}) {
       FROM reports r JOIN users u ON u.id=r.user_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       -- Unreviewed first: the feed is capped, and a backlog of more than 300 reports used to hide
       -- the oldest ones forever, so the manager could never clear it.
-      ORDER BY (r.status='new') DESC, r.created_at DESC LIMIT 300`;
-    return store.all(sql, ...params);
+      ORDER BY (r.status='new') DESC, r.created_at DESC LIMIT ? OFFSET ?`;
+    // A range narrows the feed but never pages it: an office that worked a backlog of 400 reviews
+    // still had the last hundred unreachable. `offset` is what makes the whole history reachable,
+    // and the extra row the caller reads as `hasMore` is the difference between «this is all» and
+    // «there is more» — which a screen that shows a count must not have to guess.
+    const limit = Math.min(500, Math.max(1, Math.floor(filter.limit ?? 300)));
+    const offset = Math.max(0, Math.floor(filter.offset ?? 0));
+    return store.all(sql, ...params, limit + 1, offset);
   }
   let broadcastTimer: NodeJS.Timeout | undefined;
   let closing = false;
@@ -724,6 +730,12 @@ export function createApp(overrides: Partial<Config> = {}) {
       throw error;
     }
 
+    // A verified token may be exchanged exactly once. Replaying one used to mint a fresh session
+    // with a fresh expiry on every request, so revoking sessions was a game of whack-a-mole against
+    // whoever held a captured token for the rest of its hour.
+    const alreadyUsed = store.get('SELECT 1 AS x FROM oauth_consumed_tokens_v1 WHERE token_digest=?', identity.tokenId);
+    if (alreadyUsed) { res.status(409).json({ error: 'رمز الدخول ده استُخدم قبل كده. سجّل الدخول من جديد من التطبيق.', code: 'OAUTH_TOKEN_REUSED' }); return; }
+
     // Linked account first: Apple only returns the email on the very first authorization.
     const user = store.get('SELECT * FROM users WHERE oauth_provider=? AND oauth_subject=?', provider, identity.subject)
       || (identity.email ? store.get('SELECT * FROM users WHERE email=?', identity.email) : undefined);
@@ -748,6 +760,11 @@ export function createApp(overrides: Partial<Config> = {}) {
     }
 
     const session = createSession(store, user.id);
+    // Written in the same breath as the session it authorised. A crash between the two would leave a
+    // session whose token was not marked used, which is the safer of the two failures: the person
+    // signs in again and the next attempt is refused.
+    store.run('INSERT OR IGNORE INTO oauth_consumed_tokens_v1(token_digest,provider,user_id,issued_at,consumed_at) VALUES(?,?,?,?,?)',
+      identity.tokenId, provider, user.id, identity.issuedAt, Date.now());
     setSessionCookie(req, res, user.role as 'admin' | 'rep', session.token, SESSION_MS);
     setSessionExpiryHeaders(res, session.expiresAt);
     store.audit(user.id, `auth.login.${provider}`);
@@ -3171,8 +3188,18 @@ export function createApp(overrides: Partial<Config> = {}) {
     try { for (const day of [from, to]) if (day) dayBounds(day, config.timezone); }
     catch { res.status(400).json({ error: 'التاريخ غير صحيح.' }); return; }
     if (startsInFuture(from, to)) { res.status(400).json(DATE_FUTURE); return; }
-    const reports = listReports({ userId: isAdmin ? undefined : res.locals.user.id, type, status, repId, from, to });
-    res.json({ reports });
+    // `Number(x) || default` would turn a deliberate `limit=0` into the default; an absent value and
+    // a zero are different questions, so presence is checked rather than truthiness.
+    const asked = (value: unknown, fallback: number) => {
+      if (value === undefined || value === '') return fallback;
+      const parsed = Number(value);
+      return Number.isFinite(parsed) ? Math.floor(parsed) : fallback;
+    };
+    const limit = Math.min(500, Math.max(1, asked(req.query.limit, 300)));
+    const offset = Math.max(0, Math.min(1_000_000, asked(req.query.offset, 0)));
+    const rows = listReports({ userId: isAdmin ? undefined : res.locals.user.id, type, status, repId, from, to, limit, offset }) as unknown[];
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ reports: rows.slice(0, limit), hasMore: rows.length > limit, limit, offset });
   });
   app.get('/api/reports/:id', auth, (req, res) => {
     const report = reportRow(String(req.params.id));

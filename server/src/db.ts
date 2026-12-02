@@ -222,6 +222,17 @@ export class Store {
       -- on different dates, so the batch lives on the receipt, not on the product. Quantities are in
       -- thousandths like every other stock column. A lot is written when goods come in (kind in or
       -- opening); selling records which lot it took from, which is what makes a recall possible.
+      -- One row per identity-provider ID token that has been exchanged for a session. An ID token is
+      -- a bearer credential valid for about an hour; without this a replay mints a new session each
+      -- time, and revoking sessions becomes whack-a-mole. Only a fingerprint is kept.
+      CREATE TABLE IF NOT EXISTS oauth_consumed_tokens_v1 (
+        token_digest TEXT PRIMARY KEY,
+        provider TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        issued_at INTEGER NOT NULL,
+        consumed_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS oauth_consumed_tokens_v1_age ON oauth_consumed_tokens_v1(issued_at);
       CREATE TABLE IF NOT EXISTS stock_lots_v1 (
         id TEXT PRIMARY KEY,
         warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
@@ -987,6 +998,28 @@ export class Store {
     }
   }
   get(sql: string, ...params: any[]): Row | undefined { return this.db.prepare(sql).get(...params) as Row | undefined; }
+  /**
+   * Does this table have this column?
+   *
+   * Two routers used to ask `PRAGMA table_info(...)` themselves, once per process, to decide whether
+   * a legacy column existed. Describing the schema is the store's job: a reader of `sales.ts` should
+   * not have to know that `warehouses` grew an `updated_at` in a migration, and every new caller that
+   * asks itself is another place that can ask the wrong table.
+   */
+  /** Does this table exist at all? Used for tables a migration replaced rather than altered. */
+  hasTable(table: string): boolean {
+    return !!this.get("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name=?", table);
+  }
+  hasColumn(table: string, column: string): boolean { return this.columns(table).has(column); }
+  /** Every column of a table, for the migrations that rebuild one and must copy what is there. */
+  columns(table: string): Set<string> {
+    // Identifiers cannot be parameterised; the name is validated against the live schema first, so
+    // the only value that reaches the SQL is one SQLite has just reported as a real table.
+    if (!this.hasTable(table)) return new Set();
+    // `PRAGMA table_info(?)` does not accept a bound parameter, so the name is doubled-quoted after
+    // the check above has already established it is a real table in this database.
+    return new Set(this.all(`PRAGMA table_info(${JSON.stringify(table)})`).map(row => String(row.name)));
+  }
   all(sql: string, ...params: any[]): Row[] { return this.db.prepare(sql).all(...params) as Row[]; }
   run(sql: string, ...params: any[]) { return this.db.prepare(sql).run(...params); }
   transaction(fn: () => void) {
@@ -1004,6 +1037,10 @@ export class Store {
     const cutoff = Date.now() - retentionDays * 86400000;
     this.run('DELETE FROM locations WHERE recorded_at < ?', cutoff);
     this.run('DELETE FROM sessions WHERE expires_at < ?', Date.now());
+    // An exchanged ID token can never be valid again once it is two days old (the providers issue
+    // them for about an hour), so its fingerprint has no further use. Without this the table grows
+    // by one row per sign-in forever.
+    this.run('DELETE FROM oauth_consumed_tokens_v1 WHERE issued_at < ?', Date.now() - 2 * 86400000);
     // Audit history has no automatic retention cutoff. It can contain sensitive metadata;
     // the operator must protect it and provision storage independently of RETENTION_DAYS.
     this.run('DELETE FROM mock_location_events WHERE created_at < ?', cutoff);
