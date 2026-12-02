@@ -23,8 +23,9 @@ import { orderChime } from './orderSound';
 import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, Report, RouteResponse, User, Visit } from './types';
 import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
+import StockSettlements from './StockSettlements';
 
-type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'staff' | 'collections';
+type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections';
 const tabs: { id: Tab; label: string }[] = [
   { id: 'live', label: 'مركز العمليات' },
   { id: 'monthly', label: 'السجل الشهري' },
@@ -34,6 +35,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'products', label: 'المبيعات' },
   { id: 'collections', label: 'تحصيل الميدان' },
   { id: 'warehouses', label: 'المخازن' },
+  { id: 'stocktakes', label: 'الجرد والتسويات' },
   { id: 'staff', label: 'حسابات المكتب' },
   { id: 'team', label: 'فريق الميدان' },
   { id: 'agent', label: 'المساعد الذكي' },
@@ -375,9 +377,11 @@ export default function App() {
 
         <p className="mobile-nav-hint">اسحب القائمة للتنقل بين الصفحات <span aria-hidden="true">←</span></p>
         <nav aria-label="التنقل الرئيسي">
-          {tabs.map((item, index) => (
+          {tabs.map(item => (
             <div className="nav-entry" key={item.id}>
-            {(index === 0 || index === 4 || index === 7) && <span className="nav-section">{index === 0 ? 'المتابعة' : index === 4 ? 'إدارة العمل' : 'الفريق والإعدادات'}</span>}
+            {/* Section captions are pinned to tab ids, not positions: inserting a tab used to move
+                «الفريق والإعدادات» above an unrelated item. */}
+            {['live', 'reports', 'staff'].includes(item.id) && <span className="nav-section">{item.id === 'live' ? 'المتابعة' : item.id === 'reports' ? 'إدارة العمل' : 'الفريق والإعدادات'}</span>}
             <button className={tab === item.id ? 'nav-item active' : 'nav-item'} aria-current={tab === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
               <DashboardIcon name={item.id} /><span className="nav-label">{item.label}</span>
               {item.id === 'reports' && overview && (overview.sentOrders ?? 0) > 0 && <em className="badge warn">{formatNumber(overview.sentOrders ?? 0)}</em>}
@@ -536,6 +540,7 @@ export default function App() {
         {tab === 'customers' && <Customers timezone={overview?.timezone} />}
         {tab === 'products' && (typeof globalThis.crypto?.randomUUID === 'function' ? <Sales timezone={overview?.timezone} userId={user.id} ordersVersion={ordersVersion} requestedOrderId={invoiceOrderId} onOrderRequestHandled={()=>setInvoiceOrderId(null)} /> : <section className="page"><h2>المبيعات</h2><p className="error" role="alert">المتصفح لا يوفر حماية معرّفات العمليات على هذا الرابط. افتح اللوحة على نفس جهاز السيرفر عبر localhost، أو استخدم رابط HTTPS آمنًا ومتصفحًا حديثًا.</p></section>)}
         {tab === 'warehouses' && <Warehouses userId={user.id} />}
+        {tab === 'stocktakes' && <StockSettlements timezone={overview?.timezone} />}
         {tab === 'collections' && <Collections timezone={overview?.timezone} />}
         {tab === 'staff' && <Staff />}
   {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} />}

@@ -177,7 +177,7 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         <label className="field inline"><span>المورد</span>
           <input required maxLength={200} value={supplier} onChange={e => setSupplier(e.target.value)} placeholder="اسم المورد" />
         </label>
-        <label className="field inline"><span>الكمية</span>
+        <label className="field inline"><span>كمية المرتجع</span>
           <input required inputMode="decimal" value={returnQty} onChange={e => setReturnQty(e.target.value)} placeholder="مثال: 2" />
         </label>
         <label className="field inline"><span>السبب</span>

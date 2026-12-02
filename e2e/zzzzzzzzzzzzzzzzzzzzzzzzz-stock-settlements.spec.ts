@@ -36,7 +36,9 @@ test('الجرد بيساوي الدفتري بالفعلي، والفرق بس 
     (await (await page.request.get(`/api/warehouse/stock?warehouseId=${warehouse}`, { headers })).json()).stock.find((x: { id: string }) => x.id === product).qty;
   expect(await stockOf()).toBe(10);
 
-  await page.getByRole('button', { name: 'المخازن', exact: true }).click();
+  // Its own tab: on the warehouses page these fields would have collided with the movement form's
+  // 「الصنف」 and 「الكمية」, which the rest of the suite addresses by that name.
+  await page.getByRole('button', { name: 'الجرد والتسويات', exact: true }).click();
   const panel = page.getByRole('region', { name: 'الجرد والتسويات ومرتجع المورد' });
   await expect(panel).toBeVisible();
   // The panel's own warehouse picker, not the one inside a form: its label text is exactly «المخزن».
@@ -75,7 +77,9 @@ test('مرتجع المورد بياخد من المخزن وبيوقف عند �
   const stockOf = async () =>
     (await (await page.request.get(`/api/warehouse/stock?warehouseId=${warehouse}`, { headers })).json()).stock.find((x: { id: string }) => x.id === product).qty;
 
-  await page.getByRole('button', { name: 'المخازن', exact: true }).click();
+  // Its own tab: on the warehouses page these fields would have collided with the movement form's
+  // 「الصنف」 and 「الكمية」, which the rest of the suite addresses by that name.
+  await page.getByRole('button', { name: 'الجرد والتسويات', exact: true }).click();
   const panel = page.getByRole('region', { name: 'الجرد والتسويات ومرتجع المورد' });
   // The panel's own warehouse picker, not the one inside a form: its label text is exactly «المخزن».
   const picker = panel.locator('label.field').filter({ has: page.getByText('المخزن', { exact: true }) }).locator('select');
@@ -85,7 +89,7 @@ test('مرتجع المورد بياخد من المخزن وبيوقف عند �
   await expect(form.getByRole('combobox', { name: 'الصنف' })).toContainText('المتاح ٥');
   await form.getByRole('combobox', { name: 'الصنف' }).selectOption(product);
   await form.getByRole('textbox', { name: 'المورد' }).fill('مورد الأسمدة');
-  await form.getByRole('textbox', { name: 'الكمية' }).fill('2');
+  await form.getByRole('textbox', { name: 'كمية المرتجع' }).fill('2');
   await form.getByRole('textbox', { name: 'السبب' }).fill('بضاعة معيبة');
   await form.getByRole('button', { name: 'تسجيل المرتجع' }).click();
   await expect(panel.getByRole('status')).toContainText('المتبقي في المخزن ٣');
@@ -94,7 +98,7 @@ test('مرتجع المورد بياخد من المخزن وبيوقف عند �
   // More than the shelf holds is refused, and the message says so instead of a silent failure.
   await form.getByRole('combobox', { name: 'الصنف' }).selectOption(product);
   await form.getByRole('textbox', { name: 'المورد' }).fill('مورد الأسمدة');
-  await form.getByRole('textbox', { name: 'الكمية' }).fill('50');
+  await form.getByRole('textbox', { name: 'كمية المرتجع' }).fill('50');
   await form.getByRole('textbox', { name: 'السبب' }).fill('بضاعة معيبة');
   await form.getByRole('button', { name: 'تسجيل المرتجع' }).click();
   await expect(panel.getByRole('alert')).toContainText('أكبر من الرصيد');

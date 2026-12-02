@@ -5,7 +5,6 @@ import { dateTimeText } from './dates';
 import { hasInputPrecision, normalizeDecimal } from './decimal';
 import ConfirmAction from './ConfirmAction';
 import SearchableList from './SearchableList';
-import StockSettlements from './StockSettlements';
 
 type Warehouse = { id:string; name:string; damaged?:boolean };
 type Stock = { id:string; name:string; category:string; unit:string; unitSize:string; active:boolean; qty:number|null };
@@ -233,9 +232,6 @@ export default function Warehouses({userId}:{userId:string}) {
       <div className="panel"><h3>آخر حركات المخزن</h3><SearchableList label="حركات المخزن" items={movements} scope="البحث في آخر ٢٠٠ حركة محمّلة لهذا المخزن فقط." text={m=>[m.id,labels[m.kind],m.productName,m.unit,m.unitSize,m.fromName,m.toName,m.actorName,m.note]}>{rows=><div className="kpi-table-wrap"><table className="kpi-table"><thead><tr><th>الحركة</th><th>الصنف والكمية</th><th>من / إلى</th><th>بواسطة</th><th>الوقت</th><th>ملاحظة</th></tr></thead><tbody>
         {rows.map(m=><tr key={m.id}><td>{labels[m.kind]}</td><td>{m.productName} · {qtyText(m.qty)} {m.unit} {m.unitSize}</td><td>{m.fromName || '—'} / {m.toName || '—'}</td><td>{m.actorName}</td><td>{timezone ? dateTimeText(m.createdAt,timezone) : 'الوقت غير متاح'}</td><td>{m.note || '—'}</td></tr>)}
       </tbody></table></div>}</SearchableList>{movements.length===0 && <p className="muted">مفيش حركات لسه.</p>}</div></>}
-    {/* The stocktake and supplier-return forms read the same warehouse and refresh its stock,
-          so they live on this page instead of a separate tab an operator has to remember. */}
-      <StockSettlements timezone={timezone ?? undefined} />
-    </>}
+        </>}
   </section>;
 }
