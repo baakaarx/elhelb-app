@@ -104,7 +104,10 @@ test('صلاحية منتهية بتظهر منفصلة، والبيع بيرف�
   await send('/api/stock/counts', { id: randomUUID(), warehouseId: warehouse, productId: product, countedQty: 10, reason: 'سحب تشغيلة منتهية الصلاحية' });
   const sold = await send('/api/sales', { id: randomUUID(), customerId: customer, warehouseId: warehouse, paid: 0, lines: [{ productId: product, qty: 4, price: 100 }] });
   expect(sold.ok).toBe(true);
+  // The shelf held 14: one opening unit with no batch, 3 expired, 10 fresh. Counting 10 removes four
+  // — the three expired units first, then one fresh — leaving 0 and 9. The sale of four comes off the
+  // only batch with goods left, leaving five.
   const remaining = (await (await page.request.get(`/api/stock/lots?warehouseId=${warehouse}&productId=${product}`, { headers })).json()).lots as Array<{ batch: string; qty: number }>;
   expect(remaining.find(l => l.batch === 'OLD-BATCH').qty).toBe(0);
-  expect(remaining.find(l => l.batch === 'NEW-BATCH').qty).toBe(6);
+  expect(remaining.find(l => l.batch === 'NEW-BATCH').qty).toBe(5);
 });
