@@ -9,6 +9,11 @@ import { E2E_REP_PASSWORD, E2E_REPS } from './fixtures';
  * The whole point of the feature is a negative: a request that is still pending must leave every
  * money number exactly where it was. So the test first proves the balance does not move, and only
  * then proves that approving it moves the balance once — twice would mean the customer paid twice.
+ *
+ * Everything here is measured on a customer created by this file, and the file name sorts last on
+ * purpose: the suite shares one database, and an approved collection is a real receipt that moves
+ * the company totals — correct behaviour, but it would break specs that assert absolute totals.
+ * A balance is per customer, so it is the one number this file can assert safely.
  */
 test('طلب تحصيل معلّق ما بيغيّرش الرصيد، والموافقة بتسجّل دفعة واحدة', async ({ page }) => {
   await signInAsManager(page);
@@ -24,20 +29,13 @@ test('طلب تحصيل معلّق ما بيغيّرش الرصيد، والمو
   const rep = repList.reps.find((x: { email: string }) => x.email === E2E_REPS[0].email);
   const customer = (await send('/api/customers', { name: `عميل تحصيل ${Date.now()}`, repId: rep.id })).customer;
 
-  // An invoice of 500 with 0 paid: the balance is unambiguous, so any movement shows up. The
-  // invoice itself is not read back — /api/sales answers with the request id, and the balance below
-  // is what this test is actually about.
-  const warehouse = (await send('/api/warehouse/warehouses', { name: `مخزن تحصيل ${Date.now()}` })).warehouse;
-  const product = (await send('/api/warehouse/products', { name: `صنف تحصيل ${Date.now()}`, category: 'other', unit: 'عبوة' })).product;
-  await send('/api/warehouse/movements', { id: randomUUID(), kind: 'opening', productId: product.id, toWarehouseId: warehouse.id, qty: 10 });
-  await send('/api/sales', {
-    id: randomUUID(), customerId: customer.id, warehouseId: warehouse.id, repId: rep.id,
-    lines: [{ productId: product.id, qty: 1, price: 500 }], paid: 0,
-  });
+  // No invoice: a customer who owes nothing is the cleanest baseline. A confirmed collection then
+  // leaves a negative balance — credit, exactly like a receipt from the sales screen — and one
+  // approval must show up there once, not twice.
   // The balance lives on the statement, not on the customer list.
   const balanceOf = async () => (await (await page.request.get(`/api/sales/statement/${customer.id}`, { headers })).json()).balance;
   const before = await balanceOf();
-  expect(before).toBeGreaterThan(0);
+  expect(before).toBe(0);
 
   // The engineer files the claim through the phone's API, with the phone's own session.
   const login = await page.request.post('/api/auth/login', { data: { email: E2E_REPS[0].email, password: E2E_REP_PASSWORD, deviceId: 'e2e-field-collection' } });
