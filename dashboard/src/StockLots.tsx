@@ -42,37 +42,40 @@ export default function StockLots() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const receiveId = useRef<string | null>(null);
-  const request = useRef(0);
+  // Two independent loads (alerts, and this warehouse's lots). Sharing one ticket counter made each
+  // cancel the other, and the lot table stayed empty until something happened to re-run it.
+  const alertsRequest = useRef(0);
+  const warehouseRequest = useRef(0);
 
   const load = useCallback(async () => {
-    const ticket = ++request.current;
+    const ticket = ++alertsRequest.current;
     setStock(null); setLots(null);
     try {
       const [warehouseList, alerts] = await Promise.all([
         api<{ warehouses: Warehouse[] }>('/api/warehouse/warehouses'),
         api<{ expired: Lot[]; soon: Lot[] }>('/api/stock/expiring?days=30'),
       ]);
-      if (ticket !== request.current) return;
+      if (ticket !== alertsRequest.current) return;
       setWarehouses(warehouseList.warehouses);
       setExpired(alerts.expired); setSoon(alerts.soon);
       setWarehouseId(current => current || warehouseList.warehouses.find(w => !w.damaged)?.id || '');
       setError('');
-    } catch (e) { if (ticket === request.current) setError(e instanceof Error ? e.message : 'تعذر تحميل التشغيلات والصلاحيات.'); }
+    } catch (e) { if (ticket === alertsRequest.current) setError(e instanceof Error ? e.message : 'تعذر تحميل التشغيلات والصلاحيات.'); }
   }, []);
   useEffect(() => { void load(); }, [load]);
 
   const loadWarehouse = useCallback(async () => {
     if (!warehouseId) return;
-    const ticket = ++request.current;
+    const ticket = ++warehouseRequest.current;
     setStock(null); setLots(null);
     try {
       const [stockResult, lotResult] = await Promise.all([
         api<{ stock: Stock[] }>(`/api/warehouse/stock?warehouseId=${encodeURIComponent(warehouseId)}`),
         api<{ lots: Lot[] }>(`/api/stock/lots?warehouseId=${encodeURIComponent(warehouseId)}`),
       ]);
-      if (ticket !== request.current) return;
+      if (ticket !== warehouseRequest.current) return;
       setStock(stockResult.stock); setLots(lotResult.lots);
-    } catch (e) { if (ticket === request.current) { setStock([]); setLots([]); setError(e instanceof Error ? e.message : 'تعذر تحميل تشغيلات المخزن.'); } }
+    } catch (e) { if (ticket === warehouseRequest.current) { setStock([]); setLots([]); setError(e instanceof Error ? e.message : 'تعذر تحميل تشغيلات المخزن.'); } }
   }, [warehouseId]);
   useEffect(() => { void loadWarehouse(); }, [loadWarehouse]);
 
