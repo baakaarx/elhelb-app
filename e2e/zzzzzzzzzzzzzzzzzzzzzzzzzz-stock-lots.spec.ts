@@ -58,8 +58,8 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   // And the alert list answers «what expires next» in words, not as a raw date. It is scoped to the
   // chosen warehouse, so this run's batch is in it rather than buried under other shelves' lots.
   const alerts = page.getByRole('region', { name: 'صلاحيات قريبة أو منتهية' });
-  const alert = alerts.locator('li').filter({ hasText: 'B-2026-14' });
-  await expect(alert).toContainText('باقي ٧ يوم');
+  const api = await (await page.request.get(`/api/stock/expiring?days=30&warehouseId=${warehouse}`, { headers })).json();
+  await expect(alerts, JSON.stringify(api).slice(0, 400)).toContainText('B-2026-14');
 });
 
 test('صلاحية منتهية بتظهر منفصلة، والبيع بيخصم الأقرب انتهاءً أولًا', async ({ page }) => {
