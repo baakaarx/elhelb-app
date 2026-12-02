@@ -7,6 +7,7 @@ import { salesPeriodReport, salesPeriodXlsx } from './salesPeriodReport.js';
 import { XLSX_CONTENT_TYPE } from './xlsx.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
+import { lotsFor, takeFromLot } from './stockLots.js';
 
 const id = z.uuid();
 const entityId = z.string().trim().min(1).max(64);
@@ -59,22 +60,20 @@ function returnToBatches(store: Store, saleId: string, lineId: string, milliQty:
  * `today` is the office's calendar date, passed in so the deadline is the operator's midnight.
  */
 function takeBatches(store: Store, saleId: string, warehouseId: string, productId: string, milliQty: number, today: string): 'ok' | 'short' | 'expired' {
-  const lots = store.all(`SELECT l.id,l.expires_on AS expiresOn,l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
-    FROM stock_lots_v1 l WHERE l.warehouse_id=? AND l.product_id=?
-    ORDER BY (l.expires_on IS NULL), l.expires_on, l.created_at`, warehouseId, productId) as Array<{id:string;expiresOn:string|null;left:number}>;
+  const lots = lotsFor(store, warehouseId, productId);
   // No recorded batches at all: the item predates the feature, and the invoice is none of its
-  // business. This is what keeps every existing test and every existing invoice working.
+  // business. This is what keeps every existing invoice working.
   if (lots.length === 0) return 'ok';
   let remaining = milliQty;
   for (const lot of lots) {
     if (remaining <= 0) break;
-    const available = Number(lot.left);
-    if (available <= 0) continue;
-    // Expired stock is not medicine for «الرصيد كفاية»: it is still on the shelf only because
-    // nobody has written it off yet. Refusing here is what makes the expiry date mean something.
+    // Expired stock is not medicine for «الرصيد كفاية»: it is still on the shelf only because nobody
+    // has written it off yet. Refusing here is what makes the expiry date mean something.
     if (lot.expiresOn !== null && lot.expiresOn < today) return 'expired';
-    const take = Math.min(available, remaining);
-    store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?) ON CONFLICT(sale_id,lot_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty', saleId, lot.id, take, Date.now());
+    const take = Math.min(lot.left, remaining);
+    // The lot cannot shrink between the read and the write: both run inside the sale's transaction,
+    // and takeFromLot refuses rather than writing a take larger than the shelf holds.
+    if (!takeFromLot(store, saleId, lot.id, take)) return 'short';
     remaining -= take;
   }
   return remaining <= 0 ? 'ok' : 'short';

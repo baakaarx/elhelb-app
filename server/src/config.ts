@@ -32,7 +32,11 @@ export const DEFAULT_IDLE_REASON_MINUTES = 60;
  */
 export function readTrustProxy(raw: string | undefined, production: boolean): string | number | boolean {
   const value = (raw ?? '').trim();
-  if (!value) return production ? 'loopback' : false;
+  // Production sits behind a proxy by definition — that is what terminates TLS for it. `loopback`
+  // was the wrong default for every one of those deployments: the proxy's address is not a loopback,
+  // so `req.secure` stayed false and the session cookie was issued without `Secure` over HTTPS. One
+  // hop is the honest default, and an operator with more overrides it explicitly.
+  if (!value) return production ? 1 : false;
   if (value === 'true') return true;
   if (value === 'false') return false;
   if (/^\d+$/.test(value)) return Number(value);

@@ -28,6 +28,7 @@ import { mountWorkPriorities } from './workPriorities.js';
 import { createNotifier, mountPushRoutes } from './pushRoutes.js';
 import { mountDailyReports } from './dailyReportsRoutes.js';
 import { mountPriceTiers } from './priceTiersRoutes.js';
+import { mountTotpRoutes } from './totpRoutes.js';
 import { createWarehouseRouter, createStaffRouter } from './warehouse.js';
 import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
@@ -304,6 +305,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     store.run('INSERT INTO users(id,name,email,password_hash,role,created_at) VALUES (?,?,?,?,?,?)', randomUUID(), 'متابعة الهلب', config.adminEmail, hashPassword(config.adminPassword), 'admin', Date.now());
   }
   const auth = requireAuth(store);
+  mountTotpRoutes(app, { store, auth });
   const adminOnly = requireAuth(store, 'admin');
   app.use('/api/warehouse', auth, createWarehouseRouter(store));
   app.use('/api/staff', adminOnly, createStaffRouter(store, id => io.in(`user:${id}`).disconnectSockets(true)));
@@ -682,10 +684,15 @@ export function createApp(overrides: Partial<Config> = {}) {
      * sign-in for a manager keeps the provider's own second factor, which is why this lives on the
      * password route only.
      */
-    if (user.role === 'admin' && config.adminTotpSecret) {
+    // The account's own confirmed secret takes precedence; the installation-wide one is the fallback
+    // for the single account that predates per-account secrets. An unconfirmed secret is not enforced
+    // — that would lock someone out in the middle of setting up their authenticator.
+    const personalTotp = user.totp_secret && user.totp_confirmed_at ? String(user.totp_secret) : '';
+    const totpSecret = personalTotp || config.adminTotpSecret;
+    if (user.role === 'admin' && totpSecret) {
       const code = typeof req.body?.code === 'string' ? req.body.code : '';
       if (!code.trim()) { res.status(401).json({ error: 'أدخل رمز المصادقة الثنائية من تطبيق المصادقة.', code: 'TOTP_REQUIRED' }); return; }
-      if (!verifyTotp(config.adminTotpSecret, code)) {
+      if (!verifyTotp(totpSecret, code)) {
         noteLoginFailure(parsed.data.email);
         res.status(401).json({ error: 'رمز المصادقة غير صحيح أو انتهت صلاحيته — جرّب الرمز الحالي.', code: 'TOTP_INVALID' });
         return;
@@ -1631,17 +1638,7 @@ export function createApp(overrides: Partial<Config> = {}) {
    * list: the day an order line or an invoice references `products`, the guard covers it on its own, and
    * the names come from SQLite rather than from a request.
    */
-  const referencingTables = (parent: string) => {
-    const tables = store.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'") as Array<{ name: string }>;
-    const found: Array<{ table: string; column: string }> = [];
-    for (const row of tables) {
-      if (row.name === parent) continue;
-      for (const fk of store.all(`PRAGMA foreign_key_list(${row.name})`) as Array<Record<string, any>>) {
-        if (String(fk.table) === parent) found.push({ table: row.name, column: String(fk.from) });
-      }
-    }
-    return found;
-  };
+  const referencingTables = (parent: string) => store.referencedBy(parent);
   /** Which records hold this row: `[{ table: 'product_prices', rows: 3 }]`. Non-empty means: do not delete. */
   const rowsHolding = (parent: string, id: string) => referencingTables(parent)
     .map(entry => ({ table: entry.table, rows: Number(store.get(`SELECT COUNT(*) AS c FROM ${entry.table} WHERE ${entry.column}=?`, id)?.c || 0) }))
