@@ -543,6 +543,10 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
      676px invoice on a 996px sheet printed as two pages with a blank second one. Everything that
      does not contain the invoice is now removed from the flow; the invoice and the elements inside
      it are put back, and the chain of ancestors around it collapses to the invoice's own height. */
+  /* Every ancestor of the invoice is put back explicitly before the siblings are removed: the
+     `:not(:has())` rule also matches the invoice's own parent chain otherwise, and the printed sheet
+     came out blank. */
+  body :has(.invoice-print) { display:revert !important; }
   body :not(:has(.invoice-print)) { display:none !important; }
   .invoice-print, .invoice-print * { display:revert !important; }
   .invoice-print { position:static; width:100%; padding:0; box-shadow:none; border:0; background:white; color:black; }
