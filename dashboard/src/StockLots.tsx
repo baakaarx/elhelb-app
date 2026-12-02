@@ -32,6 +32,8 @@ export default function StockLots() {
   const [warehouseId, setWarehouseId] = useState('');
   const [stock, setStock] = useState<Stock[] | null>(null);
   const [loadingLots, setLoadingLots] = useState(false);
+  /** The alert window. Sixty days is the office's own habit for ordering ahead of a season. */
+  const [windowDays, setWindowDays] = useState(30);
   const [lots, setLots] = useState<Lot[] | null>(null);
   const [expired, setExpired] = useState<Lot[]>([]);
   const [soon, setSoon] = useState<Lot[]>([]);
@@ -61,12 +63,12 @@ export default function StockLots() {
     if (!scope) return;
     const ticket = ++alertsRequest.current;
     try {
-      const alerts = await api<{ expired: Lot[]; soon: Lot[] }>(`/api/stock/expiring?days=30&warehouseId=${encodeURIComponent(scope)}`);
+      const alerts = await api<{ expired: Lot[]; soon: Lot[] }>(`/api/stock/expiring?days=${windowDays}&warehouseId=${encodeURIComponent(scope)}`);
       if (ticket !== alertsRequest.current) return;
       setExpired(alerts.expired); setSoon(alerts.soon);
       setError('');
     } catch (e) { if (ticket === alertsRequest.current) setError(e instanceof Error ? e.message : 'تعذر تحميل الصلاحيات.'); }
-  }, [warehouseId]);
+  }, [warehouseId, windowDays]);
 
   /** The warehouse list is stable; load it once and pick a shelf the first time. */
   const loadWarehouses = useCallback(async () => {
@@ -140,8 +142,15 @@ export default function StockLots() {
 
     <section className="panel" aria-label="صلاحيات قريبة أو منتهية">
       <h4>صلاحيات محتاجة قرار</h4>
+      <label className="field inline"><span>مدى التنبيه</span>
+        <select value={windowDays} onChange={e => setWindowDays(Number(e.target.value))}>
+          <option value={30}>٣٠ يوم</option>
+          <option value={60}>٦٠ يوم</option>
+          <option value={90}>٩٠ يوم</option>
+        </select>
+      </label>
       {expired.length === 0 && soon.length === 0
-        ? <p className="muted">مفيش صلاحية منتهية ولا قريبة خلال ٣٠ يوم.</p>
+        ? <p className="muted">مفيش صلاحية منتهية ولا قريبة خلال {windowDays.toLocaleString('ar-EG')} يوم.</p>
         : <ul className="stack-list">
           {[...expired, ...soon].map(lot => <li key={lot.id}>
             <strong className={lot.daysLeft !== null && lot.daysLeft < 0 ? 'error' : undefined}>{daysText(lot.daysLeft)}</strong>
