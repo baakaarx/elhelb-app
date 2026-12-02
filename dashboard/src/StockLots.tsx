@@ -56,11 +56,12 @@ export default function StockLots() {
    * The alert list is scoped to the chosen warehouse. An office with dozens of shelves cannot act on
    * a list of five hundred lots across all of them; it needs the ones on the shelf in front of it.
    */
-  const loadAlerts = useCallback(async () => {
-    if (!warehouseId) return;
+  const loadAlerts = useCallback(async (dedicated?: string) => {
+    const scope = dedicated ?? warehouseId;
+    if (!scope) return;
     const ticket = ++alertsRequest.current;
     try {
-      const alerts = await api<{ expired: Lot[]; soon: Lot[] }>(`/api/stock/expiring?days=30&warehouseId=${encodeURIComponent(warehouseId)}`);
+      const alerts = await api<{ expired: Lot[]; soon: Lot[] }>(`/api/stock/expiring?days=30&warehouseId=${encodeURIComponent(scope)}`);
       if (ticket !== alertsRequest.current) return;
       setExpired(alerts.expired); setSoon(alerts.soon);
       setError('');
@@ -124,7 +125,9 @@ export default function StockLots() {
         : `اتسجلت تشغيلة ${result.lot.batch}: ${qtyText(result.lot.qty)} ${chosen.unit}${result.lot.expiresOn ? ` · تنتهي ${result.lot.expiresOn}` : ' · بدون صلاحية'}.`);
       receiveId.current = null;
       setBatch(''); setExpiresOn(''); setQty(''); setProductId('');
-      await Promise.all([loadWarehouse(), loadAlerts()]);
+      // Pass the shelf explicitly: the state setter above has not re-rendered yet, so the
+      // closure's `warehouseId` can still be the previous or an empty one.
+      await Promise.all([loadWarehouse(), loadAlerts(warehouseId)]);
     } catch (e) { setError(e instanceof Error ? e.message : 'تعذر تسجيل الاستلام.'); }
     finally { setBusy(false); }
   }
