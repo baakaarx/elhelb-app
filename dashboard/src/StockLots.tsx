@@ -31,6 +31,7 @@ export default function StockLots() {
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [warehouseId, setWarehouseId] = useState('');
   const [stock, setStock] = useState<Stock[] | null>(null);
+  const [loadingLots, setLoadingLots] = useState(false);
   const [lots, setLots] = useState<Lot[] | null>(null);
   const [expired, setExpired] = useState<Lot[]>([]);
   const [soon, setSoon] = useState<Lot[]>([]);
@@ -47,9 +48,10 @@ export default function StockLots() {
   const alertsRequest = useRef(0);
   const warehouseRequest = useRef(0);
 
-  const load = useCallback(async () => {
+  /** Alerts only. This must not touch the warehouse table: it is re-run after every delivery, and
+   *  clearing `stock` here hid the form and the table until the picker happened to change. */
+  const loadAlerts = useCallback(async () => {
     const ticket = ++alertsRequest.current;
-    setStock(null); setLots(null);
     try {
       const [warehouseList, alerts] = await Promise.all([
         api<{ warehouses: Warehouse[] }>('/api/warehouse/warehouses'),
@@ -58,24 +60,33 @@ export default function StockLots() {
       if (ticket !== alertsRequest.current) return;
       setWarehouses(warehouseList.warehouses);
       setExpired(alerts.expired); setSoon(alerts.soon);
+      // Choose a first warehouse once. Re-asserting it on every alert refresh re-ran the lot load
+      // and blanked the table the reader was looking at.
       setWarehouseId(current => current || warehouseList.warehouses.find(w => !w.damaged)?.id || '');
       setError('');
     } catch (e) { if (ticket === alertsRequest.current) setError(e instanceof Error ? e.message : 'تعذر تحميل التشغيلات والصلاحيات.'); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void loadAlerts(); }, [loadAlerts]);
 
   const loadWarehouse = useCallback(async () => {
     if (!warehouseId) return;
     const ticket = ++warehouseRequest.current;
-    setStock(null); setLots(null);
+    // Keep the last good table on screen while refreshing; only the first load shows a placeholder.
+    setLoadingLots(true);
     try {
       const [stockResult, lotResult] = await Promise.all([
         api<{ stock: Stock[] }>(`/api/warehouse/stock?warehouseId=${encodeURIComponent(warehouseId)}`),
         api<{ lots: Lot[] }>(`/api/stock/lots?warehouseId=${encodeURIComponent(warehouseId)}`),
       ]);
       if (ticket !== warehouseRequest.current) return;
-      setStock(stockResult.stock); setLots(lotResult.lots);
-    } catch (e) { if (ticket === warehouseRequest.current) { setStock([]); setLots([]); setError(e instanceof Error ? e.message : 'تعذر تحميل تشغيلات المخزن.'); } }
+      setStock(stockResult.stock); setLots(lotResult.lots); setLoadingLots(false);
+    } catch (e) {
+      if (ticket !== warehouseRequest.current) return;
+      // A failed refresh keeps whatever was already on screen; a failed first load shows the error
+      // rather than a table of invented zeroes.
+      setStock(current => current ?? []); setLots(current => current ?? []); setLoadingLots(false);
+      setError(e instanceof Error ? e.message : 'تعذر تحميل تشغيلات المخزن.');
+    }
   }, [warehouseId]);
   useEffect(() => { void loadWarehouse(); }, [loadWarehouse]);
 
@@ -100,7 +111,7 @@ export default function StockLots() {
       receiveId.current = null;
       setBatch(''); setExpiresOn(''); setQty(''); setProductId('');
       await loadWarehouse();
-      await load();
+      await loadAlerts();
     } catch (e) { setError(e instanceof Error ? e.message : 'تعذر تسجيل الاستلام.'); }
     finally { setBusy(false); }
   }
@@ -131,7 +142,7 @@ export default function StockLots() {
       </select>
     </label>
     {current?.damaged && <p className="notice">مخزن التالف لا يستقبل تشغيلات؛ بيتغذى من مرتجعات الفواتير.</p>}
-    {warehouseId && stock === null && <p>جارٍ تحميل الأرصدة…</p>}
+    {warehouseId && stock === null && loadingLots && <p>جارٍ تحميل الأرصدة…</p>}
 
     {warehouseId && stock !== null && !current?.damaged && <>
       <form className="work-form" role="form" onSubmit={submit} aria-label="استلام تشغيلة">
