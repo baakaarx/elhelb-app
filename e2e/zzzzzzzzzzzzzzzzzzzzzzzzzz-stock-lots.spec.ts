@@ -51,7 +51,8 @@ test('استلام تشغيلة بيظهر في الجدول، والصلاحي�
   // and a count assertion on a not-yet-mounted locator passes for the wrong reason.
   // The panel says «مفيش تشغيلات» / «جارٍ تحميل» when the list is empty or still loading, so a
   // failure here is a real screen fault rather than a timing artefact.
-  await expect(panel.locator('table.kpi-table')).toBeVisible({ timeout: 15_000 });
+  try { await expect(panel.locator('table.kpi-table')).toBeVisible({ timeout: 15_000 }); }
+  catch { console.log('PANEL-STATE:', (await panel.innerText()).replace(/\s+/g, ' ').slice(0, 900)); throw new Error('lot table missing'); }
   const row = panel.locator('table.kpi-table tbody tr').filter({ hasText: 'B-2026-14' });
   await expect(row).toContainText('٢٦');
 
