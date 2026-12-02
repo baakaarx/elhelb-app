@@ -286,6 +286,40 @@ export class Store {
         actor_name TEXT NOT NULL, request_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
       -- Prevent a delayed receipt request from arriving after its rejection was settled.
+      /*
+       * Money an engineer says he collected in the field. It is a *request*: nothing here touches
+       * the customer's balance. The office confirms it, which writes a normal row in
+       * office_receipts_v1 under the request's own id — so the balance moves exactly once, and a
+       * confirmed request can never be confirmed a second time.
+       */
+      CREATE TABLE IF NOT EXISTS field_collections_v1 (
+        id TEXT PRIMARY KEY,
+        customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+        rep_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        rep_name TEXT NOT NULL,
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0),
+        note TEXT NOT NULL DEFAULT '',
+        -- The paper the customer signed, as a data URL. Bounded by the route; the office reads it
+        -- from the review screen and it is never sent to a third party.
+        receipt_image TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+        decided_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+        decided_by_name TEXT NOT NULL DEFAULT '',
+        -- Why the office said no. It cannot live only in the audit log: the engineer who filed the
+        -- request has to read the reason on his own phone, and he has no access to the audit log.
+        decision_reason TEXT NOT NULL DEFAULT '',
+        decided_at INTEGER,
+        -- Set when approved: the id of the office receipt that carries the money.
+        receipt_id TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS field_collections_rep ON field_collections_v1(rep_id, created_at);
+      CREATE INDEX IF NOT EXISTS field_collections_status ON field_collections_v1(status, created_at);
+      CREATE UNIQUE INDEX IF NOT EXISTS field_collections_receipt ON field_collections_v1(receipt_id) WHERE receipt_id IS NOT NULL;
+      -- A rejection the engineer already saw; a late retry must not resurrect the request.
+      CREATE TABLE IF NOT EXISTS cancelled_field_collections_v1 (
+        id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
       -- Permanent, like receipt identities; it contains no amount or customer details.
       CREATE TABLE IF NOT EXISTS cancelled_receipts_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -658,6 +692,9 @@ export class Store {
       // Cash, transfer or cheque. Nullable with no default: the receipts already on file were
       // recorded before the office asked the question, and a null means «not recorded», not «cash».
       { table:'office_receipts_v1', column:'method', sql:"ALTER TABLE office_receipts_v1 ADD COLUMN method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque'))" },
+      // Rejections filed before the reason was stored on the request itself: the audit row is the
+      // only copy, so the column starts empty and the screen just shows nothing rather than a lie.
+      { table:'field_collections_v1', column:'decision_reason', sql:"ALTER TABLE field_collections_v1 ADD COLUMN decision_reason TEXT NOT NULL DEFAULT ''" },
       { table:'visits', column:'auto_closed', sql:'ALTER TABLE visits ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'recorded_offline', sql:'ALTER TABLE visits ADD COLUMN recorded_offline INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'customer_id', sql:'ALTER TABLE visits ADD COLUMN customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL' },

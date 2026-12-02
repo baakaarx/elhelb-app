@@ -22,6 +22,7 @@ import { deleteAccountPage, privacyPage } from './privacy.js';
 import { OauthError, verifyIdToken } from './oauth.js';
 import { verifyTotp } from './totp.js';
 import { createAgentRouter } from './agent/router.js';
+import { createFieldCollectionsRouter } from './fieldCollections.js';
 import { createWarehouseRouter, createStaffRouter } from './warehouse.js';
 import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
@@ -279,6 +280,10 @@ export function createApp(overrides: Partial<Config> = {}) {
     next();
   });
   app.use(cors({ origin: originCheck, exposedHeaders: ['X-Mandoub-Session-Expires-At', 'X-Mandoub-Session-Remaining-Ms'] }));
+  // A receipt photo is a base64 data URL and cannot fit the ordinary 128 KB budget, so this one
+  // route gets its own parser before the global one. It is still finite, and the router refuses a
+  // string longer than its own cap with an Arabic sentence the engineer can act on.
+  app.use('/api/field-collections', express.json({ limit: '768kb' }));
   app.use(express.json({ limit: '128kb' }));
   // Anonymous calls are counted per address; signed-in ones per session token. Keying only by
   // address made twenty engineers behind one office NAT share a single budget, so the whole
@@ -308,6 +313,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     const order=store.get('SELECT user_id AS userId FROM orders WHERE id=?',orderId);
     if(order?.userId) notifyUser(String(order.userId),'تم تسجيل فاتورة طلبك','المكتب سجل فاتورة لطلبية من طلبياتك. افتح التطبيق لمراجعة حالتها.',{type:'order_invoiced',orderId});
   }));
+  // Field collections: the engineer files, the office decides. Mounted with plain `auth` because
+  // the engineer files his own; each route checks the role it needs.
+  app.use('/api/field-collections', auth, createFieldCollectionsRouter(store));
   app.use('/api/sales-insights', adminOnly, createInsightsRouter(store,config.timezone));
   app.get('/api/work-priorities', adminOnly, (_req, res) => {
     const waitingOrders = store.all(`SELECT o.id,c.name AS customerName,COALESCE(u.name,o.rep_name_snapshot) AS repName,o.sent_at AS sentAt

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, fonts, radius, space } from './theme';
 import { Body, Button, Card, Empty } from './ui';
+import CollectionSheet from './CollectionSheet';
 import ListTools from './ListTools';
 import { listMatches, useListDisplay } from './listSearch';
 import type { FieldBundle } from './useField';
@@ -11,6 +12,7 @@ const normalize = (value: string) => value.toLocaleLowerCase().replace(/[٠-٩]/
 /** The company book assigned to this engineer, not the device's private contacts. */
 export default function CustomersScreen({ field }: { field: FieldBundle }) {
   const [error, setError] = useState('');
+  const [collectOpen, setCollectOpen] = useState(false);
   useEffect(() => { void field.loadCustomers(); }, [field.loadCustomers]);
   const customers = useMemo(() => [...field.customers].sort((a,b)=>a.name.localeCompare(b.name,'ar') || a.id.localeCompare(b.id)), [field.customers]);
   const list = useListDisplay(customers, (c,q)=>listMatches(q,c.name,c.phone,c.governorate,c.district,c.village,c.id));
@@ -20,11 +22,14 @@ export default function CustomersScreen({ field }: { field: FieldBundle }) {
     try { setError(''); await Linking.openURL(`tel:${digits.replace(/[\s()-]/g, '')}`); }
     catch { setError('تعذر فتح تطبيق الاتصال على الجهاز.'); }
   };
-  return <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+  return <><ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
     <Text style={styles.title}>عملائي</Text>
     <Body muted>عملاء الشركة المسندين إليك فقط · {field.customers.length} عميل</Body>
     <ListTools label="العملاء" placeholder="ابحث عن عميل" query={list.query} onQuery={list.changeQuery} collapsed={list.collapsed} setCollapsed={list.setCollapsed} all={list.all} setAll={list.setAll} count={list.filtered.length} shown={list.displayed.length} />
-    <Button variant="soft" size="sm" label={field.customersLoading ? 'جارٍ تحديث العملاء…' : 'تحديث العملاء'} onPress={() => { void field.loadCustomers(); }} disabled={field.customersLoading} />
+    <View style={styles.rowGap}>
+      <Button style={{ flex: 1 }} variant="soft" size="sm" label={field.customersLoading ? 'جارٍ تحديث العملاء…' : 'تحديث العملاء'} onPress={() => { void field.loadCustomers(); }} disabled={field.customersLoading} />
+      <Button style={{ flex: 1 }} size="sm" label="قبضت من عميل" onPress={() => setCollectOpen(true)} />
+    </View>
     {field.customersNotice ? <Body muted>{field.customersNotice}</Body> : null}
     {error ? <Text style={styles.error}>{error}</Text> : null}
     {!list.collapsed && (list.filtered.length === 0 ? <Empty title={field.customersLoading ? 'جارٍ تحميل العملاء…' : list.query ? 'مفيش عميل مطابق للبحث' : 'مفيش عملاء في قائمتك'} hint={list.query ? 'جرّب اسمًا أو رقمًا آخر.' : 'المكتب يضيف العملاء ويحدد المهندس المسؤول عنهم.'} /> : list.displayed.map(customer => <Card key={customer.id} style={styles.card}>
@@ -36,10 +41,13 @@ export default function CustomersScreen({ field }: { field: FieldBundle }) {
       </View>
       {customer.phone ? <Pressable accessibilityRole="button" accessibilityLabel={`اتصل بـ ${customer.name}`} onPress={() => { void call(customer.phone); }} style={styles.call}><Text style={styles.callText}>اتصال</Text></Pressable> : null}
     </Card>))}
-  </ScrollView>;
+  </ScrollView>
+    <CollectionSheet visible={collectOpen} customers={field.customers} onClose={() => setCollectOpen(false)} />
+  </>;
 }
 const styles = StyleSheet.create({
   scroll: { padding: space.lg, gap: space.md, paddingBottom: 36 },
+  rowGap: { flexDirection: 'row-reverse', gap: space.sm },
   title: { fontFamily: fonts.bold, fontSize: 25, color: colors.green900, textAlign: 'right' },
   card: { flexDirection: 'row-reverse', alignItems: 'center', gap: space.md },
   details: { flex: 1, minWidth: 0, gap: 3 },

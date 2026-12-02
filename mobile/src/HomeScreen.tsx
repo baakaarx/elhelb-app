@@ -4,6 +4,7 @@ import { colors, fonts, radius, space } from './theme';
 import { Body, Button, Card, Empty, Heading, Pill, Row, SectionTitle, Sheet, Stat } from './ui';
 import { CheckInSheet, CheckOutSheet } from './VisitSheets';
 import OrderSheet from './OrderSheet';
+import CollectionSheet from './CollectionSheet';
 import { clockText, hhmmss, timeText } from './format';
 import { visitPurposeLabels, type User, type Visit } from './types';
 import type { FieldBundle } from './useField';
@@ -26,6 +27,7 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
   const [checkInOpen, setCheckInOpen] = useState(false);
   const [checkOutVisit, setCheckOutVisit] = useState<Visit | null>(null);
   const [orderOpen, setOrderOpen] = useState(false);
+  const [collectionOpen, setCollectionOpen] = useState(false);
   const [orderMessage, setOrderMessage] = useState('');
   const [orderVisit, setOrderVisit] = useState<Visit | null>(null);
   const [invoiceNotices,setInvoiceNotices]=useState<OrderInvoiceNotice[]>([]);
@@ -133,6 +135,10 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
         <View style={styles.actions}>
           <ActionTile icon="◉" label="زيارة جديدة" hint="تسجيل حضور" onPress={() => { if (!shift) { setConsentOpen(true); return; } setCheckInOpen(true); }} />
           <ActionTile icon="₪" label="تسجيل طلبية" hint="كميات على العميل" onPress={() => { setOrderVisit(null); setOrderOpen(true); }} />
+          {/* Cash in hand was invisible to the office until the paper reached it, and the engineer had
+              no record of what they were carrying. This tile files the claim; the money moves on the
+              customer's account only after the office approves it. */}
+          <ActionTile icon="↩" label="قبضت من عميل" hint="طلب تحصيل للمكتب" tone="todo" onPress={() => { setCollectionOpen(true); void field.loadCustomers(); }} />
         </View>
 
         {orderMessage ? <Card tone="mint"><Row style={{ justifyContent: 'space-between' }}>
@@ -183,6 +189,8 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
       <CheckInSheet visible={checkInOpen} onClose={() => setCheckInOpen(false)} field={field} user={user} />
       <OrderSheet visible={orderOpen} onClose={() => setOrderOpen(false)} field={field} visit={orderVisit}
         onSubmitted={result => setOrderMessage(result === 'queued' ? 'الطلبية محفوظة على الهاتف، ولم نتأكد من وصولها للمكتب بعد. راجع المزامنة ولا تكرر الطلبية.' : 'الطلبية وصلت للمكتب وبقت مستنية المراجعة.')} />
+      <CollectionSheet visible={collectionOpen} customers={field.customers}
+        onClose={() => setCollectionOpen(false)} />
       <CheckOutSheet visit={checkOutVisit} onClose={() => setCheckOutVisit(null)} field={field} />
     </>
   );
