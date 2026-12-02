@@ -537,7 +537,12 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
   body { background:white !important; }
   body * { visibility:hidden !important; }
   .invoice-print,.invoice-print * { visibility:visible !important; }
-  .invoice-print { position:absolute; top:0; left:0; right:0; bottom:auto; height:auto; width:100%; padding:0; box-shadow:none; border:0; background:white; color:black; }
+  /* The invoice alone is visible, so it is lifted to the top of the page. `position:absolute` with
+     only `top` set left a trailing body fragment behind on some Chromium builds: the printed sheet
+     came out as two pages with a blank second one, which is exactly what a customer would fax back
+     as «الفاكس طلع صفحتين». Pulling the rest of the app out of the flow removes its height instead. */
+  body:has(.invoice-print) #root > *:not(:has(.invoice-print)) { display:none !important; }
+  .invoice-print { position:static; width:100%; padding:0; box-shadow:none; border:0; background:white; color:black; }
   .invoice-print .kpi-table-wrap { overflow:visible !important; }
   .invoice-print .kpi-table { min-width:0; width:100%; table-layout:fixed; }
   .invoice-print .kpi-table th,.invoice-print .kpi-table td { white-space:normal; overflow-wrap:anywhere; padding:5px; font-size:9pt; }
