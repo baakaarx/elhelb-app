@@ -42,6 +42,13 @@ function daysLeft(expiresOn: string | null, today: string): number | null {
 }
 
 /** Today as the office's own calendar date, not the server's midnight. */
+/** `YYYY-MM-DD` moved by whole days. Date-only arithmetic, so no timezone can shift the result. */
+function addDays(date: string, days: number): string {
+  const [year, month, day] = date.split('-').map(Number);
+  const moved = new Date(Date.UTC(year, month - 1, day + days));
+  return moved.toISOString().slice(0, 10);
+}
+
 function localToday(timezone: string): string {
   try { return new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(new Date()); }
   catch { return new Date().toISOString().slice(0, 10); }
@@ -144,8 +151,14 @@ export function createStockLotsRouter(store: Store, timezone: string) {
     if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
     const days = Math.min(365, Math.max(1, Math.floor(Number(req.query.days) || 30)));
     const today = localToday(timezone);
-    const rows = store.all(`${select} ORDER BY l.expires_on IS NULL, l.expires_on, l.created_at LIMIT 500`);
-    const lots = rows.map(row => shape(row, today)).filter(lot => lot.qty > 0 && lot.daysLeft !== null && lot.daysLeft <= days);
+    // Filter before the limit. Selecting 500 rows and dropping the far-future ones afterwards
+    // truncated the list on a busy catalogue — the very lots about to expire could be the ones cut.
+    // Lots with no expiry date never appear here: they cannot expire.
+    const rows = store.all(`${select}
+      WHERE l.expires_on IS NOT NULL AND l.expires_on <= ?
+        AND l.milli_qty > COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0)
+      ORDER BY l.expires_on, l.created_at LIMIT 500`, addDays(today, days));
+    const lots = rows.map(row => shape(row, today));
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       today, days,

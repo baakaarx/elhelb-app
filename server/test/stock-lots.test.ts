@@ -173,3 +173,15 @@ test('an empty lot leaves the shelf list but stays in history', async () => {
   assert.equal(history.length, 1, 'the lot is history once empty');
   assert.equal(history[0].qty, 0);
 });
+
+test('a busy catalogue does not push an urgent lot out of the alert list', async () => {
+  // The alert used to select 500 rows and filter afterwards, so a store with many far-future lots
+  // could lose the very batch that expires tomorrow. Filter first, then limit.
+  const product = await item('صنف زحمة تشغيلات');
+  await open(product, 1);
+  await receive(product, 'URGENT', day(1), 2);
+  for (let index = 0; index < 505; index += 1) await receive(product, `FAR-${index}`, day(300), 1);
+  const result = (await client.get('/api/stock/expiring?days=30').set(office)).body;
+  assert.equal(result.soon.some((lot: any) => lot.batch === 'URGENT'), true, 'the urgent batch survives a busy catalogue');
+  assert.equal(result.soon.some((lot: any) => String(lot.batch).startsWith('FAR-')), false);
+});
