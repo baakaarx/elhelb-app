@@ -199,7 +199,9 @@ export class Store {
         PRIMARY KEY (warehouse_id, product_id)
       );
       CREATE TABLE IF NOT EXISTS inventory_movements (
-        id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('opening','in','out','transfer')),
+        -- count is a stocktake result, adjust its correction, supplier_return goods sent back.
+        -- Existing rows keep their meaning; the rebuild below widens the old three-kind constraint.
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('opening','in','out','transfer','count','adjust','supplier_return')),
         product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
         from_warehouse_id TEXT REFERENCES warehouses(id) ON DELETE RESTRICT,
         to_warehouse_id TEXT REFERENCES warehouses(id) ON DELETE RESTRICT,
@@ -216,6 +218,41 @@ export class Store {
       CREATE TABLE IF NOT EXISTS warehouse_item_requests_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, request_json TEXT NOT NULL, product_id TEXT NOT NULL
       );
+      -- A stocktake is counted on paper, then confirmed: one row holds what the book said and what
+      -- the counter found, so the reason for a correction is readable months later. The stock change
+      -- itself is an ordinary inventory movement, which is what the warehouse history already shows.
+      CREATE TABLE IF NOT EXISTS stocktakes_v1 (
+        id TEXT PRIMARY KEY,
+        warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        count_milli_qty INTEGER NOT NULL CHECK(count_milli_qty >= 0),
+        book_milli_qty INTEGER NOT NULL,
+        -- Difference in thousandths: positive when the counter found more than the book.
+        diff_milli_qty INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        -- The whole request, so a phone retry of the same count is recognised as a replay and a
+        -- different payload under the same id is a conflict.
+        request_json TEXT NOT NULL DEFAULT '',
+        actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS stocktakes_v1_warehouse_time ON stocktakes_v1(warehouse_id, created_at DESC);
+      -- Goods going back to the supplier leave the warehouse; who they went back to and why is kept
+      -- next to the movement so the paper trail does not depend on a note field.
+      CREATE TABLE IF NOT EXISTS supplier_returns_v1 (
+        id TEXT PRIMARY KEY,
+        warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        milli_qty INTEGER NOT NULL CHECK(milli_qty > 0),
+        supplier TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        request_json TEXT NOT NULL DEFAULT '',
+        actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS supplier_returns_v1_time ON supplier_returns_v1(created_at DESC);
       -- Confirmed sales and customer balances are independent of priced orders and old collection reports.
       CREATE TABLE IF NOT EXISTS office_sales_v1 (
         id TEXT PRIMARY KEY, order_id TEXT UNIQUE, customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
@@ -624,6 +661,29 @@ export class Store {
         CREATE INDEX IF NOT EXISTS locations_recorded ON locations(recorded_at);
       `);
     }
+    // Stocktakes, their corrections and supplier returns are ordinary inventory movements so they
+    // appear in the same warehouse history, but the original table's CHECK allowed four kinds only.
+    // Rebuilding is the only way to widen a CHECK in SQLite; ids and every column are preserved.
+    const movementSql = String(this.get("SELECT sql FROM sqlite_master WHERE type='table' AND name='inventory_movements'")?.sql || '');
+    if (!movementSql.includes("'supplier_return'")) {
+      this.db.exec(`
+        CREATE TABLE inventory_movements_rebuilt (
+          id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('opening','in','out','transfer','count','adjust','supplier_return')),
+          product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+          from_warehouse_id TEXT REFERENCES warehouses(id) ON DELETE RESTRICT,
+          to_warehouse_id TEXT REFERENCES warehouses(id) ON DELETE RESTRICT,
+          milli_qty INTEGER NOT NULL CHECK(milli_qty >= 0), note TEXT NOT NULL DEFAULT '',
+          actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          actor_name TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        INSERT INTO inventory_movements_rebuilt
+          SELECT id, kind, product_id, from_warehouse_id, to_warehouse_id, milli_qty, note, actor_id, actor_name, created_at
+          FROM inventory_movements;
+        DROP TABLE inventory_movements;
+        ALTER TABLE inventory_movements_rebuilt RENAME TO inventory_movements;
+        CREATE INDEX IF NOT EXISTS inventory_movements_time ON inventory_movements(created_at DESC);
+      `);
+    }
     // A customer list cannot safely combine OFFSET pages across assignment/name changes.
     this.db.exec(`CREATE TABLE IF NOT EXISTS customers_revision_v1 (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
       INSERT OR IGNORE INTO customers_revision_v1(id,revision) VALUES(1,0);
@@ -692,6 +752,10 @@ export class Store {
       // Cash, transfer or cheque. Nullable with no default: the receipts already on file were
       // recorded before the office asked the question, and a null means «not recorded», not «cash».
       { table:'office_receipts_v1', column:'method', sql:"ALTER TABLE office_receipts_v1 ADD COLUMN method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque'))" },
+      // Requests recorded before the replay check existed have no stored payload; the empty default
+      // keeps them readable, and a replay of them is treated as a conflict rather than a duplicate.
+      { table:'stocktakes_v1', column:'request_json', sql:"ALTER TABLE stocktakes_v1 ADD COLUMN request_json TEXT NOT NULL DEFAULT ''" },
+      { table:'supplier_returns_v1', column:'request_json', sql:"ALTER TABLE supplier_returns_v1 ADD COLUMN request_json TEXT NOT NULL DEFAULT ''" },
       // Rejections filed before the reason was stored on the request itself: the audit row is the
       // only copy, so the column starts empty and the screen just shows nothing rather than a lie.
       { table:'field_collections_v1', column:'decision_reason', sql:"ALTER TABLE field_collections_v1 ADD COLUMN decision_reason TEXT NOT NULL DEFAULT ''" },

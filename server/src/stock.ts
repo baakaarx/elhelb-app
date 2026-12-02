@@ -1,0 +1,209 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import type { Store } from './db.js';
+
+/**
+ * «الجرد والتسويات ومرتجع المورد».
+ *
+ * The book and the shelf disagree, and until now the only way to fix the book was a manual
+ * «تسجيل حركة» with a note — which the history shows as an ordinary movement, with no record of
+ * what the counter actually found. Three operations fix that, and all three write an ordinary
+ * inventory movement so the warehouse history stays the single place that explains a balance:
+ *
+ *   - **جرد**: the counter enters what he found; the server compares it with the book, records both
+ *     numbers and the difference, and moves the stock by that difference only.
+ *   - **مرتجع مورد**: goods going back to a supplier leave the warehouse, and the supplier and the
+ *     reason are kept next to the movement instead of inside a free-text note.
+ *   - **التسويات**: the two lists above, so an owner can see why every non-sale kilogram left.
+ *
+ * Rules kept on purpose:
+ *   - a count is never allowed to invent stock in a warehouse that does not hold the item, and a
+ *     count of a damaged warehouse is refused like every other manual movement;
+ *   - the same request id is the same operation (a phone retry after a lost response), and a
+ *     different payload with the same id is a conflict;
+ *   - the diff is computed inside the transaction against the locked book quantity, never against
+ *     the number the screen was showing when the counter started typing.
+ */
+
+const id = z.uuid();
+const warehouseId = z.string().trim().min(1).max(64);
+const productId = z.string().trim().min(1).max(64);
+const qty = z.number().finite().nonnegative().max(1_000_000_000);
+const reason = z.string().trim().min(3).max(500);
+
+const countBody = z.object({
+  id,
+  warehouseId,
+  productId,
+  /** What the counter physically found, in the product's own unit. */
+  countedQty: qty,
+  reason,
+}).strict();
+
+const returnBody = z.object({
+  id,
+  warehouseId,
+  productId,
+  /** Only what is actually on the shelf can go back, so this must be positive. */
+  qty: qty,
+  supplier: z.string().trim().min(1).max(200),
+  reason,
+}).strict();
+
+/** Thousandths of a unit, the scale `warehouse_stock` uses. */
+const milli = (value: number) => Math.round(value * 1000);
+
+type Outcome = 'ok' | 'replay' | 'conflict' | 'warehouse' | 'product' | 'damaged' | 'no-stock' | 'short';
+
+export function createStockRouter(store: Store) {
+  const router = Router();
+
+  const isAdmin = (res: any) => res.locals.user.role === 'admin';
+
+  /** The book quantity, or null when this warehouse has never held the item. */
+  const bookOf = (warehouse: string, product: string) => {
+    const row = store.get('SELECT milli_qty AS milliQty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', warehouse, product);
+    return row ? Number(row.milliQty) : null;
+  };
+  const damaged = (warehouse: string) => Boolean(store.get('SELECT 1 FROM damaged_warehouse_v1 WHERE warehouse_id=?', warehouse));
+
+  /**
+   * A stocktake. The movement is the difference only — counting what is already on the book writes
+   * no movement at all, so a warehouse counted a hundred times does not gain a hundred rows.
+   */
+  router.post('/counts', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'الجرد للمكتب فقط.' }); return; }
+    const parsed = countBody.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات الجرد: المخزن والصنف والكمية الفعلية والسبب.' }); return; }
+    const data = parsed.data;
+    const countMilli = milli(data.countedQty);
+    if (Math.abs(data.countedQty * 1000 - countMilli) > 1e-6) { res.status(400).json({ error: 'الكمية تقبل لحد ٣ أرقام بعد العلامة العشرية.' }); return; }
+    if (!Number.isSafeInteger(countMilli)) { res.status(400).json({ error: 'الكمية كبيرة جدًا.' }); return; }
+    const actor = res.locals.user;
+    const request = JSON.stringify(data);
+    let outcome = 'ok' as Outcome;
+    let book = 0, diff = 0;
+    try {
+      store.transaction(() => {
+        const previous = store.get('SELECT actor_id,request_json,book_milli_qty AS book,diff_milli_qty AS diff FROM stocktakes_v1 WHERE id=?', data.id);
+        if (previous) {
+          // The same count, replayed: report the numbers that were recorded, not new ones.
+          outcome = String(previous.actor_id) === actor.id && String(previous.request_json ?? '') === request ? 'replay' : 'conflict';
+          book = Number(previous.book); diff = Number(previous.diff);
+          return;
+        }
+        if (store.get('SELECT 1 FROM cancelled_warehouse_requests_v1 WHERE id=?', data.id)) { outcome = 'conflict'; return; }
+        if (!store.get('SELECT id FROM warehouses WHERE id=?', data.warehouseId)) { outcome = 'warehouse'; return; }
+        if (!store.get('SELECT id FROM products WHERE id=?', data.productId)) { outcome = 'product'; return; }
+        if (damaged(data.warehouseId)) { outcome = 'damaged'; return; }
+        const current = bookOf(data.warehouseId, data.productId);
+        // A stocktake cannot create a balance in a warehouse that never held the item: that is an
+        // opening balance, and it has its own route with its own checks.
+        if (current === null) { outcome = 'no-stock'; return; }
+        book = current;
+        diff = countMilli - current;
+        if (diff !== 0) {
+          const next = current + diff;
+          if (!Number.isSafeInteger(next) || next < 0) { outcome = 'short'; return; }
+          store.run('UPDATE warehouse_stock SET milli_qty=? WHERE warehouse_id=? AND product_id=?', next, data.warehouseId, data.productId);
+          store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?)`,
+            data.id, 'count', data.productId,
+            diff < 0 ? data.warehouseId : null, diff > 0 ? data.warehouseId : null,
+            Math.abs(diff), data.reason, actor.id, actor.name, Date.now());
+        }
+        store.run(`INSERT INTO stocktakes_v1(id,warehouse_id,product_id,count_milli_qty,book_milli_qty,diff_milli_qty,reason,actor_id,actor_name,created_at,request_json)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          data.id, data.warehouseId, data.productId, countMilli, book, diff, data.reason, actor.id, actor.name, Date.now(), request);
+        store.audit(actor.id, 'warehouse.stocktake', {
+          stocktakeId: data.id, warehouseId: data.warehouseId, productId: data.productId,
+          countedQty: data.countedQty, bookQty: book / 1000, diffQty: diff / 1000,
+        });
+      });
+    } catch (error) { throw error; }
+    if (outcome === 'conflict') { res.status(409).json({ error: 'رقم الجرد مستخدم لعملية مختلفة.', code: 'REQUEST_CONFLICT' }); return; }
+    if (outcome === 'warehouse') { res.status(400).json({ error: 'المخزن غير موجود.' }); return; }
+    if (outcome === 'product') { res.status(400).json({ error: 'الصنف غير موجود.' }); return; }
+    if (outcome === 'damaged') { res.status(409).json({ error: 'مخزن التالف للعرض واستقبال مرتجعات الفواتير فقط؛ لا يُجرد ولا يُسوّى يدويًا.', code: 'DAMAGED_READ_ONLY' }); return; }
+    if (outcome === 'no-stock') { res.status(409).json({ error: 'الصنف مالوش رصيد في المخزن ده؛ سجّل رصيد افتتاحي بدل الجرد.', code: 'STOCK_NOT_INITIALIZED' }); return; }
+    if (outcome === 'short') { res.status(409).json({ error: 'لازم الكمية الفعلية تكون صفر أو أكتر.', code: 'INVALID_COUNT' }); return; }
+    res.status(outcome === 'replay' ? 200 : 201).json({
+      ok: true, duplicate: outcome === 'replay', requestId: data.id,
+      stocktake: { id: data.id, bookQty: book / 1000, countedQty: countMilli / 1000, diffQty: diff / 1000 },
+    });
+  });
+
+  /** Goods back to a supplier. This is the only route that reduces stock without a sale. */
+  router.post('/supplier-returns', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'مرتجع المورد للمكتب فقط.' }); return; }
+    const parsed = returnBody.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات مرتجع المورد: المورد والكمية والسبب.' }); return; }
+    const data = parsed.data;
+    const moveMilli = milli(data.qty);
+    if (moveMilli < 1) { res.status(400).json({ error: 'كمية المرتجع لازم تكون أكبر من صفر.' }); return; }
+    if (Math.abs(data.qty * 1000 - moveMilli) > 1e-6) { res.status(400).json({ error: 'الكمية تقبل لحد ٣ أرقام بعد العلامة العشرية.' }); return; }
+    const actor = res.locals.user;
+    const request = JSON.stringify(data);
+    let outcome = 'ok' as Outcome;
+    let remaining = 0;
+    try {
+      store.transaction(() => {
+        const previous = store.get('SELECT actor_id,request_json FROM supplier_returns_v1 WHERE id=?', data.id);
+        if (previous) {
+          outcome = String(previous.actor_id) === actor.id && String(previous.request_json ?? '') === request ? 'replay' : 'conflict';
+          return;
+        }
+        if (store.get('SELECT 1 FROM cancelled_warehouse_requests_v1 WHERE id=?', data.id)) { outcome = 'conflict'; return; }
+        if (!store.get('SELECT id FROM warehouses WHERE id=?', data.warehouseId)) { outcome = 'warehouse'; return; }
+        if (!store.get('SELECT id FROM products WHERE id=?', data.productId)) { outcome = 'product'; return; }
+        if (damaged(data.warehouseId)) { outcome = 'damaged'; return; }
+        // The UPDATE is the gate: two returns racing for the same last kilogram cannot both win.
+        const result = store.run('UPDATE warehouse_stock SET milli_qty=milli_qty-? WHERE warehouse_id=? AND product_id=? AND milli_qty>=?',
+          moveMilli, data.warehouseId, data.productId, moveMilli);
+        if (!Number((result as any)?.changes)) { outcome = 'short'; return; }
+        remaining = Number(store.get('SELECT milli_qty AS n FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', data.warehouseId, data.productId)?.n ?? 0) / 1000;
+        store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?)`,
+          data.id, 'supplier_return', data.productId, data.warehouseId, null, moveMilli,
+          `${data.supplier} · ${data.reason}`, actor.id, actor.name, Date.now());
+        store.run('INSERT INTO supplier_returns_v1(id,warehouse_id,product_id,milli_qty,supplier,reason,actor_id,actor_name,created_at,request_json) VALUES(?,?,?,?,?,?,?,?,?,?)',
+          data.id, data.warehouseId, data.productId, moveMilli, data.supplier, data.reason, actor.id, actor.name, Date.now(), request);
+        store.audit(actor.id, 'warehouse.supplier_return', {
+          returnId: data.id, warehouseId: data.warehouseId, productId: data.productId, qty: data.qty, supplier: data.supplier,
+        });
+      });
+    } catch (error) { throw error; }
+    if (outcome === 'conflict') { res.status(409).json({ error: 'رقم المرتجع مستخدم لعملية مختلفة.', code: 'REQUEST_CONFLICT' }); return; }
+    if (outcome === 'warehouse') { res.status(400).json({ error: 'المخزن غير موجود.' }); return; }
+    if (outcome === 'product') { res.status(400).json({ error: 'الصنف غير موجود.' }); return; }
+    if (outcome === 'damaged') { res.status(409).json({ error: 'مخزن التالف للعرض واستقبال مرتجعات الفواتير فقط.', code: 'DAMAGED_READ_ONLY' }); return; }
+    if (outcome === 'short') { res.status(409).json({ error: 'الكمية المطلوبة أكبر من الرصيد المتاح في المخزن. راجع الرصيد قبل الإرجاع.', code: 'INSUFFICIENT_STOCK' }); return; }
+    res.status(outcome === 'replay' ? 200 : 201).json({ ok: true, duplicate: outcome === 'replay', requestId: data.id, remainingQty: remaining });
+  });
+
+  /** The correction history: every count and every supplier return, newest first. */
+  router.get('/settlements', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'التسويات للمكتب فقط.' }); return; }
+    const warehouse = typeof req.query.warehouseId === 'string' && req.query.warehouseId ? req.query.warehouseId : undefined;
+    const limit = Math.min(200, Math.max(1, Math.floor(Number(req.query.limit) || 100)));
+    const where = warehouse ? 'WHERE s.warehouse_id=?' : '';
+    const counts = store.all(`SELECT s.id,s.warehouse_id AS warehouseId,w.name AS warehouseName,p.name AS productName,p.unit,p.unit_size AS unitSize,
+      s.count_milli_qty AS countQty,s.book_milli_qty AS bookQty,s.diff_milli_qty AS diffQty,s.reason,s.actor_name AS actorName,s.created_at AS createdAt
+      FROM stocktakes_v1 s JOIN warehouses w ON w.id=s.warehouse_id JOIN products p ON p.id=s.product_id
+      ${where} ORDER BY s.created_at DESC,s.rowid DESC LIMIT ?`, ...(warehouse ? [warehouse, limit] : [limit]));
+    const returns = store.all(`SELECT r.id,r.warehouse_id AS warehouseId,w.name AS warehouseName,p.name AS productName,p.unit,p.unit_size AS unitSize,
+      r.milli_qty AS qty,r.supplier,r.reason,r.actor_name AS actorName,r.created_at AS createdAt
+      FROM supplier_returns_v1 r JOIN warehouses w ON w.id=r.warehouse_id JOIN products p ON p.id=r.product_id
+      ${warehouse ? 'WHERE r.warehouse_id=?' : ''} ORDER BY r.created_at DESC,r.rowid DESC LIMIT ?`, ...(warehouse ? [warehouse, limit] : [limit]));
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      counts: counts.map((row: any) => ({
+        ...row,
+        countQty: Number(row.countQty) / 1000, bookQty: Number(row.bookQty) / 1000, diffQty: Number(row.diffQty) / 1000,
+      })),
+      returns: returns.map((row: any) => ({ ...row, qty: Number(row.qty) / 1000 })),
+    });
+  });
+
+  return router;
+}
