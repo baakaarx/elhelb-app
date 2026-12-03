@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import type { Store } from './db.js';
+import { assertPaymentAllowed } from './paymentCeiling.js';
 
 /**
  * «الفلوس اللي المهندس قبضها في الميدان».
@@ -31,7 +32,10 @@ const money = z.number().finite().positive().max(1_000_000_000);
 
 const createBody = z.object({
   id: z.uuid(),
-  customerId: z.uuid(),
+  // Not `z.uuid()`: the sales routes accept any non-empty text as a customer id, and a business that
+  // has been running for years has ids that predate the uuid helper. A stricter parser here would
+  // refuse a rep's collection against a perfectly valid old customer, for no reason the rep can fix.
+  customerId: z.string().trim().min(1).max(64),
   amount: money,
   note: z.string().trim().max(500).default(''),
   /**
@@ -158,8 +162,10 @@ export function createFieldCollectionsRouter(store: Store) {
     const { decision, reason, method } = parsed.data;
     if (decision === 'reject' && reason.length < 3) { res.status(400).json({ error: 'اكتب سبب الرفض عشان المهندس يعرف.', code: 'REASON_REQUIRED' }); return; }
     const id = String(req.params.id), actor = res.locals.user;
-    type State = 'ok' | 'missing' | 'decided' | 'conflict';
+    type State = 'ok' | 'missing' | 'decided' | 'conflict' | 'over_ceiling';
     let state = 'ok' as State;
+    // Set only when the amount is refused: the officer needs the number to know what to ask for.
+    let ceiling = 0;
     try {
       store.transaction(() => {
         const record = store.get('SELECT id,customer_id AS customerId,rep_id AS repId,amount_piasters AS amount,status,decided_by AS decidedBy FROM field_collections_v1 WHERE id=?', id);
@@ -185,6 +191,11 @@ export function createFieldCollectionsRouter(store: Store) {
         const customer = store.get('SELECT id,active FROM customers WHERE id=?', record.customerId);
         if (!customer || Number(customer.active) !== 1) { state = 'conflict'; return; }
         if (store.get('SELECT 1 FROM office_receipts_v1 WHERE id=?', id)) { state = 'conflict'; return; }
+        // The money is typed by the engineer and approved by the office, so the ceiling that guards
+        // the office's own receipt route has to guard this one too — otherwise a zero-debt customer
+        // becomes a credit balance through the field, which is the exact defect the ceiling was for.
+        const allowed = assertPaymentAllowed(store, record.customerId, Number(record.amount), true);
+        if (!allowed.ok) { state = 'over_ceiling'; ceiling = allowed.ceilingPounds; return; }
         store.run(`INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at,method)
           VALUES(?,?,?,?,?,?,?,?)`, id, record.customerId, Number(record.amount), actor.id, actor.name,
           JSON.stringify({ source: 'field-collection', collectionId: id, approvedBy: actor.id }), now, method ?? null);
@@ -199,6 +210,13 @@ export function createFieldCollectionsRouter(store: Store) {
     if (state === 'missing') { res.status(404).json({ error: 'طلب التحصيل غير موجود.' }); return; }
     if (state === 'decided') { res.status(409).json({ error: 'الطلب ده اتقرر قبل كده بقرار مختلف.', code: 'ALREADY_DECIDED' }); return; }
     if (state === 'conflict') { res.status(409).json({ error: 'تعذر تأكيد التحصيل: العميل موقوف أو فيه دفعة بنفس المعرّف. راجع المكتب.', code: 'CONFLICT' }); return; }
+    if (state === 'over_ceiling') {
+      res.status(409).json({
+        error: `المبلغ ده أكبر من المسموح للعميل: أقصى مبلغ ${ceiling.toLocaleString('ar-EG')} جنيه (مديونيته + طلبياته غير المفوترة + العربون المسموح). راجع المبلغ مع المهندس.`,
+        code: 'PAYMENT_OVER_CEILING', ceiling,
+      });
+      return;
+    }
     res.json({ ok: true, collection: shape(row(id)), receiptId: decision === 'approve' ? id : null });
   });
 

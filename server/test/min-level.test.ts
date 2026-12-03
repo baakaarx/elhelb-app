@@ -39,7 +39,18 @@ test('the reorder point belongs to the item, and an unset one keeps the old defa
   assert.equal(sackRow.minQty, 50);
   assert.equal(sackRow.qty, 20);
 
+  // Editing anything else must not clear the limit.
+  //
+  // `product()` projects `min_milli_qty AS minMilli`, so the row handed to the edit handler has no
+  // `min_milli_qty` key. Reading that name gave `undefined` every time, and `undefined` reached the
+  // UPDATE — so renaming an item silently wiped the low-stock number its owner had chosen. Every
+  // test that only ever sent `minQty` could not see it.
+  assert.equal((await client.patch(`/api/warehouse/products/${sack}`).set(auth).send({ name: 'يوريا شيكارة ٥٠' })).status, 200);
+  const afterRename = (await low()).find(row => row.productName === 'يوريا شيكارة ٥٠');
+  assert.ok(afterRename, 'the item is still watched after a rename');
+  assert.equal(afterRename.minQty, 50, 'and the limit its owner chose survived');
+
   // Clearing it returns the item to the shared default.
   await client.patch(`/api/warehouse/products/${bottle}`).set(auth).send({ minQty: null });
-  assert.deepEqual((await low()).map(row => row.productName), ['يوريا شيكارة']);
+  assert.deepEqual((await low()).map(row => row.productName), ['يوريا شيكارة ٥٠']);
 });

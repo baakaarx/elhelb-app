@@ -753,10 +753,10 @@ async function freshRep(label: string) {
 }
 
 test('TRUST_PROXY trusts only a local proxy unless configured otherwise', () => {
-  // One hop, not `loopback`: a production server is reached through a proxy that terminates TLS,
-  // and that proxy is not on the loopback address — so `loopback` left `req.secure` false and the
-  // session cookie went out without `Secure` over an HTTPS connection.
-  assert.equal(readTrustProxy(undefined, true), 1);
+  // `loopback`, not a hop count. Trusting a forwarding header is only safe when the request came
+  // from the proxy; the server listens on 0.0.0.0, so a directly reachable port would let anyone
+  // forge X-Forwarded-For — skipping the per-IP login limit and poisoning the audit log.
+  assert.equal(readTrustProxy(undefined, true), 'loopback');
   assert.equal(readTrustProxy(undefined, false), false);
   assert.equal(readTrustProxy('1', true), 1);
   assert.equal(readTrustProxy('false', true), false);

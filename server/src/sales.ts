@@ -8,6 +8,7 @@ import { XLSX_CONTENT_TYPE } from './xlsx.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 import { officeToday } from './businessDate.js';
+import { assertPaymentAllowed } from './paymentCeiling.js';
 import { lotsFor, takeFromLot } from './stockLots.js';
 
 const id = z.uuid();
@@ -109,7 +110,6 @@ const bodyEntry = z.object({id,customerId:entityId,amount:money,method:z.enum(PA
  * office may want to revisit — and because the refusal names it, so the person who typed 50000 by
  * mistake sees what the machine expected.
  */
-const ADVANCE_ALLOWANCE_PIASTERS = 1_000_000;
 
 /**
  * A debt correction names the amount it changes, in piasters, signed: a typo of 5000 that should
@@ -477,6 +477,22 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
     res.json({ok:true,state,requestId});
   });
+  // A cancelled debt correction must not land after the office gave up waiting for it.
+  router.post('/corrections/opening/settle-rejection',(req,res)=>{
+    const parsed=z.object({id:z.uuid()}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'معرّف التصحيح غير صحيح.'});return;}
+    const requestId=parsed.data.id,actor=res.locals.user;
+    let state:'recorded'|'cancelled'='cancelled';
+    try{store.transaction(()=>{
+      if(store.get('SELECT 1 FROM office_debt_corrections_v1 WHERE id=?',requestId)){state='recorded';return;}
+      const guard=store.get('SELECT actor_id FROM cancelled_debt_corrections_v1 WHERE id=?',requestId);
+      if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
+      store.run('INSERT INTO cancelled_debt_corrections_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
+      store.audit(actor.id,'sales.debt_correction_cancelled',{correctionId:requestId});
+    });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
+    res.json({ok:true,state,requestId});
+  });
+
   router.post('/corrections/opening/:customerId',(req,res)=>{
     const customerId=String(req.params.customerId), parsed=openingCorrectionBody.safeParse(req.body);
     if(!parsed.success){res.status(400).json({error:'راجع بيانات تصحيح المديونية وسببه.'});return;}
@@ -503,21 +519,6 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       if(errors[code]){res.status(409).json({error:errors[code],code});return;}throw e;}
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
-  });
-  // A cancelled debt correction must not land after the office gave up waiting for it.
-  router.post('/corrections/opening/settle-rejection',(req,res)=>{
-    const parsed=z.object({id:z.uuid()}).strict().safeParse(req.body);
-    if(!parsed.success){res.status(400).json({error:'معرّف التصحيح غير صحيح.'});return;}
-    const requestId=parsed.data.id,actor=res.locals.user;
-    let state:'recorded'|'cancelled'='cancelled';
-    try{store.transaction(()=>{
-      if(store.get('SELECT 1 FROM office_debt_corrections_v1 WHERE id=?',requestId)){state='recorded';return;}
-      const guard=store.get('SELECT actor_id FROM cancelled_debt_corrections_v1 WHERE id=?',requestId);
-      if(guard){if(guard.actor_id!==actor.id)throw Error('REQUEST_CONFLICT');return;}
-      store.run('INSERT INTO cancelled_debt_corrections_v1(id,actor_id,created_at) VALUES(?,?,?)',requestId,actor.id,Date.now());
-      store.audit(actor.id,'sales.debt_correction_cancelled',{correctionId:requestId});
-    });}catch(e){if((e as Error).message==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لحساب آخر؛ راجع المسؤول.',code:'REQUEST_CONFLICT'});return;}throw e;}
-    res.json({ok:true,state,requestId});
   });
   router.post('/corrections/:type/:targetId',(req,res)=>{
     const type=String(req.params.type),targetId=String(req.params.targetId), parsed=correctionBody.safeParse(req.body);
@@ -766,18 +767,9 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       // sent him and nobody has billed, plus a generous allowance for the order he is about to place.
       // Above that the figure is a typo: a «٥٠٠٠» on a «٥٠» order would sit in his statement as a
       // credit that never existed, and nobody notices until the next statement.
-      if(data.advance===true){
-        const owed = Math.max(0, balance(data.customerId));
-        // `orders.total` is in pounds (the catalogue's money columns are piasters; this one predates
-        // them), so it is converted rather than mixed into a piaster sum.
-        const unbilledPounds = Number(store.get(`SELECT COALESCE(SUM(o.total),0) AS total FROM orders o
-          WHERE o.customer_id=? AND o.status IN ('sent','priced')
-            AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)`, data.customerId)?.total || 0);
-        const unbilled = Math.round(unbilledPounds * 100);
-        if(cents(data.amount) > owed + unbilled + ADVANCE_ALLOWANCE_PIASTERS) {
-          throw Object.assign(new Error('ADVANCE_TOO_BIG'), { ceiling: (owed + unbilled + ADVANCE_ALLOWANCE_PIASTERS) / 100 });
-        }
-      }
+      // The same rule the field-collection approval uses: one definition, two callers.
+      const allowed = assertPaymentAllowed(store, data.customerId, cents(data.amount), data.advance === true);
+      if (!allowed.ok) throw Object.assign(new Error('ADVANCE_TOO_BIG'), { ceiling: allowed.ceilingPounds });
       store.run('INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at,method) VALUES(?,?,?,?,?,?,?,?)',data.id,data.customerId,cents(data.amount),actor.id,actor.name,request,Date.now(),data.method??null);
       store.audit(actor.id,'sales.receipt',{receiptId:data.id,customerId:data.customerId,...(data.method?{method:data.method}:{}),...(data.advance?{advance:true}:{})});
     });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الدفعة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء دفعة أخرى.',code:'REQUEST_CANCELLED'});return;}if(code==='ADVANCE_TOO_BIG'){const ceiling=(e as Error & {ceiling?:number}).ceiling;
