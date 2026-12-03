@@ -878,6 +878,21 @@ export function createApp(overrides: Partial<Config> = {}) {
   });
 
   app.get('/api/overview', adminOnly, (_req, res) => res.json(overview()));
+  /*
+   * Where the disk went. A receipt photo is up to 400 KB and lives in `field_collections_v1`, so the
+   * database and every backup of it grow with the field work. This is not a defect to fix — it is a
+   * curve an operator should see before a disk fills, rather than discover from a failed write.
+   */
+  app.get('/api/storage', adminOnly, (_req, res) => {
+    const usage = store.storage();
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      bytes: usage.bytes, freeBytes: usage.freeBytes, megabytes: Math.round(usage.bytes / 1024 / 1024 * 10) / 10,
+      // The tables worth watching, largest first, capped so the response stays readable.
+      tables: usage.tables.slice(0, 20),
+      receiptsBytes: Number(store.get("SELECT COALESCE(SUM(LENGTH(receipt_image)),0) AS b FROM field_collections_v1")?.b ?? 0),
+    });
+  });
   app.get('/api/reps', adminOnly, (_req, res) => res.json({ reps: overview().reps }));
   app.post('/api/reps', adminOnly, (req, res) => {
     const parsed = newRep.safeParse(req.body);

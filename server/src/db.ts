@@ -233,6 +233,19 @@ export class Store {
         consumed_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS oauth_consumed_tokens_v1_age ON oauth_consumed_tokens_v1(issued_at);
+      -- Stock that was on the shelf before anyone recorded deliveries can be given a batch name. The
+      -- row records that decision, so a retried request is the same assignment and never a second one.
+      CREATE TABLE IF NOT EXISTS stock_lot_assignments_v1 (
+        id TEXT PRIMARY KEY,
+        warehouse_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        lot_id TEXT NOT NULL,
+        milli_qty INTEGER NOT NULL,
+        actor_id TEXT NOT NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS stock_lot_assignments_lot ON stock_lot_assignments_v1(lot_id);
       CREATE TABLE IF NOT EXISTS stock_lots_v1 (
         id TEXT PRIMARY KEY,
         warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
@@ -1025,6 +1038,31 @@ export class Store {
    * letting callers build the statement themselves. Every caller feeds it a name read from
    * `sqlite_master`, never from a request, and the quoting is the second belt.
    */
+  /**
+   * How much room the data takes, and where it went.
+   *
+   * A receipt photo is up to 400 KB and lives in a column, so the database grows by megabytes per
+   * week of field work — and the backup grows with it. Nothing here is a defect; the point is that an
+   * operator can see the curve before a disk fills, instead of finding out from a failed write.
+   *
+   * `page_count * page_size` is the file's real size, including free pages a VACUUM would reclaim, so
+   * the free figure is reported separately rather than subtracted silently.
+   */
+  storage(): { bytes: number; freeBytes: number; tables: Array<{ table: string; rows: number }> } {
+    const pageCount = Number(this.get('PRAGMA page_count')?.page_count ?? 0);
+    const pageSize = Number(this.get('PRAGMA page_size')?.page_size ?? 0);
+    const freePages = Number(this.get('PRAGMA freelist_count')?.freelist_count ?? 0);
+    const names = this.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name") as Array<{ name: string }>;
+    const tables: Array<{ table: string; rows: number }> = [];
+    for (const { name } of names) {
+      // Counting is exact and cheap for the sizes this database reaches; an estimate would hide the
+      // table that is actually growing.
+      const quoted = `"${name.replace(/"/g, '""')}"`;
+      tables.push({ table: name, rows: Number(this.get(`SELECT COUNT(*) AS c FROM ${quoted}`)?.c ?? 0) });
+    }
+    return { bytes: pageCount * pageSize, freeBytes: freePages * pageSize, tables: tables.sort((a, b) => b.rows - a.rows) };
+  }
+
   referencedBy(parent: string): Array<{ table: string; column: string }> {
     const tables = this.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'") as Array<{ name: string }>;
     const found: Array<{ table: string; column: string }> = [];

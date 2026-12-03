@@ -124,6 +124,90 @@ export function createStockLotsRouter(store: Store, timezone: string) {
   });
 
   /** The lots on the shelf, optionally for one warehouse or item, with what is left in each. */
+  /**
+   * Give a batch a name for stock that was already on the shelf.
+   *
+   * The opening balance is entered before anyone records deliveries, so it has no batch — and a sale
+   * that asks the batches to cover it is refused with LOT_SHORT even when the shelf plainly holds the
+   * goods. The office can now say «these 40 sacks are batch B-2026-03» and the batches stop lying.
+   *
+   * This never moves stock: it only says which delivery the existing shelf stock came from, so the
+   * amount is capped by the unbatched remainder — the shelf minus what the batches already claim.
+   */
+  router.post('/lots/assign', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
+    const parsed = z.object({
+      id: z.uuid(),
+      warehouseId: z.string().trim().min(1).max(64),
+      productId: z.string().trim().min(1).max(64),
+      /** An existing batch, or a new one with `batch` and `expiresOn` for an opening balance. */
+      lotId: z.string().trim().min(1).max(64).optional(),
+      batch: z.string().trim().min(1).max(120).optional(),
+      expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+      qty: z.number().finite().positive().max(1_000_000_000),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات الإسناد: المخزن والصنف والكمية، ومعها تشغيلة قائمة أو رقم وتاريخ تشغيلة جديدة.' }); return; }
+    const data = parsed.data, amount = milli(data.qty), actor = res.locals.user;
+    if (amount < 1) { res.status(400).json({ error: 'الكمية لازم تكون أكبر من صفر.' }); return; }
+    if (Math.abs(data.qty * 1000 - amount) > 1e-6) { res.status(400).json({ error: 'الكمية تقبل لحد ٣ أرقام بعد العلامة العشرية.' }); return; }
+    if (!data.lotId && !data.batch) { res.status(400).json({ error: 'اختار تشغيلة قائمة، أو اكتب رقم تشغيلة وتاريخها.' }); return; }
+    type AssignOutcome = 'ok' | 'replay' | 'conflict' | 'warehouse' | 'product' | 'lot' | 'over';
+    // Returned from the transaction rather than assigned to a captured `let`: TypeScript then knows
+    // the value can be any of these, and the branches below are reachable.
+    // `store.transaction` returns nothing, so the outcome travels in a holder the transaction writes
+    // and the branches below read. Typed as the union so every case is visible to the checker.
+    const result: { value: AssignOutcome } = { value: 'ok' };
+    try {
+      store.transaction(() => {
+        // Idempotent on the request id: a phone retrying after a lost response is the same assignment.
+        const previous = store.get('SELECT warehouse_id AS w,product_id AS p,milli_qty AS q FROM stock_lot_assignments_v1 WHERE id=?', data.id);
+        if (previous) {
+          result.value = String(previous.w) === data.warehouseId && String(previous.p) === data.productId && Number(previous.q) === amount ? 'replay' : 'conflict';
+          return;
+        }
+        if (!store.get('SELECT id FROM warehouses WHERE id=?', data.warehouseId)) { result.value = 'warehouse'; return; }
+        if (!store.get('SELECT id FROM products WHERE id=?', data.productId)) { result.value = 'product'; return; }
+        const shelf = Number(store.get('SELECT milli_qty AS n FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', data.warehouseId, data.productId)?.n ?? 0);
+        const claimed = lotsFor(store, data.warehouseId, data.productId).reduce((sum, lot) => sum + lot.left, 0);
+        // Only the part of the shelf no batch accounts for can be given a batch.
+        if (amount > shelf - claimed) { result.value = 'over'; return; }
+        let lotId = data.lotId;
+        if (lotId) {
+          if (!store.get('SELECT 1 FROM stock_lots_v1 WHERE id=? AND warehouse_id=? AND product_id=?', lotId, data.warehouseId, data.productId)) { result.value = 'lot'; return; }
+        } else {
+          if (data.expiresOn && !Number.isFinite(Date.parse(`${data.expiresOn}T00:00:00Z`))) { result.value = 'lot'; return; }
+          lotId = randomUUID();
+          // A delivery recorded now, with the quantity the assignment names; the stock itself already
+          // exists, which is why no inventory movement is written.
+          // `movement_id` stays null on purpose: no goods moved. The row is a name for stock that was
+          // already on the shelf, and its quantity is set by the assignment below.
+          store.run(`INSERT INTO stock_lots_v1(id,warehouse_id,product_id,batch,expires_on,milli_qty,movement_id,created_at)
+            VALUES(?,?,?,?,?,?,?,?)`, lotId, data.warehouseId, data.productId, data.batch, data.expiresOn ?? null, 0, null, Date.now());
+        }
+        store.run('INSERT INTO stock_lot_assignments_v1(id,warehouse_id,product_id,lot_id,milli_qty,actor_id,actor_name,created_at) VALUES(?,?,?,?,?,?,?,?)',
+          data.id, data.warehouseId, data.productId, lotId, amount, actor.id, actor.name, Date.now());
+        // The lot's own quantity is raised by the assignment; `left` is what the shelf thinks it holds.
+        store.run('UPDATE stock_lots_v1 SET milli_qty=milli_qty+? WHERE id=?', amount, lotId);
+        store.audit(actor.id, 'stock.lot_assigned', { assignmentId: data.id, lotId, warehouseId: data.warehouseId, productId: data.productId, qty: data.qty });
+      });
+    } catch (error) { console.error('[stock] lot assignment failed', error); throw error; }
+    const outcome = result.value;
+    if (outcome === 'conflict') { res.status(409).json({ error: 'رقم العملية مستخدم لبيانات مختلفة.', code: 'REQUEST_CONFLICT' }); return; }
+    if (outcome === 'warehouse') { res.status(404).json({ error: 'المخزن غير موجود.' }); return; }
+    if (outcome === 'product') { res.status(404).json({ error: 'الصنف غير موجود.' }); return; }
+    if (outcome === 'lot') { res.status(404).json({ error: 'التشغيلة دي مش موجودة في المخزن ده لنفس الصنف.' }); return; }
+    if (outcome === 'over') {
+      const shelf = Number(store.get('SELECT milli_qty AS n FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', data.warehouseId, data.productId)?.n ?? 0);
+      const claimed = lotsFor(store, data.warehouseId, data.productId).reduce((sum, lot) => sum + lot.left, 0);
+      res.status(409).json({
+        error: 'الكمية أكبر من الرصيد اللي لسه من غير تشغيلة في المخزن ده.',
+        code: 'ASSIGNMENT_OVER_UNBATCHED', unbatched: (shelf - claimed) / 1000,
+      });
+      return;
+    }
+    res.status(outcome === 'replay' ? 200 : 201).json({ ok: true, duplicate: outcome === 'replay', requestId: data.id, lots: lotsFor(store, data.warehouseId, data.productId).map(lot => ({ id: lot.id, batch: lot.batch, expiresOn: lot.expiresOn, qty: lot.left / 1000 })) });
+  });
+
   router.get('/lots', (req, res) => {
     if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
     const where: string[] = [];

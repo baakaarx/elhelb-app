@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { capLotsToShelf, shrinkLotsTo } from './stockLots.js';
+import { capLotsToShelf, shrinkLotsTo, takeFromLot } from './stockLots.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 
@@ -49,12 +49,21 @@ const returnBody = z.object({
   qty: qty,
   supplier: z.string().trim().min(1).max(200),
   reason,
+  /**
+   * Which batch went back, when the storekeeper knows.
+   *
+   * Without it the shortfall is removed from the batches the way a sale removes it — earliest expiry
+   * first — which is a guess. A supplier return is not a guess: the person is holding the crate, and
+   * a recall needs to know exactly which delivery left. Naming the batch keeps the history true and
+   * refuses the return outright if that batch cannot cover it.
+   */
+  lotId: z.string().trim().min(1).max(64).nullish(),
 }).strict();
 
 /** Thousandths of a unit, the scale `warehouse_stock` uses. */
 const milli = (value: number) => Math.round(value * 1000);
 
-type Outcome = 'ok' | 'replay' | 'conflict' | 'warehouse' | 'product' | 'damaged' | 'no-stock' | 'short';
+type Outcome = 'ok' | 'replay' | 'conflict' | 'warehouse' | 'product' | 'damaged' | 'no-stock' | 'short' | 'lot_short';
 
 export function createStockRouter(store: Store) {
   const router = Router();
@@ -165,8 +174,17 @@ export function createStockRouter(store: Store) {
         const result = store.run('UPDATE warehouse_stock SET milli_qty=milli_qty-? WHERE warehouse_id=? AND product_id=? AND milli_qty>=?',
           moveMilli, data.warehouseId, data.productId, moveMilli);
         if (!Number((result as any)?.changes)) { outcome = 'short'; return; }
-        // The shelf fell without saying which batch left, so the batches are capped to it. Skipping
-        // this is what leaves a returned lot «still there» and refuses every later sale LOT_EXPIRED.
+        if (data.lotId) {
+          // A named batch: it must actually hold what is going back, and it is the only one touched.
+          // Refuse inside the transaction: throwing rolls back the stock update and the movement, so
+          // a named batch that cannot cover the return leaves nothing behind. The `LOT_SHORT` throw is
+          // caught below and turned into a 409 rather than escaping as a server fault.
+          if (!takeFromLot(store, data.id, data.lotId, moveMilli)) { outcome = 'lot_short'; throw new Error('LOT_SHORT'); }
+        }
+        // Whatever is left, the batches may never claim more than the shelf. Without a named batch
+        // this is what shortens them; with one it also catches the case where the named batch was not
+        // the only thing that had gone missing. Skipping this is what leaves a returned lot «still
+        // there» and refuses every later sale LOT_EXPIRED.
         capLotsToShelf(store, data.warehouseId, data.productId, data.id);
         remaining = Number(store.get('SELECT milli_qty AS n FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', data.warehouseId, data.productId)?.n ?? 0) / 1000;
         store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at)
@@ -179,12 +197,16 @@ export function createStockRouter(store: Store) {
           returnId: data.id, warehouseId: data.warehouseId, productId: data.productId, qty: data.qty, supplier: data.supplier,
         });
       });
-    } catch (error) { throw error; }
+    } catch (error) {
+      if ((error as Error).message === 'LOT_SHORT') { outcome = 'lot_short'; }
+      else throw error;
+    }
     if (outcome === 'conflict') { res.status(409).json({ error: 'رقم المرتجع مستخدم لعملية مختلفة.', code: 'REQUEST_CONFLICT' }); return; }
     if (outcome === 'warehouse') { res.status(400).json({ error: 'المخزن غير موجود.' }); return; }
     if (outcome === 'product') { res.status(400).json({ error: 'الصنف غير موجود.' }); return; }
     if (outcome === 'damaged') { res.status(409).json({ error: 'مخزن التالف للعرض واستقبال مرتجعات الفواتير فقط.', code: 'DAMAGED_READ_ONLY' }); return; }
     if (outcome === 'short') { res.status(409).json({ error: 'الكمية المطلوبة أكبر من الرصيد المتاح في المخزن. راجع الرصيد قبل الإرجاع.', code: 'INSUFFICIENT_STOCK' }); return; }
+    if (outcome === 'lot_short') { res.status(409).json({ error: 'التشغيلة اللي اخترتها مفيهاش الكمية دي. راجع التشغيلة أو سيبها فاضية والنظام هياخد الأقدم أولًا.', code: 'LOT_SHORT' }); return; }
     res.status(outcome === 'replay' ? 200 : 201).json({ ok: true, duplicate: outcome === 'replay', requestId: data.id, remainingQty: remaining });
   });
 
