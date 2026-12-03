@@ -32,11 +32,14 @@ export const DEFAULT_IDLE_REASON_MINUTES = 60;
  */
 export function readTrustProxy(raw: string | undefined, production: boolean): string | number | boolean {
   const value = (raw ?? '').trim();
-  // Production sits behind a proxy by definition — that is what terminates TLS for it. `loopback`
-  // was the wrong default for every one of those deployments: the proxy's address is not a loopback,
-  // so `req.secure` stayed false and the session cookie was issued without `Secure` over HTTPS. One
-  // hop is the honest default, and an operator with more overrides it explicitly.
-  if (!value) return production ? 1 : false;
+  // `loopback` — and it stays that way. Trusting a forwarding header is only safe when the request
+  // actually came from the proxy. The default bind address is 0.0.0.0, so if the port is ever
+  // reachable directly (a Docker publish that is too wide, a firewall rule that slipped), a
+  // client-supplied `X-Forwarded-For` would become `req.ip` — skipping the per-IP login limit and
+  // forging the address in the audit log. An operator behind Caddy on the same host gets `loopback`
+  // for free and can close the question entirely with `HOST=127.0.0.1`; one behind a proxy elsewhere
+  // sets TRUST_PROXY explicitly, having decided that the port is not reachable.
+  if (!value) return production ? 'loopback' : false;
   if (value === 'true') return true;
   if (value === 'false') return false;
   if (/^\d+$/.test(value)) return Number(value);
@@ -45,6 +48,12 @@ export function readTrustProxy(raw: string | undefined, production: boolean): st
 
 export interface Config {
   port: number;
+  /**
+   * The address the server binds to. `0.0.0.0` is the right default for a container and for any
+   * deployment where the proxy is on another address; a host with Caddy on the same machine sets
+   * `HOST=127.0.0.1` so the port is not reachable from outside the box at all.
+   */
+  host: string;
   production: boolean;
   dbPath: string;
   retentionDays: number;
@@ -126,6 +135,7 @@ export function readConfig(): Config {
   }
   return {
     port: Number(process.env.PORT || 3000),
+    host: String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0',
     production,
     dbPath: process.env.DB_PATH || fileURLToPath(new URL('../data/mandoub.db', import.meta.url)),
     retentionDays,

@@ -20,8 +20,11 @@ if (existsSync(dashboard)) {
 } else {
   instance.app.get('/', (_req, res) => res.type('html').send('<html lang="ar" dir="rtl"><body><h1>الهلب API</h1><p>شغّل لوحة التحكم من مجلد dashboard، أو نفّذ npm run build.</p></body></html>'));
 }
-instance.httpServer.listen(instance.config.port, '0.0.0.0', () => {
-  console.log(`Elhelb engineer server is listening on 0.0.0.0:${instance.config.port}`);
+// `HOST` exists so a deployment can close the port to everything but the local proxy. Binding to
+// 0.0.0.0 and relying on `trust proxy = loopback` is only safe while the port cannot be reached
+// directly — an operator who cannot promise that sets HOST=127.0.0.1 and the question goes away.
+instance.httpServer.listen(instance.config.port, instance.config.host, () => {
+  console.log(`Elhelb engineer server is listening on ${instance.config.host}:${instance.config.port}`);
   // The manager address comes from ADMIN_EMAIL; never print the password.
   console.log(`Manager account: ${instance.config.adminEmail}`);
 });

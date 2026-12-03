@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Store } from './db.js';
 import { hashPassword, verifyPassword } from './auth.js';
 import { MIN_ADMIN_PASSWORD_LENGTH } from './config.js';
+import { capLotsToShelf } from './stockLots.js';
 
 const name = z.string().trim().min(2).max(120);
 const id = z.string().trim().min(1).max(64);
@@ -94,7 +95,9 @@ export function createWarehouseRouter(store: Store) {
       // null clears it back to the shared default.
       // A row read before the column existed comes back `undefined`, which SQLite refuses to bind;
       // the two are the same meaning here, so it is normalised to null.
-      const minMilli = p.minQty === undefined ? (locked.min_milli_qty ?? null) : p.minQty === null ? null : Math.round(p.minQty * 1000);
+      // `product()` projects `min_milli_qty AS minMilli`, so the row has no `min_milli_qty` key at
+      // all: reading it always gave undefined and any edit silently wiped the low-stock limit.
+      const minMilli = p.minQty === undefined ? (locked.minMilli ?? null) : p.minQty === null ? null : Math.round(p.minQty * 1000);
       store.run('UPDATE products SET name=?,category=?,unit=?,unit_size=?,active=?,min_milli_qty=?,updated_at=? WHERE id=?', p.name ?? locked.name, p.category ?? locked.category, lockedUnit, lockedSize, p.active === undefined ? locked.active : Number(p.active), minMilli, Date.now(), current.id);
       store.audit(res.locals.user.id, 'warehouse.product.update', { productId: current.id });
     }); } catch(e) {
@@ -258,6 +261,9 @@ export function createWarehouseRouter(store: Store) {
         if (from) {
           const result = store.run('UPDATE warehouse_stock SET milli_qty=milli_qty-? WHERE warehouse_id=? AND product_id=? AND milli_qty>=?', milli, from, m.productId, milli);
           if (!result.changes) throw new Error('INSUFFICIENT_STOCK');
+          // Only a decrease needs this. A transfer already moves its batches, and an increase has
+          // nothing to cap; anything else that took stock out left the batches overstated.
+          if (m.kind !== 'transfer') capLotsToShelf(store, from, m.productId, m.id);
         }
         if (to && m.kind !== 'opening' && Number(store.get('SELECT milli_qty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',to,m.productId)!.milli_qty) > Number.MAX_SAFE_INTEGER-milli) throw new Error('STOCK_LIMIT');
         if (to && m.kind !== 'opening') store.run('INSERT INTO warehouse_stock(warehouse_id,product_id,milli_qty) VALUES (?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty', to, m.productId, milli);

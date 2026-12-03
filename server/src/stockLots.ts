@@ -213,7 +213,30 @@ export function takeFromLot(store: Store, saleId: string, lotId: string, milliQt
  * A count above the books adds nothing to any batch: goods that appeared from nowhere have no known
  * delivery, and inventing one would be worse than leaving them as shelf stock without a batch.
  */
-export function shrinkLotsTo(store: Store, warehouseId: string, productId: string, milliQty: number, reason: string): void {
+/**
+ * Bring the batches down to the shelf, whatever caused the shelf to fall.
+ *
+ * A sale takes from the batches itself, so it is already consistent. Everything else that lowers
+ * `warehouse_stock` does not know which batch it removed — a supplier return, a manual write-off, a
+ * stocktake — and the batches stay where they were. That is how a returned expired lot ends up
+ * «still there» on paper: the shelf says zero, the lot still claims its quantity, and every later
+ * sale of that product is refused with LOT_EXPIRED. A stocktake cannot repair it either, because the
+ * shelf is already correct, so the count finds no difference and `shrinkLotsTo` never runs.
+ *
+ * So the rule is stated once, after any decrease: the batches may never claim more than the shelf
+ * holds. Called from a transaction, like every other write here.
+ */
+export function capLotsToShelf(store: Store, warehouseId: string, productId: string, reason: string): number {
+  const shelf = Number(store.get('SELECT milli_qty AS n FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', warehouseId, productId)?.n ?? 0);
+  const lots = lotsFor(store, warehouseId, productId).reduce((sum, lot) => sum + lot.left, 0);
+  // A shelf that is larger than the batches is the other, harmless direction: goods without a known
+  // delivery. Only an excess of batch over shelf is a lie that blocks sales.
+  if (lots <= shelf) return 0;
+  shrinkLotsTo(store, warehouseId, productId, lots - shelf, reason);
+  return lots - shelf;
+}
+
+export function shrinkLotsTo(store: Store, warehouseId: string, productId: string, milliQty: number, takeKey: string): void {
   if (milliQty <= 0) return;
   const lots = store.all(`SELECT l.id,l.expires_on AS expiresOn,
       l.milli_qty - COALESCE((SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=l.id),0) AS left
@@ -225,9 +248,10 @@ export function shrinkLotsTo(store: Store, warehouseId: string, productId: strin
     const available = Number(lot.left);
     if (available <= 0) continue;
     const take = Math.min(available, remaining);
-    // A stocktake is not a sale, so the take is keyed by the count, not by an invoice.
+    // The key is the caller's request id, never a free-text reason: two stocktakes with the same
+    // reason are two different counts, and sharing a key would merge their quantities into one row.
     store.run('INSERT INTO stock_lot_takes_v1(sale_id,lot_id,milli_qty,created_at) VALUES(?,?,?,?) ON CONFLICT(sale_id,lot_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty',
-      `stocktake:${reason}`.slice(0, 120), lot.id, take, Date.now());
+      takeKey.slice(0, 120), lot.id, take, Date.now());
     remaining -= take;
   }
 }

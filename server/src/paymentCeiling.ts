@@ -1,0 +1,66 @@
+import type { Store } from './db.js';
+
+/**
+ * The most a customer may be credited above what he owes.
+ *
+ * A receipt is not an abstract transfer: it settles a debt, or it is a deposit for an order that is
+ * about to be placed. A «٥٠٠٠» typed on a «٥٠» order becomes a credit that never existed, and nobody
+ * notices until the statement. So the ceiling is what he owes, plus what the field has sent him and
+ * nobody has billed, plus an allowance for that deposit.
+ *
+ * The allowance is an environment value because offices differ: a shop that asks for a large deposit
+ * before every order needs a bigger one than a contractor paid monthly. What it cannot be is
+ * unlimited — that is the defect this replaced.
+ */
+export function advanceAllowancePiasters(override?: number): number {
+  // An explicit figure wins, so a caller that already resolved configuration does not have to read
+  // the environment a second time — and a test can state one without changing global state.
+  if (override !== undefined) return override;
+  const text = (process.env.ADVANCE_ALLOWANCE_PIASTERS ?? '').trim();
+  // An unset or blank variable must fall back to the documented default — `Number('')` is 0, and 0 is
+  // itself a valid allowance, so treating the absence as a number silently refused every deposit.
+  if (!/^\d+$/.test(text)) return 1_000_000;
+  const raw = Number(text);
+  return Number.isSafeInteger(raw) ? raw : 1_000_000;
+}
+
+/**
+ * What the customer owes: debts and unpaid invoices, less receipts and corrections.
+ *
+ * Lifted verbatim from the sales router rather than rewritten — two definitions of «what he owes»
+ * would disagree, and the whole point of this module is that both callers share one rule.
+ */
+export function customerBalancePiasters(store: Store, customerId: string): number {
+  return Number(store.get(`SELECT
+    COALESCE((SELECT SUM(amount_piasters) FROM office_debts_v1 WHERE customer_id=?),0)
+    + COALESCE((SELECT SUM(total_piasters-paid_piasters) FROM office_sales_v1 WHERE customer_id=?),0)
+    - COALESCE((SELECT SUM(amount_piasters) FROM office_receipts_v1 WHERE customer_id=?),0)
+    - COALESCE((SELECT SUM(cl.amount_piasters) FROM office_correction_lines_v1 cl JOIN office_corrections_v1 x ON x.id=cl.correction_id JOIN office_sales_v1 s ON s.id=x.sale_id WHERE s.customer_id=?),0)
+    + COALESCE((SELECT SUM(x.cash_piasters) FROM office_sales_v1 s JOIN office_corrections_v1 x ON x.sale_id=s.id WHERE s.customer_id=?),0)
+    + COALESCE((SELECT SUM(x.cash_piasters) FROM office_receipts_v1 r JOIN office_corrections_v1 x ON x.receipt_id=r.id WHERE r.customer_id=?),0)
+    + COALESCE((SELECT SUM(amount_piasters) FROM office_debt_corrections_v1 WHERE customer_id=?),0) AS amount`,
+    customerId, customerId, customerId, customerId, customerId, customerId, customerId)?.amount || 0);
+}
+
+export type PaymentCheck = { ok: true } | { ok: false; ceilingPiasters: number; ceilingPounds: number };
+
+/**
+ * Whether `amountPiasters` may be credited to this customer right now.
+ *
+ * Shared by the office's receipt route and the field-collection approval: the same customer, the same
+ * money, so the same rule. They had separate arithmetic and only one of them had a ceiling at all,
+ * which meant the field could turn a zero-debt customer into a credit balance that the office route
+ * would have refused.
+ */
+export function assertPaymentAllowed(store: Store, customerId: string, amountPiasters: number, isAdvance: boolean): PaymentCheck {
+  // Only a deposit needs headroom. An ordinary receipt settles an invoice that already exists, and
+  // capping it would refuse the payment that clears the debt.
+  if (!isAdvance) return { ok: true };
+  const owed = Math.max(0, customerBalancePiasters(store, customerId));
+  const unbilledPounds = Number(store.get(`SELECT COALESCE(SUM(o.total),0) AS total FROM orders o
+    WHERE o.customer_id=? AND o.status IN ('sent','priced')
+      AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)`, customerId)?.total || 0);
+  const ceiling = Math.round(unbilledPounds * 100) + advanceAllowancePiasters() + owed;
+  if (amountPiasters > ceiling) return { ok: false, ceilingPiasters: ceiling, ceilingPounds: ceiling / 100 };
+  return { ok: true };
+}
