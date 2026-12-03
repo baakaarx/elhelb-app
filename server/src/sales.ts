@@ -8,7 +8,7 @@ import { XLSX_CONTENT_TYPE } from './xlsx.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 import { officeToday } from './businessDate.js';
-import { advanceAllowancePiasters, assertPaymentAllowed, customerBalancePiasters } from './paymentCeiling.js';
+import { assertPaymentAllowed, customerBalancePiasters } from './paymentCeiling.js';
 import { lotsFor, takeFromLot } from './stockLots.js';
 
 const id = z.uuid();
@@ -170,14 +170,15 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     store.run('INSERT INTO damaged_warehouse_v1(singleton,warehouse_id) VALUES(1,?)',warehouseId);
     return warehouseId;
   };
-  const balance = (customerId: string): number => Number(store.get(`SELECT
-    COALESCE((SELECT SUM(amount_piasters) FROM office_debts_v1 WHERE customer_id=?),0)
-    + COALESCE((SELECT SUM(total_piasters-paid_piasters) FROM office_sales_v1 WHERE customer_id=?),0)
-    - COALESCE((SELECT SUM(amount_piasters) FROM office_receipts_v1 WHERE customer_id=?),0)
-    - COALESCE((SELECT SUM(cl.amount_piasters) FROM office_correction_lines_v1 cl JOIN office_corrections_v1 x ON x.id=cl.correction_id JOIN office_sales_v1 s ON s.id=x.sale_id WHERE s.customer_id=?),0)
-    + COALESCE((SELECT SUM(x.cash_piasters) FROM office_sales_v1 s JOIN office_corrections_v1 x ON x.sale_id=s.id WHERE s.customer_id=?),0)
-    + COALESCE((SELECT SUM(x.cash_piasters) FROM office_receipts_v1 r JOIN office_corrections_v1 x ON x.receipt_id=r.id WHERE r.customer_id=?),0)
-    + COALESCE((SELECT SUM(amount_piasters) FROM office_debt_corrections_v1 WHERE customer_id=?),0) AS amount`,customerId,customerId,customerId,customerId,customerId,customerId,customerId)?.amount || 0);
+  /**
+   * «What he owes» — one definition, imported.
+   *
+   * This was a second copy of the same six terms, and `/overview` a third one written as a CTE. A
+   * balance that drifts in one of them prints two different figures on two screens, and the ceiling
+   * would be measuring a number the statement never shows. `paymentCeiling.ts` owns the arithmetic now
+   * and every caller goes through it.
+   */
+  const balance = (customerId: string): number => customerBalancePiasters(store, customerId);
   const duplicate = (table:'office_sales_v1'|'office_receipts_v1'|'office_debts_v1'|'office_corrections_v1'|'office_debt_corrections_v1', entryId:string, payload:string, userId:string) => {
     const old = store.get(`SELECT actor_id,request_json FROM ${table} WHERE id=?`,entryId);
     if (!old) return 0;
@@ -195,7 +196,6 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       LOT_EXPIRED:'فيه كمية منتهية الصلاحية هي اللي هتتخصم؛ اسحب المنتهي من المخزن الأول (جرد أو تالف) قبل البيع.',
       PAID:'المبلغ المدفوع أكبر من إجمالي الفاتورة.', BIG:'إجمالي الفاتورة أكبر من المسموح.',
       OPENING:'المديونية القديمة للعميل اتسجلت قبل كده.', PAYMENT:'الدفعة أكبر من المبلغ المتبقي على العميل.',
-      ADVANCE_TOO_BIG:'العربون أكبر من اللي يستحقه العميل: مديونيته الحالية + طلبياته اللي المكتب لسه ما فاتورهاش. راجع المبلغ.',
     };
     return errors[code] || 'تعذر تسجيل العملية.';
   };
@@ -782,15 +782,20 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       if (data.confirmExcess === true && data.advance === true) {
         // The operator overrode the ceiling. Record what they overrode and by how much, so the
         // decision is attributable instead of invisible.
+        // The ceiling is recomputed through the same function the check used, with the confirmation
+        // off. Rebuilding it here from `balance + allowance` was a second formula that forgot the
+        // unbilled orders: the audit line then reported a ceiling lower than the one the operator was
+        // shown, and the number nobody re-derives is the number that drifts.
+        const check = assertPaymentAllowed(store, data.customerId, cents(data.amount), true, false);
         store.audit(actor.id, 'sales.receipt.excess_confirmed', {
           receiptId: data.id, customerId: data.customerId, amountPiasters: cents(data.amount),
-          ceilingPiasters: Math.max(0, customerBalancePiasters(store, data.customerId)) + advanceAllowancePiasters(),
+          ceilingPiasters: check.ok ? cents(data.amount) : check.ceilingPiasters,
         });
       }
       store.run('INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at,method) VALUES(?,?,?,?,?,?,?,?)',data.id,data.customerId,cents(data.amount),actor.id,actor.name,request,Date.now(),data.method??null);
       store.audit(actor.id,'sales.receipt',{receiptId:data.id,customerId:data.customerId,...(data.method?{method:data.method}:{}),...(data.advance?{advance:true}:{})});
     });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الدفعة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء دفعة أخرى.',code:'REQUEST_CANCELLED'});return;}if(code==='OVER_CEILING'){const ceiling=(e as Error & {ceiling?:number}).ceiling;
-        res.status(409).json({error:ceiling===undefined?fail(code):`المبلغ أكبر من السقف (${ceiling.toLocaleString('ar-EG')} جنيه). لو متأكد إنه صح، أعد الإرسال بالتأكيد.`,code:'OVER_CEILING',ceiling,confirmable:true});return;}
+        res.status(409).json({error:ceiling===undefined?fail(code):`المبلغ أكبر من اللي يستحقه العميل (${ceiling.toLocaleString('ar-EG')} جنيه): مديونيته الحالية + الحد المسموح للعربون. لو متأكد إنه صح، أعد الإرسال بالتأكيد.`,code:'OVER_CEILING',ceiling,confirmable:true});return;}
       if(['CUSTOMER','PAYMENT'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});
