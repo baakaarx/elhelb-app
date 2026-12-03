@@ -90,3 +90,81 @@ test('the field-collection approval asks the same question, and confirms the sam
   assert.equal(meta.amountPiasters, 2_500_000);
   assert.ok(Number(meta.ceilingPiasters) < meta.amountPiasters);
 });
+
+test('a customer already in credit cannot add another deposit without a confirmation', async () => {
+  // The balance used to be clamped at zero, which threw away credit the customer was already holding.
+  // ٨٠٠٠ in credit made the next ١٠٠٠٠ deposit look like «owed = 0, allowance covers it» and it went
+  // through untouched, ending at ١٨٠٠٠ of the customer's money with nobody having looked at either
+  // figure. The balance now keeps its sign: credit is room already spent, not room to spend again.
+  const id = await customer();
+  assert.equal((await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 8_000, method: 'cash', advance: true,
+  })).status, 201, 'the first deposit fits inside the allowance');
+
+  const second = { id: randomUUID(), customerId: id, amount: 10_000, method: 'cash', advance: true };
+  const refused = await client.post('/api/sales/receipts').set(office).send(second);
+  assert.equal(refused.status, 409, `a second deposit on a credit balance must ask: ${JSON.stringify(refused.body)}`);
+  assert.equal(refused.body.code, 'OVER_CEILING');
+  // ١٠٬٠٠٠ allowance − ٨٬٠٠٠ already held = ٢٬٠٠٠ of room, and ١٠٬٠٠٠ is past it.
+  assert.equal(refused.body.ceiling, 2_000, 'the credit already held is subtracted, not ignored');
+  assert.equal(store.get('SELECT 1 FROM office_receipts_v1 WHERE id=?', second.id), undefined, 'nothing was written');
+
+  const accepted = await client.post('/api/sales/receipts').set(office).send({ ...second, confirmExcess: true });
+  assert.equal(accepted.status, 201, JSON.stringify(accepted.body));
+  const meta = JSON.parse(String(store.get(
+    "SELECT metadata AS meta FROM audit_log WHERE action='sales.receipt.excess_confirmed' ORDER BY rowid DESC LIMIT 1")?.meta));
+  assert.equal(meta.ceilingPiasters, 200_000, 'the audit reports the ceiling the operator overrode');
+});
+
+test('an order priced before pricing was shut down still widens the ceiling', async () => {
+  // `orders.total` is written only by the pricing route, which now returns 410. So an order placed
+  // today adds nothing to the ceiling — but orders priced before that route closed keep their total,
+  // and dropping the term would narrow the ceiling for those customers overnight. This test exists to
+  // stop a later cleanup from calling the term dead and removing it.
+  const id = await customer();
+  store.run("INSERT INTO orders(id,customer_id,status,total,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+    randomUUID(), id, 'priced', 5_000, Date.now(), Date.now());
+
+  // ١٥٬٠٠٠ = ٥٬٠٠٠ legacy order + ١٠٬٠٠٠ allowance. ١٤٬٠٠٠ fits; without the order term it would not.
+  const fits = await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 14_000, method: 'cash', advance: true,
+  });
+  assert.equal(fits.status, 201, `the legacy order widens the ceiling: ${JSON.stringify(fits.body)}`);
+
+  // After ١٤٬٠٠٠ the customer holds that much in credit, so the room left is ٥٬٠٠٠ + ١٠٬٠٠٠ − ١٤٬٠٠٠.
+  const past = await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 2_000, method: 'cash', advance: true,
+  });
+  assert.equal(past.status, 409, 'and the widened ceiling is still a ceiling');
+  assert.equal(past.body.ceiling, 1_000, 'the legacy order and the credit are both counted');
+});
+
+test('an order placed today adds nothing, because pricing is shut down', async () => {
+  // The companion fact to the test above, stated so nobody reads the module's docblock as a promise
+  // the system keeps: the field still sends orders, and none of them widen the ceiling.
+  const id = await customer();
+  store.run("INSERT INTO orders(id,customer_id,status,total,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+    randomUUID(), id, 'sent', null, Date.now(), Date.now());
+  const refused = await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 12_000, method: 'cash', advance: true,
+  });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.ceiling, 10_000, 'the allowance alone — the order contributed zero');
+});
+
+test('the ceiling the audit reports is the ceiling the refusal showed', async () => {
+  // Two formulas for one number: the audit line was rebuilt as «balance + allowance» while the check
+  // also counted unbilled orders. They agree only while the customer has no order the field sent and
+  // nobody has billed — so the audit silently under-reported the figure the operator was shown.
+  const id = await customer();
+  await client.post('/api/sales/opening').set(office).send({ id: randomUUID(), customerId: id, amount: 1_500 });
+  const body = { id: randomUUID(), customerId: id, amount: 30_000, method: 'cash', advance: true };
+  const refused = await client.post('/api/sales/receipts').set(office).send(body);
+  assert.equal(refused.status, 409);
+  const shown = refused.body.ceiling;
+
+  await client.post('/api/sales/receipts').set(office).send({ ...body, confirmExcess: true });
+  const meta = JSON.parse(String(store.get(
+    "SELECT metadata AS meta FROM audit_log WHERE action='sales.receipt.excess_confirmed' ORDER BY rowid DESC LIMIT 1")?.meta));
+  assert.equal(meta.ceilingPiasters / 100, shown, 'one ceiling, whichever door you come through');
+});
