@@ -99,8 +99,8 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
   const optionRequests=useRef<Partial<Record<OptionList,number>>>({});
   const optionTimers=useRef<Record<string,ReturnType<typeof setTimeout>>>({});
   const choice = (key:string) => choiceSearch[key] ?? '';
-  const optionListForChoice=(key:string):OptionList|null=>key==='saleCustomer'||key==='opening'?'customers':key==='statementCustomer'?'statementCustomers':key==='order'?'orders':key==='priceProduct'||key.startsWith('product:')?'products':key==='warehouse'?'warehouses':key==='rep'?'reps':null;
-  const selectedOptionIds=(list:OptionList)=>list==='customers'?[customerId,openingCustomer]:list==='statementCustomers'?[statementCustomer]:list==='products'?[priceProduct,...lines.map(line=>line.productId)]:list==='orders'?[orderId]:list==='warehouses'?[warehouseId]:[repChoice];
+  const optionListForChoice=(key:string):OptionList|null=>key==='saleCustomer'||key==='opening'||key==='receipt'?'customers':key==='statementCustomer'?'statementCustomers':key==='order'?'orders':key==='priceProduct'||key.startsWith('product:')?'products':key==='warehouse'?'warehouses':key==='rep'?'reps':null;
+  const selectedOptionIds=(list:OptionList)=>list==='customers'?[customerId,openingCustomer,receiptCustomer]:list==='statementCustomers'?[statementCustomer]:list==='products'?[priceProduct,...lines.map(line=>line.productId)]:list==='orders'?[orderId]:list==='warehouses'?[warehouseId]:[repChoice];
   const loadOptionPage=async(key:string,query:string,append=false)=>{
     const list=optionListForChoice(key);
     if(!list)return;
@@ -286,24 +286,24 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
     if(kind==='receipt' && !receiptAdvance && value>(report?.debtors.find(c=>c.id===receiptCustomer)?.due??0)){showError('الدفعة أكبر من المبلغ المسجّل على العميل. لو ده عربون قبل البيع، علّم «دفعة مقدمة».');return;}
     setReview(kind);operationPanel.reveal();
   }
-  async function confirmReview(){if(!review)return;setError('');setMessage('');setBusy(true);
+  async function confirmReview(override?:'receipt'){const current=override??review;if(current!=='sale'&&current!=='receipt'&&current!=='opening')return;const step:'sale'|'receipt'|'opening'=current;setError('');setMessage('');setBusy(true);
     try {
-      if(review==='sale'){
+      if(step==='sale'){
         const body={id:saleRequest.current||(saleRequest.current=crypto.randomUUID()),customerId,warehouseId,paid:paidValue,...(mode==='order'?{orderId,lines:lines.map(l=>({productId:l.productId,qty:parse(l.qty),price:parsePrice(l.price),...(selectedOrder?.recommendation?{productSnapshot:(({name,unit,unitSize})=>({name,unit,unitSize}))(options!.products.find(p=>p.id===l.productId)!)}:{})}))}:{repId:repChoice==='none'?null:repChoice,lines:lines.map(l=>({productId:l.productId,qty:parse(l.qty),price:parsePrice(l.price),productSnapshot:(({name,unit,unitSize})=>({name,unit,unitSize}))(options!.products.find(p=>p.id===l.productId)!)}))})};
         await sendOperation({path:'/api/sales',body,kind:'sale'});saleRequest.current='';setPaid('');setOrderId('');setLines([emptyLine()]);setShowSale(false);setRepChoice('');setReview(null);await refreshAfter('الفاتورة اتسجلت واتخصمت الكمية من المخزن.');
       } else {
-        const ref=review==='receipt'?receiptRequest:openingRequest;
+        const ref=step==='receipt'?receiptRequest:openingRequest;
         // `confirmExcess` reuses the same request id: the operator is confirming the same receipt,
         // not creating a second one, and the server treats an identical body under the same id as a
         // duplicate rather than a new payment.
-        await sendOperation({path:`/api/sales/${review==='receipt'?'receipts':'opening'}`,body:{id:ref.current||(ref.current=crypto.randomUUID()),customerId:review==='receipt'?receiptCustomer:openingCustomer,amount:parse(review==='receipt'?receiptAmount:openingAmount),...(review==='receipt'?{...(receiptMethod?{method:receiptMethod}:{}),...(receiptAdvance?{advance:true}:{}),...(receiptOverCeiling!==null?{confirmExcess:true}:{})}:{})},kind:review});
+        await sendOperation({path:`/api/sales/${step==='receipt'?'receipts':'opening'}`,body:{id:ref.current||(ref.current=crypto.randomUUID()),customerId:step==='receipt'?receiptCustomer:openingCustomer,amount:parse(step==='receipt'?receiptAmount:openingAmount),...(step==='receipt'?{...(receiptMethod?{method:receiptMethod}:{}),...(receiptAdvance?{advance:true}:{}),...(receiptOverCeiling!==null?{confirmExcess:true}:{})}:{})},kind:step});
         ref.current='';setReceiptOverCeiling(null);
-        if(review==='receipt'){setReceiptAmount('');setReceiptCustomer('');}else{setOpeningAmount('');setOpeningCustomer('');}
-        const success=review==='receipt'?'الدفعة اتحفظت.':'المديونية القديمة اتحفظت.';setReview(null);await refreshAfter(success);
+        if(step==='receipt'){setReceiptAmount('');setReceiptCustomer('');}else{setOpeningAmount('');setOpeningCustomer('');}
+        const success=step==='receipt'?'الدفعة اتحفظت.':'المديونية القديمة اتحفظت.';setReview(null);await refreshAfter(success);
       }
     }catch(e){
-      if(review==='sale' && handleStockFailure(e)){}
-      else if(review==='receipt' && e instanceof ApiError && e.code==='OVER_CEILING' && typeof (e.details as {ceiling?:number})?.ceiling==='number'){
+      if(step==='sale' && handleStockFailure(e)){}
+      else if(step==='receipt' && e instanceof ApiError && e.code==='OVER_CEILING' && typeof (e.details as {ceiling?:number})?.ceiling==='number'){
         // A question, not an answer: keep the form as it is and show the figures the server used.
         setReceiptOverCeiling((e.details as {ceiling:number}).ceiling);setReview(null);
       }
@@ -437,8 +437,18 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
       </form>}
       <div className="stats"><div className="stat"><span className="label">صافي الفواتير المسجّلة</span><strong>{cash(report.sales)}</strong><small>{formatNumber(report.count)} فاتورة</small></div><div className="stat"><span className="label">المدفوع المسجّل</span><strong>{cash(report.collected)}</strong><small>بعد تصحيح المبالغ وردها</small></div><div className="stat"><span className="label">الباقي المسجّل على العملاء</span><strong>{cash(report.due)}</strong><small>يشمل المديونية القديمة المسجلة</small></div></div>
       <p className="muted small">الأرقام تشمل ما سُجّل هنا فقط. لو العميل عليه رصيد قديم، سجّله بعد مراجعته عشان حسابه يكون كاملًا.</p>
-      <div className="panel"><h3>الباقي على العملاء</h3>{report.debtors.length===0?<p className="muted">مفيش مبالغ متبقية من العمليات المسجلة.</p>:<SearchableList label="الباقي على العملاء" items={report.debtors} text={c=>[c.name,c.phone,c.id,c.due]}>{rows=><div className="kpi-table-wrap"><table className="kpi-table sales-table"><thead><tr><th>العميل</th><th>الباقي</th><th></th></tr></thead><tbody>{rows.map(c=><tr key={c.id}><td>{c.name}{c.phone&&<small> · {c.phone}</small>} <small>· رقم {c.id.slice(-6)}</small></td><td>{cash(c.due)}</td><td><button className="btn ghost sm" onClick={()=>{setReceiptCustomer(c.id);receiptRequest.current='';document.getElementById('sales-receipt')?.scrollIntoView({behavior:'smooth',block:'center'});}}>تسجيل دفعة</button></td></tr>)}</tbody></table></div>}</SearchableList>}
-      <form id="sales-receipt" onSubmit={e=>void entry(e,'receipt')}><h4>تسجيل دفعة</h4><div className="work-form">{choiceField('receipt','تصفية أسماء المشترين للدفعة')}<label className="field"><span>العميل</span><select required value={receiptCustomer} onChange={e=>{setReceiptCustomer(e.target.value);receiptRequest.current='';}}><option value="">اختار العميل</option>{report.debtors.filter(c=>c.id===receiptCustomer||matchesSearch(choice('receipt'),c.name,c.phone,c.id,c.due)).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)} · {cash(c.due)}</option>)}</select></label><label className="field"><span>المبلغ (ج.م)</span><input required inputMode="decimal" value={receiptAmount} onChange={e=>{setReceiptAmount(e.target.value);receiptRequest.current='';}} /></label>
+      <div className="panel"><h3>الباقي على العملاء</h3>{report.debtors.length===0?<p className="muted">مفيش مبالغ متبقية من العمليات المسجلة.</p>:<SearchableList label="الباقي على العملاء" items={report.debtors} text={c=>[c.name,c.phone,c.id,c.due]}>{rows=><div className="kpi-table-wrap"><table className="kpi-table sales-table"><thead><tr><th>العميل</th><th>الباقي</th><th></th></tr></thead><tbody>{rows.map(c=><tr key={c.id}><td>{c.name}{c.phone&&<small> · {c.phone}</small>} <small>· رقم {c.id.slice(-6)}</small></td><td>{cash(c.due)}</td><td><button className="btn ghost sm" onClick={()=>{setReceiptCustomer(c.id);receiptRequest.current='';void loadOptionPage('receipt',choice('receipt'));document.getElementById('sales-receipt')?.scrollIntoView({behavior:'smooth',block:'center'});}}>تسجيل دفعة</button></td></tr>)}</tbody></table></div>}</SearchableList>}
+      <form id="sales-receipt" onSubmit={e=>void entry(e,'receipt')}><h4>تسجيل دفعة</h4><div className="work-form">{choiceField('receipt','تصفية أسماء المشترين للدفعة')}<label className="field"><span>العميل (الدفعة)</span><select required value={receiptCustomer} onFocus={()=>void loadOptionPage('customers',choice('receipt'))} onChange={e=>{setReceiptCustomer(e.target.value);receiptRequest.current='';}}><option value="">اختار العميل</option>{(() => {
+            const listed = options.customers.filter(c=>c.id===receiptCustomer||matchesSearch(choice('receipt'),c.name,c.phone,c.id));
+            // The «تسجيل دفعة» button on a debtor row sets the customer without opening this select, so
+            // the directory may not have loaded yet. The row we came from carries the name and the
+            // due, and the option must exist or the form silently posts the previous (empty) choice.
+            if (receiptCustomer && !listed.some(c=>c.id===receiptCustomer)) {
+              const row = report.debtors.find(d=>d.id===receiptCustomer);
+              if (row) listed.unshift({ id: row.id, name: row.name, phone: row.phone, priceTierId: null, hasOpening: 0 });
+            }
+            return listed.map(c=>{const due=report.debtors.find(d=>d.id===c.id)?.due;return <option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)}{due!==undefined?` · ${cash(due)}`:''}</option>;});
+          })()}</select></label><label className="field"><span>المبلغ (ج.م)</span><input required inputMode="decimal" value={receiptAmount} onChange={e=>{setReceiptAmount(e.target.value);receiptRequest.current='';}} /></label>
         <label className="field"><span>طريقة الدفع</span><select value={receiptMethod} onChange={e=>{setReceiptMethod(e.target.value as typeof receiptMethod);receiptRequest.current='';}}><option value="">غير محدد</option><option value="cash">كاش</option><option value="transfer">تحويل بنكي</option><option value="cheque">شيك</option></select></label>
         <label className="field inline"><input type="checkbox" checked={receiptAdvance} onChange={e=>{setReceiptAdvance(e.target.checked);receiptRequest.current='';}} /><span>دفعة مقدمة (عربون قبل البيع)</span></label><button className="btn primary sm" disabled={busy}>مراجعة الدفعة</button></div></form>
       <details><summary>تسجيل مديونية قديمة</summary><p className="muted small">اكتب الرصيد القديم مرة واحدة لكل عميل بعد مراجعته، من غير البيعات المسجلة هنا. ما ينفعش تعدّله بعد الحفظ.</p><form onSubmit={e=>void entry(e,'opening')}><div className="work-form">{choiceField('opening','تصفية أسماء المشترين للرصيد السابق')}<label className="field"><span>العميل للمديونية القديمة</span><select required value={openingCustomer} onFocus={()=>void loadOptionPage('opening',choice('opening'))} onChange={e=>{setOpeningCustomer(e.target.value);openingRequest.current='';}}><option value="">اختار العميل</option>{options.customers.filter(c=>!c.hasOpening&&(c.id===openingCustomer||matchesSearch(choice('opening'),c.name,c.phone,c.id))).map(c=><option key={c.id} value={c.id}>{c.name}{c.phone?` · ${c.phone}`:''} · رقم {c.id.slice(-6)}</option>)}</select></label><label className="field"><span>الرصيد القديم (ج.م)</span><input required inputMode="decimal" value={openingAmount} onChange={e=>{setOpeningAmount(e.target.value);openingRequest.current='';}} /></label><button className="btn primary sm" disabled={busy}>مراجعة المديونية</button></div></form></details></div>
@@ -465,7 +475,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
       {receiptOverCeiling!==null&&<div className="notice warn" role="alert">
         <p><strong>الدفعة {cash(parse(receiptAmount))} أكبر من السقف المسموح ({cash(receiptOverCeiling)}).</strong></p>
         <p> لو الفلوس اتقبضت فعلًا وانت متأكد من الرقم، أكّد وهتتسجل باسمك في سجل التدقيق مع السقف. لو الرقم غلط، عدّله وأعد الإرسال.</p>
-        <button className="btn danger sm" disabled={busy} onClick={()=>setReview('receipt')}>أنا متأكد — سجّل الدفعة</button>
+        <button className="btn danger sm" disabled={busy} onClick={()=>void confirmReview('receipt')}>أنا متأكد — سجّل الدفعة</button>
         <button className="btn ghost sm" disabled={busy} onClick={()=>setReceiptOverCeiling(null)}>رجوع</button>
       </div>}
       <div className="panel"><h3>المباع حسب الصنف</h3>{report.soldItems.length===0?<p className="muted">مفيش فواتير مسجلة لسه.</p>:<SearchableList label="المباع حسب الصنف" items={report.soldItems} text={p=>[p.name,p.unit,p.unitSize]}>{rows=><div className="kpi-table-wrap"><table className="kpi-table sales-table"><thead><tr><th>الصنف</th><th>الكمية المباعة</th><th>قيمة البيع</th></tr></thead><tbody>{rows.map((p,i)=><tr key={i}><td>{p.name}</td><td>{qtyText(p.qty)} {p.unit} {p.unitSize}</td><td>{cash(p.amount)}</td></tr>)}</tbody></table></div>}</SearchableList>}</div>

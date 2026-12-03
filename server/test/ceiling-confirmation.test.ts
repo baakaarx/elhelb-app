@@ -166,3 +166,28 @@ test('the ceiling the audit reports is the ceiling the refusal showed', async ()
     "SELECT metadata AS meta FROM audit_log WHERE action='sales.receipt.excess_confirmed' ORDER BY rowid DESC LIMIT 1")?.meta));
   assert.equal(meta.ceilingPiasters / 100, shown, 'one ceiling, whichever door you come through');
 });
+
+test('a customer holding more credit than the allowance is told zero, not a negative ceiling', async () => {
+  // The arithmetic is honest — ١٠٬٠٠٠ allowance against ٢٠٬٠٠٠ held is −١٠٬٠٠٠ — but the refusal is a
+  // sentence an operator reads. «المبلغ أكبر من −١٠٬٠٠٠ جنيه» cannot be acted on; zero says the thing
+  // that is true: nothing else fits without a decision.
+  const id = await customer();
+  assert.equal((await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 20_000, method: 'cash', advance: true, confirmExcess: true,
+  })).status, 201);
+
+  const refused = await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 1_000, method: 'cash', advance: true,
+  });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.ceiling, 0, 'the figure the screen shows is floored at zero');
+  assert.ok(!String(refused.body.error).includes('-'), `no negative figure reaches the operator: ${refused.body.error}`);
+
+  // The audit keeps the true ceiling: the record should not be flattered by the display floor.
+  assert.equal((await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 1_000, method: 'cash', advance: true, confirmExcess: true,
+  })).status, 201);
+  const meta = JSON.parse(String(store.get(
+    "SELECT metadata AS meta FROM audit_log WHERE action='sales.receipt.excess_confirmed' ORDER BY rowid DESC LIMIT 1")?.meta));
+  assert.ok(meta.ceilingPiasters < 0, 'the audit records the real, negative ceiling');
+});

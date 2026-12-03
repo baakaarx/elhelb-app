@@ -22,7 +22,12 @@ test('رفض إعادة تأكيد الدفعة لا يمحو طلبا قديم�
  await post('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:product.id,toWarehouseId:warehouse.id,qty:10});
  await post('/api/sales/opening',{id:randomUUID(),customerId:customer.id,amount:100});
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل',exact:true}).first().selectOption(customer.id);
+ await page.getByLabel('تصفية أسماء المشترين للدفعة').fill(customer.id);
+ // The directory is paged and sorted by name; a new customer is not on page one. An operator
+ // has to search, and so does the test — otherwise it waits for an option that never arrives.
+ const receiptCustomer = page.getByRole('combobox',{name:'العميل (الدفعة)',exact:true});
+ await expect(receiptCustomer.locator(`option[value="${customer.id}"]`)).toHaveCount(1,{timeout:15000});
+ await receiptCustomer.selectOption(customer.id);
  await page.getByRole('textbox',{name:'المبلغ (ج.م)',exact:true}).fill('50');
  let first:any;let attempts=0;
  await page.route('**/api/sales/receipts',async route=>{

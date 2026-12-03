@@ -94,6 +94,11 @@ export function assertPaymentAllowed(store: Store, customerId: string, amountPia
    * their prices — rather than resurrecting a read of a column nothing writes.
    */
   const ceiling = advanceAllowancePiasters() + owed;
-  if (amountPiasters > ceiling) return { ok: false, needsConfirmation: true, ceilingPiasters: ceiling, ceilingPounds: ceiling / 100 };
+  if (amountPiasters > ceiling) {
+    // A negative ceiling is the honest arithmetic — the customer holds more credit than the allowance
+    // — but «the amount is larger than −٤٥٬٠٠٠» is a sentence no operator can act on. Zero is the floor
+    // the refusal names: no further deposit fits, and every one needs a decision.
+    return { ok: false, needsConfirmation: true, ceilingPiasters: ceiling, ceilingPounds: Math.max(0, ceiling) / 100 };
+  }
   return { ok: true };
 }
