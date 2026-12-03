@@ -5,9 +5,9 @@ import type { Store } from './db.js';
  *
  * A receipt is not an abstract transfer: it settles a debt, or it is a deposit for an order that is
  * about to be placed. A «٥٠٠٠» typed on a «٥٠» order becomes a credit that never existed, and nobody
- * notices until the statement. So the ceiling is what he owes, plus an allowance for that deposit —
- * and, for orders priced before the pricing route was shut down, whatever those orders came to. An
- * order placed today adds nothing to it; see the comment on `unbilledPounds`.
+ * notices until the statement. So the ceiling is what he owes plus an allowance for that deposit. An
+ * order the field sends adds nothing to it, because orders are stored unpriced here — the price lives
+ * with the accountant.
  *
  * The allowance is an environment value because offices differ: a shop that asks for a large deposit
  * before every order needs a bigger one than a contractor paid monthly. What it cannot be is
@@ -70,33 +70,30 @@ export function assertPaymentAllowed(store: Store, customerId: string, amountPia
   if (confirmExcess) return { ok: true };
   // The balance keeps its sign. `Math.max(0, …)` threw away credit the customer already holds, so a
   // deposit of ٨٠٠٠ made the next ١٠٠٠٠ pass with no question at all — ١٨٠٠٠ of the customer's money
-  // recorded as if nobody looked. A credit balance is room already spent, not room to spend again: the
-  // ceiling is what is owed (a debt adds headroom, a credit subtracts it) plus the unbilled orders plus
-  // the allowance. When the credit alone exceeds the allowance, every further deposit asks for a
-  // confirmation — which is the right answer, because that is money the office is holding.
+  // recorded as if nobody looked. A credit balance is room already spent, not room to spend again:
+  // the ceiling is what he owes (a debt adds headroom, a credit subtracts it) plus the allowance, and
+  // when the credit alone exceeds the allowance every further deposit asks for a confirmation — the
+  // right answer, because that is money the office is holding.
   const owed = customerBalancePiasters(store, customerId);
   /**
-   * Orders the office has not billed yet.
+   * There is no term here for orders the office has not billed yet, and that is deliberate.
    *
-   * Read this for what it is today: **an order placed now adds nothing.** `orders.total` is written
-   * only by pricing an order, and the pricing route returns 410 `ORDER_PRICING_DISABLED` — the price
-   * lives with the accountant and reaches the system as an invoice, not as a priced order. So this
-   * term is zero for every order created since, and the sentence «what he owes plus his unbilled
-   * orders plus the allowance» describes the ceiling only in part.
+   * There used to be one, reading `orders.total`. That column is written only by pricing an order, and
+   * the pricing route returns 410 `ORDER_PRICING_DISABLED`: the price lives with the accountant and
+   * reaches this system as an invoice. So an order the field sends contributes nothing to the ceiling
+   * — and could not be computed from `order_lines` either, which are stored unpriced (`price` is null
+   * on every line this system writes). Keeping the term meant the ceiling claimed headroom that no
+   * data could produce.
    *
-   * It is **not** dead code: orders priced before the route was shut down keep their `total`, and
-   * dropping the term would narrow the ceiling for those customers overnight — a behaviour change
-   * nobody asked for. Verified against a stored total of ٥٠٠٠: the ceiling on a zero-debt customer
-   * becomes ١٥٬٠٠٠ and a ١٤٬٠٠٠ deposit passes, where without this term it would be refused.
+   * It was dropped with the office's decision that this is a clean system: customers are entered with
+   * a zero balance, and no previous work is migrated into it. An order priced under the old route
+   * therefore cannot exist for a customer of this system, and keeping the term only to serve rows that
+   * will never be written is a promise the code cannot keep.
    *
-   * If pricing ever returns inside the system, this term starts counting again on its own. If the
-   * answer is that it never returns, the honest ceiling is `owed + allowance` with this block removed
-   * — but that is a decision for the office, not a refactor.
+   * If pricing ever returns inside the system, compute the headroom from the order's own lines — with
+   * their prices — rather than resurrecting a read of a column nothing writes.
    */
-  const unbilledPounds = Number(store.get(`SELECT COALESCE(SUM(o.total),0) AS total FROM orders o
-    WHERE o.customer_id=? AND o.status IN ('sent','priced')
-      AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)`, customerId)?.total || 0);
-  const ceiling = Math.round(unbilledPounds * 100) + advanceAllowancePiasters() + owed;
+  const ceiling = advanceAllowancePiasters() + owed;
   if (amountPiasters > ceiling) return { ok: false, needsConfirmation: true, ceilingPiasters: ceiling, ceilingPounds: ceiling / 100 };
   return { ok: true };
 }
