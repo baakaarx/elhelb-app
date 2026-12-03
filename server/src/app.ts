@@ -888,6 +888,8 @@ export function createApp(overrides: Partial<Config> = {}) {
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       bytes: usage.bytes, freeBytes: usage.freeBytes, megabytes: Math.round(usage.bytes / 1024 / 1024 * 10) / 10,
+      // Space the disk has left, as opposed to free pages inside the file. `null` in-memory.
+      diskFreeBytes: store.diskFreeBytes(),
       // The tables worth watching, largest first, capped so the response stays readable.
       tables: usage.tables.slice(0, 20),
       receiptsBytes: Number(store.get("SELECT COALESCE(SUM(LENGTH(receipt_image)),0) AS b FROM field_collections_v1")?.b ?? 0),

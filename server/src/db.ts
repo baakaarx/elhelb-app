@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { foldSearch } from './search.js';
 
@@ -45,7 +45,16 @@ export class Store {
    * rule that is missing from the next caller.
    */
   onSweep: (() => void) | null = null;
+  /**
+   * Where the file lives, so the free space can be asked of the filesystem the file is on.
+   *
+   * `storage()` reports the free *pages* inside the file — space a VACUUM would give back, not space
+   * the disk has left. The two read the same on a report and mean opposite things, so the path is
+   * kept and `diskFreeBytes` answers the other question separately.
+   */
+  readonly path: string;
   constructor(path: string, options: { seedDefaultPriceTiers?: boolean } = {}) {
+    this.path = path;
     if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
     this.db = new DatabaseSync(path);
     // Register per connection so stored values and search terms use the same Unicode rules.
@@ -1061,6 +1070,23 @@ export class Store {
       tables.push({ table: name, rows: Number(this.get(`SELECT COUNT(*) AS c FROM ${quoted}`)?.c ?? 0) });
     }
     return { bytes: pageCount * pageSize, freeBytes: freePages * pageSize, tables: tables.sort((a, b) => b.rows - a.rows) };
+  }
+
+  /**
+   * المساحة الفاضية على القرص اللي الملف عليه — السؤال التاني اللي بيتلخبط مع `freeBytes`.
+   *
+   * `freeBytes` صفحة حرة جوه الملف نفسه؛ الرقم ده هو الباقي في القرص كله. لو الاتنين اتقرأوا
+   * كأنهم حاجة واحدة، الشاشة تقول «فيه مساحة» والكتابة تفشل بعدها بساعة.
+   *
+   * `null` لما الملف في الذاكرة (الاختبارات) أو لما النظام ما يسمحش بالاستعلام — الغياب أصدق من
+   * صفر مزوّر بيوحي بامتلاء الديسك.
+   */
+  diskFreeBytes(): number | null {
+    if (this.path === ':memory:') return null;
+    try {
+      const stat = statfsSync(dirname(this.path));
+      return Number(stat.bavail) * Number(stat.bsize);
+    } catch { return null; }
   }
 
   referencedBy(parent: string): Array<{ table: string; column: string }> {
