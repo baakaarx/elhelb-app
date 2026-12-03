@@ -41,6 +41,15 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
   const [countReason, setCountReason] = useState('');
   const [returnProduct, setReturnProduct] = useState('');
   const [returnQty, setReturnQty] = useState('');
+  /**
+   * The batch going back, when the storekeeper knows it.
+   *
+   * Without a choice the server removes the shortfall «earliest expiry first», which is the rule a
+   * sale follows and a guess for a return: the person is holding the crate. Naming it keeps the
+   * history true for a recall.
+   */
+  const [returnLotId, setReturnLotId] = useState('');
+  const [returnLots, setReturnLots] = useState<Array<{ id: string; batch: string; qty: number; expiresOn: string | null }>>([]);
   const [supplier, setSupplier] = useState('');
   const [returnReason, setReturnReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -112,6 +121,18 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     finally { setBusy(false); }
   }
 
+  // The batches of the product being returned, so the person can name the crate in his hands.
+  useEffect(() => {
+    if (!warehouseId || !returnProduct) { setReturnLots([]); setReturnLotId(''); return; }
+    let live = true;
+    api<{ lots: Array<{ id: string; batch: string; qty: number; expiresOn: string | null }> }>(
+      `/api/stock/lots?warehouseId=${encodeURIComponent(warehouseId)}&productId=${encodeURIComponent(returnProduct)}&hasLeft=1`,
+    ).then(result => { if (live) setReturnLots(result.lots); }).catch(() => { if (live) setReturnLots([]); });
+    // A batch from the previous product is not this product's batch.
+    setReturnLotId('');
+    return () => { live = false; };
+  }, [warehouseId, returnProduct]);
+
   async function submitReturn(event: React.FormEvent) {
     event.preventDefault();
     const value = parseQty(returnQty);
@@ -122,12 +143,14 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     try {
       const result = await post<{ duplicate: boolean; remainingQty: number }>('/api/stock/supplier-returns', {
         id, warehouseId, productId: returnProduct, qty: value, supplier: supplier.trim(), reason: returnReason.trim(),
+        // Omitted when nothing was chosen: the server then takes the oldest batch, as before.
+        ...(returnLotId ? { lotId: returnLotId } : {}),
       });
       setMessage(result.duplicate
         ? 'المرتجع ده كان مسجل قبل كده؛ الرصيد ما اتغيّرش تاني.'
         : `اتسجل مرتجع ${qtyText(value)} ${chosenReturn.unit} للمورد. المتبقي في المخزن ${qtyText(result.remainingQty)}.`);
       returnId.current = null;
-      setReturnQty(''); setSupplier(''); setReturnReason(''); setReturnProduct('');
+      setReturnQty(''); setSupplier(''); setReturnReason(''); setReturnProduct(''); setReturnLotId(''); setReturnLots([]);
       await load();
     } catch (e) { setError(e instanceof Error ? e.message : 'تعذر تسجيل مرتجع المورد.'); }
     finally { setBusy(false); }
@@ -177,6 +200,23 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         <label className="field inline"><span>المورد</span>
           <input required maxLength={200} value={supplier} onChange={e => setSupplier(e.target.value)} placeholder="اسم المورد" />
         </label>
+        {returnLots.length > 0 && (
+          <label className="field inline"><span>التشغيلة (اختياري)</span>
+            <select value={returnLotId} onChange={e => setReturnLotId(e.target.value)} aria-describedby="lot-choice-hint">
+              <option value="">الأقدم أولًا (تلقائي)</option>
+              {returnLots.map(lot => (
+                <option key={lot.id} value={lot.id}>
+                  {lot.batch} · متبقي {qtyText(lot.qty)}{lot.expiresOn ? ` · ينتهي ${lot.expiresOn}` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {returnLots.length > 0 && (
+          <p id="lot-choice-hint" className="muted small">
+            لو عارف التشغيلة اللي راجعة، اختارها — السجل يبقى دقيق لو حصل استدعاء. لو سبتها تلقائي، النظام ياخد الأقدم أولًا.
+          </p>
+        )}
         <label className="field inline"><span>كمية المرتجع</span>
           <input required inputMode="decimal" value={returnQty} onChange={e => setReturnQty(e.target.value)} placeholder="مثال: 2" />
         </label>

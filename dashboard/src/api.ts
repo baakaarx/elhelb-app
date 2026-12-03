@@ -11,7 +11,16 @@ export class ApiError extends Error {
   status: number;
   /** The server's machine-readable reason (`TOTP_REQUIRED`, `TOTP_INVALID`, `LAST_ADMIN`, …). */
   code?: string;
-  constructor(message: string, status: number, code?: string) { super(message); this.status = status; if (code) this.code = code; }
+  /**
+   * Figures the server attached to a refusal, when the refusal is a question rather than an answer.
+   *
+   * `OVER_CEILING` carries the ceiling so the screen can show what the amount was measured against
+   * and ask a second, deliberate question; without it the operator sees a number and no context.
+   */
+  details?: Record<string, unknown>;
+  constructor(message: string, status: number, code?: string, details?: Record<string, unknown>) {
+    super(message); this.status = status; if (code) this.code = code; if (details) this.details = details;
+  }
 }
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
 export const setToken = (token: string | null) => {
@@ -68,7 +77,9 @@ async function apiResponse(path: string, init: RequestInit = {}, fallbackMessage
       clearBoundSession();
       if (typeof window !== 'undefined') window.dispatchEvent(new Event(API_AUTH_REQUIRED_EVENT));
     }
-    throw new ApiError(body?.error || `${fallbackMessage} (${res.status})`, res.status, code);
+    // The response body is passed along: a refusal like OVER_CEILING carries the figures the screen
+    // needs to ask its follow-up question.
+    throw new ApiError(body?.error || `${fallbackMessage} (${res.status})`, res.status, code, body && typeof body === 'object' ? body : undefined);
   }
   return res;
 }

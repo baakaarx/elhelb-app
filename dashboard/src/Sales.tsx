@@ -28,7 +28,14 @@ const qtyText=(n:number)=>n.toLocaleString('ar-EG',{maximumFractionDigits:3});
 const cash=(n:number)=>`${n.toLocaleString('ar-EG',{maximumFractionDigits:2})} ج.م`;
 const err=(e:unknown)=>e instanceof Error?e.message:'حصل خطأ. حاول تاني.';
 
-type Pending = {path:string; body:unknown; kind:'sale'|'receipt'|'opening'|'correction'};
+/**
+ * `opening-correction` is its own kind because it seals on its own route.
+ *
+ * A debt correction is not an opening and not an invoice correction: it has a separate cancel fence
+ * (`/corrections/opening/settle-rejection`) that writes `cancelled_debt_corrections_v1`. Sealing it
+ * through the opening route would have recorded the cancellation where nothing looks for it.
+ */
+type Pending = {path:string; body:unknown; kind:'sale'|'receipt'|'opening'|'correction'|'opening-correction'};
 export default function Sales({timezone,userId,ordersVersion,requestedOrderId,onOrderRequestHandled}:{timezone?:string;userId:string;ordersVersion:number;requestedOrderId?:string|null;onOrderRequestHandled?:()=>void}) {
   const pendingKey=`mandoub.sales.pending.${userId}`;
   const operationPanel=useReveal<HTMLDivElement>();
@@ -40,7 +47,10 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
     if (pendingRaw !== null) {
       const value=JSON.parse(pendingRaw);
       const paths:Record<string,string>={sale:'/api/sales',receipt:'/api/sales/receipts',opening:'/api/sales/opening'};
-      const validPath=typeof value?.kind==='string' && typeof value.path==='string' && (paths[value.kind]===value.path || (value.kind==='correction' && /^\/api\/sales\/corrections\/(sale|receipt)\/[^/]+$/.test(value.path)));
+      // A debt correction is validated against its own route prefix; without this entry a saved
+      // correction was rejected on reload and the screen said the pending data was unreadable.
+      const isOpeningCorrection=value?.kind==='opening-correction' && typeof value.path==='string' && /^\/api\/sales\/corrections\/opening\/[A-Za-z0-9_-]+$/.test(value.path);
+      const validPath=isOpeningCorrection || (typeof value?.kind==='string' && typeof value.path==='string' && (paths[value.kind]===value.path || (value.kind==='correction' && /^\/api\/sales\/corrections\/(sale|receipt)\/[^/]+$/.test(value.path))));
       if(!validPath || !value.body || typeof value.body!=='object' || typeof value.body.id!=='string' || !value.body.id) throw Error();
       pending=value as Pending;
     }
@@ -229,7 +239,7 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
           let sealed=false;
           try {
             const id=(operation.body as {id:string}).id;
-            const path=kind==='sale'?'/api/sales/settle-rejection':kind==='receipt'?'/api/sales/receipts/settle-rejection':kind==='opening'?'/api/sales/opening/settle-rejection':'/api/sales/corrections/settle-rejection';
+            const path=kind==='sale'?'/api/sales/settle-rejection':kind==='receipt'?'/api/sales/receipts/settle-rejection':kind==='opening'?'/api/sales/opening/settle-rejection':kind==='opening-correction'?'/api/sales/corrections/opening/settle-rejection':'/api/sales/corrections/settle-rejection';
             const confirmation=await postSaved<{ok?:unknown;state?:unknown;requestId?:unknown}>(path,{id});
             sealed=confirmation?.ok===true && confirmation.state==='cancelled' && confirmation.requestId===id;
           } catch { /* no proof: preserve the request */ }
@@ -283,13 +293,64 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
         await sendOperation({path:'/api/sales',body,kind:'sale'});saleRequest.current='';setPaid('');setOrderId('');setLines([emptyLine()]);setShowSale(false);setRepChoice('');setReview(null);await refreshAfter('الفاتورة اتسجلت واتخصمت الكمية من المخزن.');
       } else {
         const ref=review==='receipt'?receiptRequest:openingRequest;
-        await sendOperation({path:`/api/sales/${review==='receipt'?'receipts':'opening'}`,body:{id:ref.current||(ref.current=crypto.randomUUID()),customerId:review==='receipt'?receiptCustomer:openingCustomer,amount:parse(review==='receipt'?receiptAmount:openingAmount),...(review==='receipt'?{...(receiptMethod?{method:receiptMethod}:{}),...(receiptAdvance?{advance:true}:{})}:{})},kind:review});
-        ref.current='';if(review==='receipt'){setReceiptAmount('');setReceiptCustomer('');}else{setOpeningAmount('');setOpeningCustomer('');}
+        // `confirmExcess` reuses the same request id: the operator is confirming the same receipt,
+        // not creating a second one, and the server treats an identical body under the same id as a
+        // duplicate rather than a new payment.
+        await sendOperation({path:`/api/sales/${review==='receipt'?'receipts':'opening'}`,body:{id:ref.current||(ref.current=crypto.randomUUID()),customerId:review==='receipt'?receiptCustomer:openingCustomer,amount:parse(review==='receipt'?receiptAmount:openingAmount),...(review==='receipt'?{...(receiptMethod?{method:receiptMethod}:{}),...(receiptAdvance?{advance:true}:{}),...(receiptOverCeiling!==null?{confirmExcess:true}:{})}:{})},kind:review});
+        ref.current='';setReceiptOverCeiling(null);
+        if(review==='receipt'){setReceiptAmount('');setReceiptCustomer('');}else{setOpeningAmount('');setOpeningCustomer('');}
         const success=review==='receipt'?'الدفعة اتحفظت.':'المديونية القديمة اتحفظت.';setReview(null);await refreshAfter(success);
       }
-    }catch(e){if(review==='sale' && handleStockFailure(e)){}else{if(e instanceof ApiError && ['ORDER_CHANGED','ORDER_SOLD','ORDER'].includes(e.code??'')){setReview(null);setShowSale(false);setOrderId('');setNeedsRefresh(true);}showError(err(e));}}finally{setBusy(false);}
+    }catch(e){
+      if(review==='sale' && handleStockFailure(e)){}
+      else if(review==='receipt' && e instanceof ApiError && e.code==='OVER_CEILING' && typeof (e.details as {ceiling?:number})?.ceiling==='number'){
+        // A question, not an answer: keep the form as it is and show the figures the server used.
+        setReceiptOverCeiling((e.details as {ceiling:number}).ceiling);setReview(null);
+      }
+      else{if(e instanceof ApiError && ['ORDER_CHANGED','ORDER_SOLD','ORDER'].includes(e.code??'')){setReview(null);setShowSale(false);setOrderId('');setNeedsRefresh(true);}showError(err(e));}}finally{setBusy(false);}
   }
   async function showStatement(salesOffset=0,receiptsOffset=0){if(!statementCustomer)return;const customer=statementCustomer,request=++statementRequest.current;setStatementBusy(true);setError('');try{const result=await api<Statement>(`/api/sales/statement/${encodeURIComponent(customer)}?salesOffset=${salesOffset}&receiptsOffset=${receiptsOffset}`);if(request===statementRequest.current&&currentStatementCustomer.current===customer)setStatement(result);}catch(e){if(request===statementRequest.current&&currentStatementCustomer.current===customer){setStatement(null);showError(err(e));}}finally{if(request===statementRequest.current&&currentStatementCustomer.current===customer)setStatementBusy(false);}}
+  /**
+   * Correcting the opening balance.
+   *
+   * The server route needs the balance and revision it last showed, so this reads the form first and
+   * posts those back: a second manager editing the same debt at the same time gets «اتغيرت» instead of
+   * one edit silently overwriting the other.
+   */
+  /**
+   * A receipt over the ceiling, waiting for a deliberate second send.
+   *
+   * The money may already be in the hand of whoever took it, so refusing outright leaves cash
+   * unrecorded. The server answers with the ceiling; this shows it and asks again.
+   */
+  const [receiptOverCeiling,setReceiptOverCeiling]=useState<number|null>(null);
+  const [openingEdit,setOpeningEdit]=useState<{balancePiasters:number;revision:number}|null>(null);
+  const [openingDelta,setOpeningDelta]=useState(''),[openingReason,setOpeningReason]=useState('');
+  async function startOpeningEdit(customerId:string) {
+    setError('');setMessage('');
+    try { const form=await api<{balancePiasters:number;revision:number}>(`/api/sales/corrections/opening/${encodeURIComponent(customerId)}`); setOpeningEdit(form); }
+    catch(e){setError(e instanceof Error?e.message:'تعذر فتح الرصيد الافتتاحي.');}
+  }
+  async function submitOpeningEdit(event:FormEvent) {
+    event.preventDefault();
+    if(!openingEdit||!statement) return;
+    const delta=Number(normalizeDecimal(openingDelta));
+    if(!Number.isFinite(delta)||delta===0) return;
+    setBusy(true);setError('');setMessage('');
+    try {
+      // `Statement.customer` carries a name and a phone, not an id: the id that was asked for is the
+      // one in `statementCustomer`, and using the name here would have addressed a customer that does
+      // not exist.
+      await api(`/api/sales/corrections/opening/${encodeURIComponent(statementCustomer)}`,{
+        method:'POST',
+        body:JSON.stringify({id:crypto.randomUUID(),reason:openingReason.trim(),balancePiasters:openingEdit.balancePiasters,revision:openingEdit.revision,amountPiasters:Math.round(delta*100)}),
+      });
+      setMessage('اتسجل تصحيح الرصيد الافتتاحي.');
+      setOpeningEdit(null);setOpeningDelta('');setOpeningReason('');
+      await showStatement();
+    } catch(e){setError(e instanceof Error?e.message:'تعذر تسجيل التصحيح.');}
+    finally{setBusy(false);}
+  }
   async function openDetail(type:'sale'|'receipt',id:string,mode:'invoice'|'correction'|'return') {setError('');setMessage('');setBusy(true);try {
     const d=await api<Detail>(`/api/sales/corrections/${type}/${encodeURIComponent(id)}`);setDetail(d);setDetailMode(mode);operationPanel.reveal();
   }catch(e){showError(err(e));}finally{setBusy(false);}}
@@ -388,10 +449,25 @@ export default function Sales({timezone,userId,ordersVersion,requestedOrderId,on
         {optionQueries.current.statementCustomers===statementSearch&&optionPages.statementCustomers?.hasMore&&<button type="button" className="btn ghost sm" onClick={()=>void loadOptionPage('statementCustomer',statementSearch,true)}>تحميل عملاء إضافيين ({optionPages.statementCustomers.total-optionPages.statementCustomers.offset})</button>}
         <button className="btn ghost sm" disabled={!statementCustomer||statementBusy} onClick={()=>void showStatement()}>عرض الحساب</button></div>
         {statement&&<div aria-label="حساب العميل"><h4>{statement.customer.name} {statement.customer.phone}</h4><p><strong>{statement.credit>0?`رصيد لصالح العميل: ${cash(statement.credit)}`:`الباقي المسجّل: ${cash(statement.due)}`}</strong></p>
-        <p>{statement.opening?`المديونية القديمة: ${cash(statement.opening.amount)} · ${statement.opening.actorName} · ${dateTimeText(statement.opening.createdAt,timezone)}`:'لا يوجد رصيد افتتاحي مسجّل.'}</p>
+        <p>{statement.opening?`المديونية القديمة: ${cash(statement.opening.amount)} · ${statement.opening.actorName} · ${dateTimeText(statement.opening.createdAt,timezone)}`:'لا يوجد رصيد افتتاحي مسجّل.'}
+          {statement.opening&&<button className="btn ghost sm" disabled={busy} onClick={()=>void startOpeningEdit(statementCustomer)}>تصحيح الرصيد الافتتاحي</button>}
+        </p>
+        {openingEdit&&<form className="filters" onSubmit={submitOpeningEdit}>
+          <p className="muted small">التصحيح بيسجّل فرقًا (سالب للتخفيض)، ويحفظ السبب. الرصيد الحالي {cash(openingEdit.balancePiasters/100)}.</p>
+          <input required inputMode="decimal" value={openingDelta} onChange={e=>setOpeningDelta(e.target.value)} placeholder="الفرق بالجنيه، مثال: -200" />
+          <input required minLength={5} maxLength={500} value={openingReason} onChange={e=>setOpeningReason(e.target.value)} placeholder="سبب التصحيح" />
+          <button className="btn primary sm" disabled={busy||!openingReason.trim()||!openingDelta.trim()}>تسجيل التصحيح</button>
+          <button type="button" className="btn ghost sm" disabled={busy} onClick={()=>{setOpeningEdit(null);setOpeningDelta('');setOpeningReason('');}}>إلغاء</button>
+        </form>}
         <h4>البيعات</h4>{!statement.sales.length?<p className="muted">لا توجد بيعات مسجلة.</p>:<SearchableList label="فواتير العميل" items={statement.sales} scope="البحث في صفحة البيعات الحالية فقط؛ استخدم بيعات أقدم أو أحدث لباقي الصفحات." text={s=>[s.invoiceNumber,s.id,s.warehouseName,s.actorName,s.repName,...s.lines.map(l=>l.name)]}>{rows=>rows.map(s=><details key={s.id}><summary>{dateTimeText(s.createdAt,timezone)} · {cash(s.total)} · فاتورة رقم {formatNumber(s.invoiceNumber)} · القيمة الأصلية{s.corrected?' · عليها تصحيحات':''}</summary><div className="filters"><button className="btn ghost sm" disabled={busy} onClick={()=>void openDetail('sale',s.id,'invoice')}>عرض الفاتورة</button><button className="btn primary sm" disabled={busy} onClick={()=>void openDetail('sale',s.id,'return')}>تسجيل مرتجع</button><button className="btn ghost sm" disabled={busy} onClick={()=>void openDetail('sale',s.id,'correction')}>تصحيح أو تسجيل مرتجع</button></div><p>المخزن: {s.warehouseName} · المهندس: {s.repName||'غير محدد'}{s.repDeleted?' (حساب محذوف)':s.repSource==='legacy'?' (من الطلبية القديمة)':''} · المسجّل: {s.actorName} · المدفوع وقت البيع: {cash(s.paid)}</p><ul className="sale-order-lines">{s.lines.map((l,i)=><li key={i}>{l.name} · {qtyText(l.qty)} {l.unit} {l.unitSize} × {cash(l.price)} = {cash(l.amount)}</li>)}</ul></details>)}</SearchableList>}
         {(statement.moreSales||statement.salesOffset>0)&&<div className="filters"><button className="btn ghost sm" disabled={statementBusy||statement.salesOffset===0} onClick={()=>void showStatement(Math.max(0,statement.salesOffset-100),statement.receiptsOffset)}>بيعات أحدث</button><button className="btn ghost sm" disabled={statementBusy||!statement.moreSales} onClick={()=>void showStatement(statement.salesOffset+100,statement.receiptsOffset)}>بيعات أقدم</button></div>}<h4>الدفعات اللاحقة</h4>{!statement.receipts.length?<p className="muted">لا توجد دفعات لاحقة مسجلة.</p>:<SearchableList label="دفعات العميل" items={statement.receipts} scope="البحث في صفحة الدفعات الحالية فقط." text={r=>[r.id,r.actorName,r.amount]}>{rows=><ul className="stack-list">{rows.map(r=><li key={r.id}>{dateTimeText(r.createdAt,timezone)} · {cash(r.amount)}{r.method?` · ${r.method==='cash'?'كاش':r.method==='transfer'?'تحويل':'شيك'}`:''} · {r.actorName} · رقم {r.id.slice(-8)} {r.corrected?'· عليها تصحيحات':''} <button className="btn ghost sm" disabled={busy} onClick={()=>void openDetail('receipt',r.id,'correction')}>تصحيح الدفعة</button></li>)}</ul>}</SearchableList>}{(statement.moreReceipts||statement.receiptsOffset>0)&&<div className="filters"><button className="btn ghost sm" disabled={statementBusy||statement.receiptsOffset===0} onClick={()=>void showStatement(statement.salesOffset,Math.max(0,statement.receiptsOffset-100))}>دفعات أحدث</button><button className="btn ghost sm" disabled={statementBusy||!statement.moreReceipts} onClick={()=>void showStatement(statement.salesOffset,statement.receiptsOffset+100)}>دفعات أقدم</button></div>}</div>}
       </div>
+      {receiptOverCeiling!==null&&<div className="notice warn" role="alert">
+        <p><strong>الدفعة {cash(parse(receiptAmount))} أكبر من السقف المسموح ({cash(receiptOverCeiling)}).</strong></p>
+        <p> لو الفلوس اتقبضت فعلًا وانت متأكد من الرقم، أكّد وهتتسجل باسمك في سجل التدقيق مع السقف. لو الرقم غلط، عدّله وأعد الإرسال.</p>
+        <button className="btn danger sm" disabled={busy} onClick={()=>setReview('receipt')}>أنا متأكد — سجّل الدفعة</button>
+        <button className="btn ghost sm" disabled={busy} onClick={()=>setReceiptOverCeiling(null)}>رجوع</button>
+      </div>}
       <div className="panel"><h3>المباع حسب الصنف</h3>{report.soldItems.length===0?<p className="muted">مفيش فواتير مسجلة لسه.</p>:<SearchableList label="المباع حسب الصنف" items={report.soldItems} text={p=>[p.name,p.unit,p.unitSize]}>{rows=><div className="kpi-table-wrap"><table className="kpi-table sales-table"><thead><tr><th>الصنف</th><th>الكمية المباعة</th><th>قيمة البيع</th></tr></thead><tbody>{rows.map((p,i)=><tr key={i}><td>{p.name}</td><td>{qtyText(p.qty)} {p.unit} {p.unitSize}</td><td>{cash(p.amount)}</td></tr>)}</tbody></table></div>}</SearchableList>}</div>
       <div className="panel"><h3>الموجود في المخازن</h3>{report.stock.length===0?<p className="muted">ضيف مخزن وصنف عشان تظهر الأرصدة.</p>:<SearchableList label="الموجود في المخازن" items={report.stock} text={s=>[s.warehouseName,s.productName,s.unit,s.unitSize]}>{rows=><div className="kpi-table-wrap"><table className="kpi-table sales-table"><thead><tr><th>المخزن</th><th>الصنف</th><th>الرصيد</th></tr></thead><tbody>{rows.map(s=><tr key={`${s.warehouseId}:${s.productId}`}><td>{s.warehouseName}</td><td>{s.productName} · {s.unit} {s.unitSize}</td><td>{s.qty===null?'الرصيد لم يُسجّل':`${qtyText(s.qty)} ${s.unit} ${s.unitSize}`}</td></tr>)}</tbody></table></div>}</SearchableList>}</div>
       <InvoiceSearch timezone={timezone} busy={busy||showSale} onOpen={(id,mode)=>void openDetail('sale',id,mode)} />
