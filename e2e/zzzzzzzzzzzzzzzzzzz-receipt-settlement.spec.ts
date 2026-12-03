@@ -10,7 +10,12 @@ async function setup(page:Page){
  const customer=(await (await page.request.post('/api/customers',{headers,data:{name:`عميل حماية الدفعة ${randomUUID()}`}})).json()).customer;
  expect((await page.request.post('/api/sales/opening',{headers,data:{id:randomUUID(),customerId:customer.id,amount:100}})).status()).toBe(201);
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل (الدفعة)',exact:true}).selectOption(customer.id);
+ await page.getByLabel('تصفية أسماء المشترين للدفعة').fill(customer.id);
+ // The directory is paged and sorted by name; a new customer is not on page one. An operator
+ // has to search, and so does the test — otherwise it waits for an option that never arrives.
+ const receiptCustomer = page.getByRole('combobox',{name:'العميل (الدفعة)',exact:true});
+ await expect(receiptCustomer.locator(`option[value="${customer.id}"]`)).toHaveCount(1,{timeout:15000});
+ await receiptCustomer.selectOption(customer.id);
  await page.getByRole('textbox',{name:'المبلغ (ج.م)',exact:true}).fill('50');
  await page.getByRole('button',{name:'مراجعة الدفعة'}).click();
  return {headers,user,customer};

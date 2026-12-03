@@ -10,7 +10,12 @@ test('انتهاء مهلة الدفعة يبقي طلبها المحفوظ حت
  const user=(await (await page.request.get('/api/auth/me',{headers})).json()).user;
  const customer=(await (await page.request.post('/api/customers',{headers,data:{name:`مهلة دفعة ${randomUUID()}`}})).json()).customer;
  expect((await page.request.post('/api/sales/opening',{headers,data:{id:randomUUID(),customerId:customer.id,amount:100}})).status()).toBe(201);
- await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByRole('combobox',{name:'العميل (الدفعة)',exact:true}).selectOption(customer.id);
+ await page.getByRole('button',{name:'المبيعات',exact:true}).click();await page.getByLabel('تصفية أسماء المشترين للدفعة').fill(customer.id);
+ // The directory is paged and sorted by name, so a brand-new customer is not on the first page.
+ // Search by id first — exactly what an operator must do — then the option exists.
+ const receiptCustomer = page.getByRole('combobox',{name:'العميل (الدفعة)',exact:true});
+ await expect(receiptCustomer.locator(`option[value="${customer.id}"]`)).toHaveCount(1,{timeout:15000});
+ await receiptCustomer.selectOption(customer.id);
  await page.getByRole('textbox',{name:'المبلغ (ج.م)',exact:true}).fill('50');await page.getByRole('button',{name:'مراجعة الدفعة'}).click();
  let release!:()=>void,first=true,duplicate=false;const gate=new Promise<void>(r=>release=r),ids:string[]=[];
  await page.route('**/api/sales/receipts',async route=>{
