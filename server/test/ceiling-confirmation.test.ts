@@ -116,40 +116,38 @@ test('a customer already in credit cannot add another deposit without a confirma
   assert.equal(meta.ceilingPiasters, 200_000, 'the audit reports the ceiling the operator overrode');
 });
 
-test('an order priced before pricing was shut down still widens the ceiling', async () => {
-  // `orders.total` is written only by the pricing route, which now returns 410. So an order placed
-  // today adds nothing to the ceiling — but orders priced before that route closed keep their total,
-  // and dropping the term would narrow the ceiling for those customers overnight. This test exists to
-  // stop a later cleanup from calling the term dead and removing it.
+test('an order the field sends does not widen the ceiling', async () => {
+  // This system starts clean: customers are entered with a zero balance and no previous work is
+  // migrated. Orders are stored unpriced here (`order_lines.price` is null on every line written, and
+  // the pricing route returns 410), so an order carries no figure a ceiling could read. A deposit is
+  // measured against what he owes plus the allowance, and nothing else.
   const id = await customer();
-  store.run("INSERT INTO orders(id,customer_id,status,total,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-    randomUUID(), id, 'priced', 5_000, Date.now(), Date.now());
+  const product = (await client.post('/api/products').set(office).send({ name: `صنف سقف ${randomUUID()}`, unit: 'كيس' })).body.product.id;
+  const orderId = randomUUID();
+  store.run("INSERT INTO orders(id,customer_id,status,created_at,updated_at) VALUES(?,?,?,?,?)",
+    orderId, id, 'sent', Date.now(), Date.now());
+  // Exactly what the field writes: a quantity, and no price. `order_lines.price` stays null.
+  store.run(`INSERT INTO order_lines(id,order_id,position,product_id,product_name,unit,unit_size,qty,notes,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?)`, randomUUID(), orderId, 0, product, 'صنف', 'كيس', '', 300, '', Date.now());
 
-  // ١٥٬٠٠٠ = ٥٬٠٠٠ legacy order + ١٠٬٠٠٠ allowance. ١٤٬٠٠٠ fits; without the order term it would not.
-  const fits = await client.post('/api/sales/receipts').set(office).send({
-    id: randomUUID(), customerId: id, amount: 14_000, method: 'cash', advance: true,
-  });
-  assert.equal(fits.status, 201, `the legacy order widens the ceiling: ${JSON.stringify(fits.body)}`);
-
-  // After ١٤٬٠٠٠ the customer holds that much in credit, so the room left is ٥٬٠٠٠ + ١٠٬٠٠٠ − ١٤٬٠٠٠.
-  const past = await client.post('/api/sales/receipts').set(office).send({
-    id: randomUUID(), customerId: id, amount: 2_000, method: 'cash', advance: true,
-  });
-  assert.equal(past.status, 409, 'and the widened ceiling is still a ceiling');
-  assert.equal(past.body.ceiling, 1_000, 'the legacy order and the credit are both counted');
-});
-
-test('an order placed today adds nothing, because pricing is shut down', async () => {
-  // The companion fact to the test above, stated so nobody reads the module's docblock as a promise
-  // the system keeps: the field still sends orders, and none of them widen the ceiling.
-  const id = await customer();
-  store.run("INSERT INTO orders(id,customer_id,status,total,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-    randomUUID(), id, 'sent', null, Date.now(), Date.now());
   const refused = await client.post('/api/sales/receipts').set(office).send({
     id: randomUUID(), customerId: id, amount: 12_000, method: 'cash', advance: true,
   });
   assert.equal(refused.status, 409);
-  assert.equal(refused.body.ceiling, 10_000, 'the allowance alone — the order contributed zero');
+  assert.equal(refused.body.ceiling, 10_000, 'the allowance alone — the order contributes nothing');
+});
+
+test('a stored order total is not counted, even if an old row still carries one', async () => {
+  // The row cannot exist for a customer of this system. If one is written anyway — a restored backup, a
+  // hand-written row — the ceiling must not silently widen on the strength of a column nothing writes.
+  const id = await customer();
+  store.run("INSERT INTO orders(id,customer_id,status,total,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+    randomUUID(), id, 'priced', 5_000, Date.now(), Date.now());
+  const refused = await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 12_000, method: 'cash', advance: true,
+  });
+  assert.equal(refused.status, 409, 'an orphan total is not headroom');
+  assert.equal(refused.body.ceiling, 10_000);
 });
 
 test('the ceiling the audit reports is the ceiling the refusal showed', async () => {
