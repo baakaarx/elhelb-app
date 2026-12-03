@@ -22,7 +22,7 @@ test('رفض إعادة تأكيد الدفعة لا يمحو طلبا قديم�
  await post('/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:product.id,toWarehouseId:warehouse.id,qty:10});
  await post('/api/sales/opening',{id:randomUUID(),customerId:customer.id,amount:100});
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل',exact:true}).first().selectOption(customer.id);
+ await page.getByRole('combobox',{name:'العميل (الدفعة)',exact:true}).selectOption(customer.id);
  await page.getByRole('textbox',{name:'المبلغ (ج.م)',exact:true}).fill('50');
  let first:any;let attempts=0;
  await page.route('**/api/sales/receipts',async route=>{

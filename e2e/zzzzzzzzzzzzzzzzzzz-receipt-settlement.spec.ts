@@ -10,7 +10,7 @@ async function setup(page:Page){
  const customer=(await (await page.request.post('/api/customers',{headers,data:{name:`عميل حماية الدفعة ${randomUUID()}`}})).json()).customer;
  expect((await page.request.post('/api/sales/opening',{headers,data:{id:randomUUID(),customerId:customer.id,amount:100}})).status()).toBe(201);
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل',exact:true}).first().selectOption(customer.id);
+ await page.getByRole('combobox',{name:'العميل (الدفعة)',exact:true}).selectOption(customer.id);
  await page.getByRole('textbox',{name:'المبلغ (ج.م)',exact:true}).fill('50');
  await page.getByRole('button',{name:'مراجعة الدفعة'}).click();
  return {headers,user,customer};

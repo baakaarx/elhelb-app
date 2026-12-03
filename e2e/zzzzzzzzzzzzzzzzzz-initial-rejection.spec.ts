@@ -11,7 +11,7 @@ test('الرفض المباشر لأول محاولة يظل قابلًا للت
  const customer=(await post('/api/customers',{name:`عميل رفض مباشر ${Date.now()}`})).customer;
  await post('/api/sales/opening',{id:randomUUID(),customerId:customer.id,amount:100});
  await page.getByRole('button',{name:'المبيعات',exact:true}).click();
- await page.getByRole('combobox',{name:'العميل',exact:true}).first().selectOption(customer.id);
+ await page.getByRole('combobox',{name:'العميل (الدفعة)',exact:true}).selectOption(customer.id);
  await page.getByRole('textbox',{name:'المبلغ (ج.م)',exact:true}).fill('50');
  await page.getByRole('button',{name:'مراجعة الدفعة'}).click();
  await post('/api/sales/receipts',{id:randomUUID(),customerId:customer.id,amount:80});
