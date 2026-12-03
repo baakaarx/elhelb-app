@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import request from 'supertest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createApp } from '../src/app.js';
+import { Store } from '../src/db.js';
 
 /**
  * Receipt photos live in a column, so the database grows with the field work.
@@ -59,4 +63,25 @@ test('the bytes held by receipt photos are reported separately', async () => {
   assert.ok(after - before >= 60 * 1024, 'and the figure is the stored text, not a rounded guess');
   // The table it lives in is the one the report names it under.
   assert.ok(instance.store.get("SELECT 1 FROM field_collections_v1 WHERE LENGTH(receipt_image) > 0"));
+});
+
+test('the free space on disk is not the free pages inside the file', async () => {
+  // The two figures answer different questions: `freeBytes` is pages inside the file a VACUUM would
+  // give back, `diskFreeBytes` is what the disk has left. Reading one as the other says «there is
+  // room» right before a write fails.
+  const report = await client.get('/api/storage').set(office);
+  assert.equal(report.body.diskFreeBytes, null, 'an in-memory database has no disk to measure');
+  assert.ok(typeof report.body.freeBytes === 'number' && report.body.freeBytes >= 0);
+
+  // A file-backed store answers the second question for real.
+  const dir = mkdtempSync(join(tmpdir(), 'elhelp-storage-'));
+  const disk = new Store(join(dir, 'storage.sqlite'));
+  try {
+    const free = disk.diskFreeBytes();
+    assert.ok(free !== null && free > 0, `a real disk has room: ${free}`);
+    // And the in-file figure stays its own number: the file is small, so it is not the disk's.
+    const inside = disk.storage();
+    assert.ok(inside.freeBytes <= inside.bytes, 'free pages are part of the file');
+    assert.notEqual(free, inside.freeBytes, 'the disk and the file do not have the same free space');
+  } finally { disk.db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
