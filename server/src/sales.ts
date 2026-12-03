@@ -8,7 +8,7 @@ import { XLSX_CONTENT_TYPE } from './xlsx.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 import { officeToday } from './businessDate.js';
-import { assertPaymentAllowed } from './paymentCeiling.js';
+import { advanceAllowancePiasters, assertPaymentAllowed, customerBalancePiasters } from './paymentCeiling.js';
 import { lotsFor, takeFromLot } from './stockLots.js';
 
 const id = z.uuid();
@@ -100,7 +100,16 @@ const bodySale = z.object({ id, customerId:entityId, warehouseId:entityId, order
  * of 4,950 that nobody notices until the next statement, and the money was never real.
  */
 const PAYMENT_METHODS = ['cash','transfer','cheque'] as const;
-const bodyEntry = z.object({id,customerId:entityId,amount:money,method:z.enum(PAYMENT_METHODS).nullish(),advance:z.boolean().optional()}).strict();
+const bodyEntry = z.object({id,customerId:entityId,amount:money,method:z.enum(PAYMENT_METHODS).nullish(),advance:z.boolean().optional(),
+  /**
+   * «I know this is above the ceiling and I accept it.»
+   *
+   * The ceiling is a threshold, not a wall: the money may already be in the engineer's hand, and
+   * refusing it leaves it unrecorded — the worst of both outcomes. The first attempt is refused with
+   * the figures so the operator can look, and only a second, deliberate send carries this flag. The
+   * decision goes into the audit log with the amount and the ceiling.
+   */
+  confirmExcess:z.boolean().optional()}).strict();
 /**
  * How far ahead of «what he actually owes» an advance may go: ten thousand pounds of standing
  * allowance, on top of his balance and his unbilled orders.
@@ -768,12 +777,20 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       // Above that the figure is a typo: a «٥٠٠٠» on a «٥٠» order would sit in his statement as a
       // credit that never existed, and nobody notices until the next statement.
       // The same rule the field-collection approval uses: one definition, two callers.
-      const allowed = assertPaymentAllowed(store, data.customerId, cents(data.amount), data.advance === true);
-      if (!allowed.ok) throw Object.assign(new Error('ADVANCE_TOO_BIG'), { ceiling: allowed.ceilingPounds });
+      const allowed = assertPaymentAllowed(store, data.customerId, cents(data.amount), data.advance === true, data.confirmExcess === true);
+      if (!allowed.ok) throw Object.assign(new Error('OVER_CEILING'), { ceiling: allowed.ceilingPounds, ceilingPiasters: allowed.ceilingPiasters });
+      if (data.confirmExcess === true && data.advance === true) {
+        // The operator overrode the ceiling. Record what they overrode and by how much, so the
+        // decision is attributable instead of invisible.
+        store.audit(actor.id, 'sales.receipt.excess_confirmed', {
+          receiptId: data.id, customerId: data.customerId, amountPiasters: cents(data.amount),
+          ceilingPiasters: Math.max(0, customerBalancePiasters(store, data.customerId)) + advanceAllowancePiasters(),
+        });
+      }
       store.run('INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at,method) VALUES(?,?,?,?,?,?,?,?)',data.id,data.customerId,cents(data.amount),actor.id,actor.name,request,Date.now(),data.method??null);
       store.audit(actor.id,'sales.receipt',{receiptId:data.id,customerId:data.customerId,...(data.method?{method:data.method}:{}),...(data.advance?{advance:true}:{})});
-    });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الدفعة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء دفعة أخرى.',code:'REQUEST_CANCELLED'});return;}if(code==='ADVANCE_TOO_BIG'){const ceiling=(e as Error & {ceiling?:number}).ceiling;
-        res.status(409).json({error:ceiling===undefined?fail(code):`${fail(code)} أقصى عربون مسموح دلوقتي ${ceiling.toLocaleString('ar-EG')} جنيه.`,code});return;}
+    });} catch(e){const code=(e as Error).message;if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;}if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الدفعة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء دفعة أخرى.',code:'REQUEST_CANCELLED'});return;}if(code==='OVER_CEILING'){const ceiling=(e as Error & {ceiling?:number}).ceiling;
+        res.status(409).json({error:ceiling===undefined?fail(code):`المبلغ أكبر من السقف (${ceiling.toLocaleString('ar-EG')} جنيه). لو متأكد إنه صح، أعد الإرسال بالتأكيد.`,code:'OVER_CEILING',ceiling,confirmable:true});return;}
       if(['CUSTOMER','PAYMENT'].includes(code)){res.status(409).json({error:fail(code),code});return;}throw e;}
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});

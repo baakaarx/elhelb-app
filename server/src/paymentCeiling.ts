@@ -42,7 +42,15 @@ export function customerBalancePiasters(store: Store, customerId: string): numbe
     customerId, customerId, customerId, customerId, customerId, customerId, customerId)?.amount || 0);
 }
 
-export type PaymentCheck = { ok: true } | { ok: false; ceilingPiasters: number; ceilingPounds: number };
+/**
+ * `ok` — inside the ceiling, nothing to ask.
+ * `needsConfirmation` — over it, but this is a threshold and not a wall: the money may already be in
+ *   the engineer's pocket, and refusing it outright leaves it unrecorded. The caller reports the
+ *   figures and asks the operator to send the same request again with `confirmExcess: true`.
+ */
+export type PaymentCheck =
+  | { ok: true }
+  | { ok: false; needsConfirmation: true; ceilingPiasters: number; ceilingPounds: number };
 
 /**
  * Whether `amountPiasters` may be credited to this customer right now.
@@ -52,15 +60,18 @@ export type PaymentCheck = { ok: true } | { ok: false; ceilingPiasters: number; 
  * which meant the field could turn a zero-debt customer into a credit balance that the office route
  * would have refused.
  */
-export function assertPaymentAllowed(store: Store, customerId: string, amountPiasters: number, isAdvance: boolean): PaymentCheck {
+export function assertPaymentAllowed(store: Store, customerId: string, amountPiasters: number, isAdvance: boolean, confirmExcess = false): PaymentCheck {
   // Only a deposit needs headroom. An ordinary receipt settles an invoice that already exists, and
   // capping it would refuse the payment that clears the debt.
   if (!isAdvance) return { ok: true };
+  // The operator has seen the figures and chosen to accept them. The caller writes the amount and the
+  // ceiling to the audit log, so the decision is attributable rather than invisible.
+  if (confirmExcess) return { ok: true };
   const owed = Math.max(0, customerBalancePiasters(store, customerId));
   const unbilledPounds = Number(store.get(`SELECT COALESCE(SUM(o.total),0) AS total FROM orders o
     WHERE o.customer_id=? AND o.status IN ('sent','priced')
       AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)`, customerId)?.total || 0);
   const ceiling = Math.round(unbilledPounds * 100) + advanceAllowancePiasters() + owed;
-  if (amountPiasters > ceiling) return { ok: false, ceilingPiasters: ceiling, ceilingPounds: ceiling / 100 };
+  if (amountPiasters > ceiling) return { ok: false, needsConfirmation: true, ceilingPiasters: ceiling, ceilingPounds: ceiling / 100 };
   return { ok: true };
 }

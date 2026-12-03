@@ -784,3 +784,16 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
 .list-tools { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
 .list-search { flex: 1 1 220px; max-width: 420px; }
 .list-more { margin-top: 10px; }
+
+/*
+ * A notice that asks for a decision rather than reporting one.
+ *
+ * Used where an operator is about to accept something above a threshold: the money has already moved,
+ * so the screen must not look like a routine confirmation.
+ */
+.notice.warn {
+  border-color: #b45309;
+  background: #fffbeb;
+  color: #7c2d12;
+}
+.notice.warn .btn { margin-top: .5rem; }

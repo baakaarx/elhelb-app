@@ -48,7 +48,12 @@ const createBody = z.object({
   }).nullish(),
 }).strict();
 
-const decideBody = z.object({ decision: z.enum(['approve', 'reject']), reason: z.string().trim().max(500).default(''), method: z.enum(['cash', 'transfer', 'cheque']).nullish() }).strict();
+const decideBody = z.object({
+  decision: z.enum(['approve', 'reject']), reason: z.string().trim().max(500).default(''),
+  method: z.enum(['cash', 'transfer', 'cheque']).nullish(),
+  /** «I saw the amount is above the ceiling and I accept it» — a second, deliberate send. */
+  confirmExcess: z.boolean().optional(),
+}).strict();
 
 /** Integer piasters, the same scale every other money column uses. */
 const cents = (amount: number) => Math.round(amount * 100);
@@ -194,8 +199,20 @@ export function createFieldCollectionsRouter(store: Store) {
         // The money is typed by the engineer and approved by the office, so the ceiling that guards
         // the office's own receipt route has to guard this one too — otherwise a zero-debt customer
         // becomes a credit balance through the field, which is the exact defect the ceiling was for.
-        const allowed = assertPaymentAllowed(store, record.customerId, Number(record.amount), true);
+        // A threshold, not a wall: the engineer may already be holding the money, and refusing it
+        // outright would leave cash unrecorded. The first attempt states the figures; a second send
+        // with `confirmExcess` accepts them, and the decision is written to the audit log.
+        const allowed = assertPaymentAllowed(store, record.customerId, Number(record.amount), true, parsed.data.confirmExcess === true);
         if (!allowed.ok) { state = 'over_ceiling'; ceiling = allowed.ceilingPounds; return; }
+        if (parsed.data.confirmExcess === true) {
+          // The ceiling is recomputed from the same inputs the check used, so the audit line reports
+          // what was actually overridden rather than a copy that could drift.
+          const check = assertPaymentAllowed(store, record.customerId, Number(record.amount), true, false);
+          store.audit(actor.id, 'collection.excess_confirmed', {
+            collectionId: id, customerId: record.customerId, amountPiasters: Number(record.amount),
+            ceilingPiasters: check.ok ? Number(record.amount) : check.ceilingPiasters,
+          });
+        }
         store.run(`INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at,method)
           VALUES(?,?,?,?,?,?,?,?)`, id, record.customerId, Number(record.amount), actor.id, actor.name,
           JSON.stringify({ source: 'field-collection', collectionId: id, approvedBy: actor.id }), now, method ?? null);

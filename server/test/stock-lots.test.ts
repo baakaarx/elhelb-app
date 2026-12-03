@@ -317,7 +317,8 @@ test('the batches are the office\'s business, not the field engineer\'s', async 
 
 test('an advance cannot exceed what the customer could be paying for', async () => {
   // A mistyped advance used to be accepted up to a billion pounds, and surfaced only as a credit on a
-  // statement months later. It is now capped at what he owes plus the orders sent and not yet billed.
+  // statement months later. It now answers with a ceiling — a threshold, not a wall: the same request
+  // sent again with `confirmExcess` is accepted, and that second send is what the audit log records.
   const customer = (await client.post('/api/customers').set(office).send({ name: `عميل عربون ${Date.now()}` })).body.customer.id;
   const product = await item('صنف عربون');
   await open(product, 5);
@@ -325,7 +326,8 @@ test('an advance cannot exceed what the customer could be paying for', async () 
   // A deposit before any order is normal, so a modest one passes; a mistyped one does not.
   const nothing = await client.post('/api/sales/receipts').set(office).send({ id: randomUUID(), customerId: customer, amount: 50_000, advance: true });
   assert.equal(nothing.status, 409);
-  assert.equal(nothing.body.code, 'ADVANCE_TOO_BIG');
+  assert.equal(nothing.body.code, 'OVER_CEILING');
+  assert.equal(nothing.body.confirmable, true, 'the client is told a confirmation is the next step');
 
   // What he owes is the other half of the ceiling: an opening balance of 200 is a real reason to
   // pay 200 in advance.
@@ -337,9 +339,9 @@ test('an advance cannot exceed what the customer could be paying for', async () 
   // 200 owed + the standing allowance; a figure above that is a typo.
   const tooBig = await client.post('/api/sales/receipts').set(office).send({ id: randomUUID(), customerId: customer, amount: 20_000, advance: true });
   assert.equal(tooBig.status, 409);
-  assert.equal(tooBig.body.code, 'ADVANCE_TOO_BIG');
+  assert.equal(tooBig.body.code, 'OVER_CEILING');
   // The refusal names the ceiling, so the person who fat-fingered a figure sees what was expected.
-  assert.match(tooBig.body.error, /١٠٬٢٠٠/, tooBig.body.error);
+  assert.equal(tooBig.body.ceiling, 10_200, 'the ceiling the amount was measured against');
 
   const fits = await client.post('/api/sales/receipts').set(office).send({ id: randomUUID(), customerId: customer, amount: 200, advance: true });
   assert.equal(fits.status, 201, JSON.stringify(fits.body));
@@ -347,5 +349,5 @@ test('an advance cannot exceed what the customer could be paying for', async () 
   // An advance on top of a cleared balance is now over the ceiling too: he owes nothing more.
   const again = await client.post('/api/sales/receipts').set(office).send({ id: randomUUID(), customerId: customer, amount: 11_000, advance: true });
   assert.equal(again.status, 409);
-  assert.equal(again.body.code, 'ADVANCE_TOO_BIG');
+  assert.equal(again.body.code, 'OVER_CEILING');
 });

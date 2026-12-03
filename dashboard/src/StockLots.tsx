@@ -45,6 +45,38 @@ export default function StockLots() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const receiveId = useRef<string | null>(null);
+  /**
+   * Giving stock that predates the batches a name.
+   *
+   * The opening balance is entered before anyone records deliveries, so it has no batch — and a sale
+   * that asks the batches to cover it is refused even when the shelf plainly holds the goods. This is
+   * the form that says «these forty sacks came from that delivery».
+   */
+  const [assignBatch, setAssignBatch] = useState('');
+  const [assignExpires, setAssignExpires] = useState('');
+  const [assignQty, setAssignQty] = useState('');
+  const assignId = useRef<string | null>(null);
+
+  async function submitAssignment(event: React.FormEvent) {
+    event.preventDefault();
+    const value = parseQty(assignQty);
+    if (!chosen || !assignBatch.trim() || !Number.isFinite(value) || value <= 0) return;
+    setBusy(true); setError(''); setMessage('');
+    const id = assignId.current ?? crypto.randomUUID();
+    assignId.current = id;
+    try {
+      const result = await post<{ duplicate: boolean; lots: Array<{ id: string; batch: string; qty: number }> }>('/api/stock/lots/assign', {
+        id, warehouseId, productId, batch: assignBatch.trim(), expiresOn: assignExpires || null, qty: value,
+      });
+      setMessage(result.duplicate
+        ? 'الإسناد ده كان مسجل قبل كده؛ ما اتغيرش تاني.'
+        : `اتسمّى ${qtyText(value)} ${chosen.unit} باسم التشغيلة ${assignBatch.trim()}. الرصيد نفسه ما اتغيّرش.`);
+      assignId.current = null;
+      setAssignBatch(''); setAssignExpires(''); setAssignQty('');
+      await loadWarehouse();
+    } catch (e) { setError(e instanceof Error ? e.message : 'تعذر إسناد التشغيلة.'); }
+    finally { setBusy(false); }
+  }
   // Two independent loads (alerts, and this warehouse's lots). Sharing one ticket counter made each
   // cancel the other, and the lot table stayed empty until something happened to re-run it.
   const alertsRequest = useRef(0);
@@ -189,6 +221,26 @@ export default function StockLots() {
         </label>
         <button className="btn primary sm" disabled={busy || !chosen || !batch.trim() || !qty}>{busy ? 'جارٍ الحفظ…' : 'تسجيل الاستلام'}</button>
         <p className="muted small">بدون تاريخ صلاحية مسموح: مش كل شحنة عليها تاريخ. التسجيل بيزوّد رصيد المخزن بنفس الكمية.</p>
+      </form>
+
+      <h4>إسناد تشغيلة لرصيد قائم</h4>
+      <p className="muted small">
+        لو الرصيد اللي في الرف اتسجل قبل ما نبدأ نسجّل التشغيلات، مالوش اسم — وأي بيع بيطلب من التشغيلات تغطيته بيترفض.
+        هنا بتقول الرصيد ده جه من أنهي شحنة. <strong>البضاعة ما بتتحركش</strong>؛ الورق بس هو اللي بيلحق.
+      </p>
+      <form className="form row" onSubmit={submitAssignment}>
+        <label className="field inline"><span>الكمية اللي عايز تسمّيها</span>
+          <input inputMode="decimal" value={assignQty} onChange={e => setAssignQty(e.target.value)} placeholder="مثال: 40" />
+        </label>
+        <label className="field inline"><span>رقم التشغيلة</span>
+          <input maxLength={120} value={assignBatch} onChange={e => setAssignBatch(e.target.value)} placeholder="رقم الشحنة على الكرتونة" />
+        </label>
+        <label className="field inline"><span>تاريخ الصلاحية (اختياري)</span>
+          <input type="date" value={assignExpires} onChange={e => setAssignExpires(e.target.value)} />
+        </label>
+        <button className="btn sm" disabled={busy || !chosen || !assignBatch.trim() || !assignQty}>
+          {busy ? 'جارٍ الإسناد…' : 'إسناد'}
+        </button>
       </form>
 
       <h4>تشغيلات المخزن</h4>
