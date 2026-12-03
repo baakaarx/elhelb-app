@@ -118,7 +118,7 @@ export default function StorageReport() {
             {usage.tables.map(row => <tr key={row.table}>
               <td>{tableNames[row.table] ?? row.table}</td>
               <td className="mono">{num(row.rows)}</td>
-              <td><span className="bar"><i style={{ width: `${biggest > 0 ? Math.max(1, (row.rows / biggest) * 100) : 0}%` }} /></span></td>
+              <td><span className="bar storage-bar"><i style={{ width: `${biggest > 0 ? Math.max(1, (row.rows / biggest) * 100) : 0}%` }} /></span></td>
             </tr>)}
           </tbody>
         </table></div>}
