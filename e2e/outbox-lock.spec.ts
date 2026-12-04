@@ -36,10 +36,17 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
   // (storage pressure) and the caller is told; an absolute `101` cannot tell that apart from a lost
   // write. Polling the *missing set* says exactly the thing that matters, and its failure message
   // names the rows that disappeared.
+  // The timeout is deliberately generous. 100 adds, each taking the cross-tab lock in turn, is a
+  // slow operation on a loaded runner — the `browser tests` job runs for eight to eleven minutes.
+  // The failure that exposed this named `a-48` and `a-49`: the *last two* writes, not two at
+  // random. A broken lock drops rows from anywhere; dropping exactly the newest means they were
+  // still in flight when a five-second window closed. The invariant stays strict — every key a tab
+  // was told it saved must be there — only the patience changed. A real loss still fails, and the
+  // message still names the rows.
   await expect.poll(async () => {
     const keys = new Set((await read()).map(x => x.key));
     return expected.filter(k => !keys.has(k));
-  }, { timeout: 5000, message: 'صفوف نجح حفظها وضاعت بعدين' }).toEqual([]);
+  }, { timeout: 30_000, message: 'صفوف نجح حفظها وضاعت بعدين' }).toEqual([]);
   const saved = await read();
   const keys = new Set(saved.map((x: {key:string}) => x.key));
   expect(keys.size).toBe(expected.length + 1, 'nothing extra appeared either');
@@ -58,7 +65,7 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
   // observable the moment the lock is released. The invariant is still two: a lost bump is lost
   // information, and «eventually more than one» would hide it.
   await expect.poll(async () => (await read(second)).find(x => x.key === 'legacy')?.attempts,
-    { timeout: 5000, message: 'ترقية واحدة ضاعت' }).toBe(2);
+    { timeout: 30_000, message: 'ترقية واحدة ضاعت' }).toBe(2);
 
   // The default is the first tab, which is the one that keeps a stale view the longest; the bump
   // assertions read the tab that performed the last write.
