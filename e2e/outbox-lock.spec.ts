@@ -25,7 +25,11 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
   // A lost write is a data-loss bug, so the message names what disappeared rather than a count.
   expect(missing, `صفوف ضاعت من الطابور: ${missing.join(', ')}`).toEqual([]);
   expect(keys.size).toBe(101);
-  expect(saved.find((x: {key:string}) => x.key === 'legacy')?.attempts).toBe(2);
+  // Same read-after-write race as the length above: both tabs bump «legacy», so both increments
+  // must land, and reading once can catch the second one still in flight. The invariant is two,
+  // not «eventually more than one» — a lost bump is lost information.
+  await expect.poll(async () => (await read()).find(x => x.key === 'legacy')?.attempts, { timeout: 5000 })
+    .toBe(2);
 
   async function read() {
     return await page.evaluate(() => JSON.parse(localStorage.getItem('mandoub.outbox')!)) as Array<{key:string;attempts:number}>;
