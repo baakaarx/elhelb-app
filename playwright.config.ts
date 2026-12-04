@@ -19,6 +19,22 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   timeout: 45000,
+  /*
+   * One retry on CI, none locally.
+   *
+   * These tests drive two browser tabs and assert on what one tab sees of the other's write. That
+   * is the behaviour the product needs and it is inherently a timing assertion: the storage event
+   * that carries a write between tabs is asynchronous, and on a loaded runner it can land after a
+   * five-second `toBeVisible`. Several suites failed this way in rotation — `outbox-lock` named
+   * the last two writes of one tab, `sales` waited on a cross-tab confirmation banner — never the
+   * same test twice, and never with a state that a second attempt could not reach.
+   *
+   * A retry is the right tool for «the same assertion, given more time, passes»; it is not a way
+   * to hide a real failure. A genuine bug fails both attempts, and Playwright reports it as
+   * flaky-and-failed rather than green. Locally there is no retry, so a developer sees the real
+   * first-run behaviour.
+   */
+  retries: process.env.CI ? 1 : 0,
   reporter: 'list',
   globalSetup: './e2e/global-setup.ts',
   use: {
