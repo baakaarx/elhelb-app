@@ -18,7 +18,7 @@ import { classifySilence, LOW_BATTERY_PERCENT, PRESENT_FRESH_MS, stationaryMinut
 import { elapsedMinutesText } from './elapsedTime.js';
 import { deleteAccountPage, privacyPage } from './privacy.js';
 import { OauthError, verifyIdToken } from './oauth.js';
-import { verifyTotp } from './totp.js';
+import { consumeTotpCode } from './totp.js';
 import { createAgentRouter } from './agent/router.js';
 import { createFieldCollectionsRouter } from './fieldCollections.js';
 import { createStockRouter } from './stock.js';
@@ -689,27 +689,40 @@ export function createApp(overrides: Partial<Config> = {}) {
     // — that would lock someone out in the middle of setting up their authenticator.
     const personalTotp = user.totp_secret && user.totp_confirmed_at ? String(user.totp_secret) : '';
     const totpSecret = personalTotp || config.adminTotpSecret;
-    if (user.role === 'admin' && totpSecret) {
-      const code = typeof req.body?.code === 'string' ? req.body.code : '';
-      if (!code.trim()) { res.status(401).json({ error: 'أدخل رمز المصادقة الثنائية من تطبيق المصادقة.', code: 'TOTP_REQUIRED' }); return; }
-      if (!verifyTotp(totpSecret, code)) {
-        noteLoginFailure(parsed.data.email);
-        res.status(401).json({ error: 'رمز المصادقة غير صحيح أو انتهت صلاحيته — جرّب الرمز الحالي.', code: 'TOTP_INVALID' });
-        return;
-      }
+    // Checked inside the session transaction below, not here: verifying first and creating the
+    // session second let the same code sign in twice, which is exactly what a second factor exists
+    // to prevent.
+    const totpCode = user.role === 'admin' && totpSecret && typeof req.body?.code === 'string' ? String(req.body.code) : '';
+    if (user.role === 'admin' && totpSecret && !totpCode.trim()) {
+      res.status(401).json({ error: 'أدخل رمز المصادقة الثنائية من تطبيق المصادقة.', code: 'TOTP_REQUIRED' }); return;
     }
     if (user.approval_status === 'pending') { res.status(403).json({ error: 'حسابك بانتظار موافقة المدير — سيتم تفعيله قريبًا.', code: 'PENDING_APPROVAL' }); return; }
     if (user.approval_status === 'rejected') { res.status(403).json({ error: 'تم رفض حسابك — تواصل مع الإدارة.', code: 'REJECTED' }); return; }
-    const result: { session?: ReturnType<typeof createSession>; user?: Record<string, any> } = {};
+    const result: { session?: ReturnType<typeof createSession>; user?: Record<string, any>; totp?: string } = {};
     store.transaction(() => {
       // A password reset, suspension or approval change can race a login in another process.
       const locked = store.get('SELECT * FROM users WHERE id=?', user.id);
       if (!locked || !locked.active || locked.password_hash !== user.password_hash || locked.role !== user.role
           || locked.approval_status === 'pending' || locked.approval_status === 'rejected') return;
+      if (totpSecret) {
+        // Burn the step and mint the session in one transaction: a code cannot open two sessions,
+        // and a request that lost the race never reaches `createSession`.
+        const consumed = consumeTotpCode(store, user.id, totpSecret, totpCode);
+        if (consumed !== 'ok') { result.totp = consumed; return; }
+      }
       result.session = createSession(store, user.id);
       result.user = locked;
       store.audit(user.id, 'auth.login');
     });
+    if (result.totp) {
+      noteLoginFailure(parsed.data.email);
+      if (result.totp === 'replayed') {
+        res.status(401).json({ error: 'الرمز ده استُخدم قبل كده — استنى الرمز اللي بعده.', code: 'TOTP_REPLAYED' });
+        return;
+      }
+      res.status(401).json({ error: 'رمز المصادقة غير صحيح أو انتهت صلاحيته — جرّب الرمز الحالي.', code: 'TOTP_INVALID' });
+      return;
+    }
     if (!result.session || !result.user) { res.status(401).json({ error: 'بيانات الدخول أو حالة الحساب تغيرت. حاول تسجيل الدخول مرة أخرى.' }); return; }
     loginFailures.delete(parsed.data.email);
     setSessionCookie(req, res, result.user.role as 'admin' | 'rep', result.session.token, SESSION_MS);

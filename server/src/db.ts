@@ -894,6 +894,12 @@ export class Store {
       // secret every operator who reads the environment file holds.
       { table:'users', column:'totp_secret', sql:"ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''" },
       { table:'users', column:'totp_confirmed_at', sql:"ALTER TABLE users ADD COLUMN totp_confirmed_at INTEGER" },
+      // The time-step a code was last accepted for. A TOTP code is valid for one whole step (and
+      // `verifyTotp` accepts the step either side, so about ninety seconds). Without this, a code
+      // read over somebody's shoulder — or off a screen — signed in twice, and `confirm` could be
+      // replayed the same way. Storing the step rather than the code makes the check O(1) and
+      // survives the code being different digits for the same step.
+      { table:'users', column:'totp_last_step', sql:'ALTER TABLE users ADD COLUMN totp_last_step INTEGER NOT NULL DEFAULT 0' },
       { table:'users', column:'oauth_provider', sql:"ALTER TABLE users ADD COLUMN oauth_provider TEXT NOT NULL DEFAULT ''" },
       { table:'users', column:'oauth_subject', sql:"ALTER TABLE users ADD COLUMN oauth_subject TEXT NOT NULL DEFAULT ''" },
       { table:'users', column:'approval_status', sql:"ALTER TABLE users ADD COLUMN approval_status TEXT NOT NULL DEFAULT 'approved'" },

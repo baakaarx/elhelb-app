@@ -28,6 +28,29 @@ const login = async (code?: string) => client.post('/api/auth/login').send({ ema
 const token = (await login()).body.token;
 const auth = { Authorization: `Bearer ${token}` };
 
+
+
+let signedInEmail = '';
+
+/**
+ * A second administrator, enrolled, with a live session — so a test can spend a code on its own
+ * account instead of eating the steps this one's clock still has in reach.
+ *
+ * Returns the session and the secret; `signedInEmail` is the account's address for a later login.
+ */
+async function enrolFreshAdmin(): Promise<{ token: string; secret: string }> {
+  const email = `second-${randomUUID()}@test.local`;
+  signedInEmail = email;
+  store.run("INSERT INTO users(id,name,email,password_hash,role,created_at,totp_secret,totp_confirmed_at,approval_status) VALUES (?,?,?,?,?,?,?,?,?)",
+    randomUUID(), 'مدير تاني', email, hashPassword(ADMIN_PASSWORD), 'admin', Date.now(), '', null, 'approved');
+  const token = (await client.post('/api/auth/login').send({ email, password: ADMIN_PASSWORD })).body.token;
+  const started = await client.post('/api/me/2fa/enable').set({ Authorization: `Bearer ${token}` }).send({ password: ADMIN_PASSWORD });
+  const secret = String(started.body.secret);
+  const confirmed = await client.post('/api/me/2fa/confirm').set({ Authorization: `Bearer ${token}` }).send({ code: totpCode(secret) });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+  return { token, secret };
+}
+
 test('the account starts without a second factor and says so', async () => {
   const status = (await client.get('/api/me/2fa').set(auth)).body;
   assert.equal(status.enabled, false);
@@ -70,23 +93,28 @@ test('confirming with the right code enforces it, and a wrong code does not', as
   const refused = await login();
   assert.equal(refused.status, 401);
   assert.equal(refused.body.code, 'TOTP_REQUIRED');
-  const accepted = await login(totpCode(secret));
+  // The next window's code, not the one just used to confirm: a code now signs in once, so reusing
+  // the confirmation code would (correctly) be refused as a replay.
+  const accepted = await login(totpCode(secret, Date.now() + 30_000));
   assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
   assert.ok(accepted.body.token);
 });
 
 test('a borrowed session cannot strip the factor without the password', async () => {
-  const stripped = await client.delete('/api/me/2fa').set(auth).send({ password: 'not-it' });
+  // Its own account and its own clock: a code buys exactly one action, so a test that signs in and
+  // then turns the factor off needs two steps no other test has spent.
+  const { token: signedIn, secret } = await enrolFreshAdmin();
+
+  const stripped = await client.delete('/api/me/2fa').set({ Authorization: `Bearer ${signedIn}` }).send({ password: 'not-it' });
   assert.equal(stripped.status, 403);
-  assert.equal((await client.get('/api/me/2fa').set(auth)).body.enabled, true, 'still on');
+  assert.equal((await client.get('/api/me/2fa').set({ Authorization: `Bearer ${signedIn}` })).body.enabled, true, 'still on');
 
   // The right password takes it off, and the password alone signs in again.
-  const secret = String(store.get("SELECT totp_secret FROM users WHERE role='admin'")!.totp_secret);
-  const fresh = (await login(totpCode(secret))).body.token;
-  const off = await client.delete('/api/me/2fa').set({ Authorization: `Bearer ${fresh}` }).send({ password: ADMIN_PASSWORD });
+  const off = await client.delete('/api/me/2fa').set({ Authorization: `Bearer ${signedIn}` }).send({ password: ADMIN_PASSWORD });
   assert.equal(off.status, 200, JSON.stringify(off.body));
-  assert.equal((await client.get('/api/me/2fa').set({ Authorization: `Bearer ${fresh}` })).body.enabled, false);
-  assert.ok((await login()).body.token);
+  assert.equal((await client.get('/api/me/2fa').set({ Authorization: `Bearer ${signedIn}` })).body.enabled, false);
+  const session = (await client.post('/api/auth/login').send({ email: signedInEmail, password: ADMIN_PASSWORD })).body.token;
+  assert.ok(session, 'the password alone is enough again');
 });
 
 test('the installation-wide secret still protects an account that never enrolled', async () => {
