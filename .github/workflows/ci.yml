@@ -147,10 +147,6 @@ jobs:
         run: |
           set -o pipefail
           npm run test:e2e 2>&1 | tee playwright.log
-      - name: Playwright
-        run: |
-          set -o pipefail
-          npm run test:e2e 2>&1 | tee playwright.log
       # Build logs are not always reachable from automation; surface the failing test in the
       # check-run annotations so a red run is self-explanatory.
       - name: Explain the failure
