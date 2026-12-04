@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import type { Store } from './db.js';
 
 /**
  * Time-based one-time passwords (RFC 6238) for the manager account.
@@ -78,6 +79,77 @@ export function verifyTotp(secret: string, code: string, at: number = Date.now()
 }
 
 /** A fresh 160-bit secret, the size the RFC recommends. */
+/**
+ * Which time-step a code belongs to, or null when it is not valid at `at`.
+ *
+ * Split out from `verifyTotp` so a caller can record the step it consumed. The step — not the code
+ * — is the replay key: all three accepted windows collapse to one integer, and the check survives a
+ * code being different digits for the same step.
+ */
+export function matchingTotpStep(secret: string, code: string, at: number = Date.now(), stepSeconds = 30): number | null {
+  const given = String(code ?? '').replace(/\s/g, '');
+  if (!/^\d{6}$/.test(given)) return null;
+  for (const offset of [-1, 0, 1]) {
+    const expected = totpCode(secret, at + offset * stepSeconds * 1000, stepSeconds);
+    if (timingSafeEqual(Buffer.from(expected), Buffer.from(given))) {
+      return Math.floor((at + offset * stepSeconds * 1000) / (stepSeconds * 1000));
+    }
+  }
+  return null;
+}
+
+/**
+ * Check a code and burn its time-step, in one transaction.
+ *
+ * Verifying and then recording separately is the whole bug: two requests carrying the same code
+ * both verify, and both succeed. The `UPDATE … WHERE totp_last_step < ?` is the compare-and-swap —
+ * `changes === 0` means another request already spent this step, whatever the order the two
+ * arrived in.
+ *
+ * `afterSuccess` runs inside the same transaction, so a caller that creates a session cannot have a
+ * session from a use of the code that lost the race.
+ *
+ * Returns 'ok', or the reason the code was refused: 'invalid' (wrong digits) or 'replayed' (this
+ * step was already spent). The caller reports them differently, because «that code was already
+ * used» is actionable and «wrong code» is not.
+ */
+export function consumeTotpCode(store: Store, userId: string, secret: string, code: string, options: {
+  at?: number; stepSeconds?: number; afterSuccess?: () => void;
+} = {}): 'ok' | 'invalid' | 'replayed' {
+  const at = options.at ?? Date.now();
+  const stepSeconds = options.stepSeconds ?? 30;
+  const step = matchingTotpStep(secret, code, at, stepSeconds);
+  if (step === null) return 'invalid';
+  /*
+   * The mark is the step of the **code**, and the guard is `>=`, not `>`.
+   *
+   * Two failure modes pulled in opposite directions and both are real:
+   *
+   * - Receiving an old window (the step before) and storing it as «now» refuses the person's
+   *   current code afterwards, because the current step is not above the mark. A lockout dressed up
+   *   as replay protection.
+   * - Accepting a *later* window and storing only it leaves the earlier codes of that same ±1
+   *   spread still spendable.
+   *
+   * `>=` closes both. A code at or below the highest step ever accepted is refused — so the same
+   * code cannot be used twice, and an older window cannot slip in after a newer one — while a newer
+   * step is always accepted, so nobody is locked out of the code their phone shows next. The cost
+   * is that a person who signs in twice within one thirty-second window must wait for the next one,
+   * which is the correct behaviour for a one-time password.
+   *
+   * The comparison is one atomic statement: SQLite serialises the write, so exactly one of two
+   * racing requests carrying the same code sees a row change.
+   */
+  let outcome: 'ok' | 'replayed' = 'replayed';
+  store.transaction(() => {
+    const result = store.run('UPDATE users SET totp_last_step=? WHERE id=? AND totp_last_step<?', step, userId, step);
+    if (Number(result.changes) === 0) return;
+    options.afterSuccess?.();
+    outcome = 'ok';
+  });
+  return outcome;
+}
+
 export function newTotpSecret(): string {
   return base32Encode(randomBytes(20));
 }

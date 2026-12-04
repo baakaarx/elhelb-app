@@ -1,7 +1,7 @@
 import type { Express, RequestHandler } from 'express';
 import { z } from 'zod';
 import type { Store } from './db.js';
-import { newTotpSecret, otpauthUrl, verifyTotp } from './totp.js';
+import { consumeTotpCode, newTotpSecret, otpauthUrl } from './totp.js';
 import { verifyPassword } from './auth.js';
 
 /**
@@ -62,9 +62,16 @@ export function mountTotpRoutes(app: Express, deps: TotpDeps): void {
     const user = store.get('SELECT totp_secret FROM users WHERE id=?', res.locals.user.id);
     const secret = String(user?.totp_secret || '');
     if (!secret) { res.status(409).json({ error: 'ابدأ التفعيل الأول عشان يطلع لك كود المسح.', code: 'NOT_STARTED' }); return; }
-    if (!verifyTotp(secret, parsed.data.code)) { res.status(401).json({ error: 'الرمز غير صحيح أو انتهت صلاحيته — جرّب الرمز الحالي.', code: 'TOTP_INVALID' }); return; }
-    store.run('UPDATE users SET totp_confirmed_at=? WHERE id=?', Date.now(), res.locals.user.id);
-    store.audit(res.locals.user.id, 'auth.2fa.enabled');
+    // The code is burned here too: otherwise confirming twice was allowed, and the same code could
+    // then be used to sign in as well. One code, one action.
+    const consumed = consumeTotpCode(store, res.locals.user.id, secret, parsed.data.code, {
+      afterSuccess: () => {
+        store.run('UPDATE users SET totp_confirmed_at=? WHERE id=?', Date.now(), res.locals.user.id);
+        store.audit(res.locals.user.id, 'auth.2fa.enabled');
+      },
+    });
+    if (consumed === 'invalid') { res.status(401).json({ error: 'الرمز غير صحيح أو انتهت صلاحيته — جرّب الرمز الحالي.', code: 'TOTP_INVALID' }); return; }
+    if (consumed === 'replayed') { res.status(401).json({ error: 'الرمز ده استُخدم قبل كده — استنى الرمز اللي بعده.', code: 'TOTP_REPLAYED' }); return; }
     res.json({ ok: true, enabled: true });
   });
 

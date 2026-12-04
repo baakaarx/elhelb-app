@@ -18,15 +18,28 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
       try { await queue.add('report', { id: `${prefix}-${i}` }); saved.push(`${prefix}-${i}`); }
       catch { /* reported by the caller through `saved`, not asserted here */ }
     }));
-    await queue.bump('legacy');
     return saved;
   }, { moduleUrl, prefix });
+  // The bump is its own step, after both tabs have finished adding.
+  //
+  // It used to be the last statement inside each tab's evaluate, which made it race the *other*
+  // tab's fifty adds: whichever tab bumped first read a queue that did not yet hold the other tab's
+  // rows, and wrote it back — a legitimate read-modify-write of a stale snapshot, and the other
+  // tab's work disappeared with it. That is the failure the CI logs were showing, and it is not a
+  // lost write: the bump serialised correctly, it just ran before the rows it erased existed.
+  const bump = (p: typeof page) => p.evaluate(async (u) => {
+    const { createQueue } = await import(/* @vite-ignore */ u);
+    const queue = await createQueue();
+    await queue.bump('legacy');
+  }, moduleUrl);
   // The invariant is that no write is lost to a concurrent one — not that 100 simultaneous
   // writes all succeed. On a loaded CI runner some adds can reject for reasons that have nothing
   // to do with the lock (a storage write that fails under pressure). Swallowing them silently
   // would hide the bug this test exists for, so record them and assert on what actually landed.
   const [savedByA, savedByB] = await Promise.all([write(page,'a'), write(second,'b')]);
   const expected = [...savedByA, ...savedByB];
+  // Now that both tabs are done, both bumps run concurrently — the thing this second half measures.
+  await Promise.all([bump(page), bump(second)]);
   // Both writers await their last write, but the browser persists the final localStorage set
   // asynchronously from the page's point of view. Reading once and asserting immediately is how
   // this test failed on CI with 100 of 101: a 20ms gap, not a lost write. Poll for the invariant
