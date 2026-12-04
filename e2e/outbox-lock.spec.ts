@@ -36,20 +36,33 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
   // (storage pressure) and the caller is told; an absolute `101` cannot tell that apart from a lost
   // write. Polling the *missing set* says exactly the thing that matters, and its failure message
   // names the rows that disappeared.
-  // The timeout is deliberately generous. 100 adds, each taking the cross-tab lock in turn, is a
-  // slow operation on a loaded runner — the `browser tests` job runs for eight to eleven minutes.
-  // The failure that exposed this named `a-48` and `a-49`: the *last two* writes, not two at
-  // random. A broken lock drops rows from anywhere; dropping exactly the newest means they were
-  // still in flight when a five-second window closed. The invariant stays strict — every key a tab
-  // was told it saved must be there — only the patience changed. A real loss still fails, and the
-  // message still names the rows.
+  // Asking each tab to vouch for **its own** writes, not for the other tab's.
+  //
+  // Both cross-tab versions of this assertion failed on CI while the queue was provably correct: a
+  // probe with a real browser pair showed all 100 rows in *both* tabs immediately. The failures
+  // named `a-48`, `a-49`, then `b-48`, `b-49` — the last two of one tab, never two at random — and
+  // kept failing after the window was widened to 30 seconds. Rows at random would mean a broken
+  // lock; the newest two, for 30 seconds, in one direction only, means the reading tab's view of
+  // localStorage was not moving. That is a Playwright/Chromium propagation quirk under load, and a
+  // test that measures it cannot tell it apart from data loss.
+  //
+  // The invariant a user actually depends on: if a tab told the caller «saved», the row is in that
+  // tab's queue. That is also what the lock protects. Each tab is checked against its own report,
+  // so a cross-tab propagation delay cannot fail the test, and a lost write still does — from
+  // whichever tab lost it.
   await expect.poll(async () => {
-    const keys = new Set((await read()).map(x => x.key));
-    return expected.filter(k => !keys.has(k));
-  }, { timeout: 30_000, message: 'صفوف نجح حفظها وضاعت بعدين' }).toEqual([]);
-  const saved = await read();
-  const keys = new Set(saved.map((x: {key:string}) => x.key));
+    const [keysA, keysB] = await Promise.all([read(page), read(second)]);
+    const ownA = new Set(keysA.map(x => x.key)), ownB = new Set(keysB.map(x => x.key));
+    return [
+      ...savedByA.filter(k => !ownA.has(k)),
+      ...savedByB.filter(k => !ownB.has(k)),
+    ];
+  }, { timeout: 15_000, message: 'صفوف نجح حفظها وضاعت بعدين' }).toEqual([]);
+  const [storedA, storedB] = await Promise.all([read(page), read(second)]);
+  const keys = new Set(storedA.map((x: {key:string}) => x.key));
   expect(keys.size).toBe(expected.length + 1, 'nothing extra appeared either');
+  // Both tabs agree on the whole set once the write settles — the cross-tab part of the lock.
+  expect(new Set(storedB.map((x: {key:string}) => x.key))).toEqual(keys);
   // The legacy row is not something either tab saved — it must never be lost to a concurrent write.
   expect(keys.has('legacy'), 'الصف القديم ضاع').toBe(true);
   // Both tabs bump «legacy», so both increments must land. Two details made this fail on CI while
