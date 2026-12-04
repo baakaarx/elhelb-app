@@ -191,3 +191,37 @@ test('a customer holding more credit than the allowance is told zero, not a nega
     "SELECT metadata AS meta FROM audit_log WHERE action='sales.receipt.excess_confirmed' ORDER BY rowid DESC LIMIT 1")?.meta));
   assert.ok(meta.ceilingPiasters < 0, 'the audit records the real, negative ceiling');
 });
+
+test('the field collection route names the same zero ceiling the office route does', async () => {
+  // Two doors, one rule. The office was fixed to floor the displayed ceiling at zero; the field
+  // route reads the same helper, so it must not print «أقصى مبلغ −٤٥٬٠٠٠ جنيه» to an engineer
+  // standing in front of a customer who is already in credit.
+  const id = await customer();
+  assert.equal((await client.post('/api/sales/receipts').set(office).send({
+    id: randomUUID(), customerId: id, amount: 20_000, method: 'cash', advance: true, confirmExcess: true,
+  })).status, 201, 'the customer now holds more credit than the allowance');
+
+  const collectionId = randomUUID();
+  const created = await client.post('/api/field-collections').set(rep).send({
+    id: collectionId, customerId: id, amount: 1_000,
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+
+  const decided = await client.patch(`/api/field-collections/${collectionId}`).set(office).send({
+    decision: 'approve', reason: 'اختبار السقف من الميدان',
+  });
+  assert.equal(decided.status, 409, 'a deposit on a fully spent ceiling needs a decision');
+  assert.equal(decided.body.code, 'PAYMENT_OVER_CEILING');
+  assert.equal(decided.body.ceiling, 0, 'the ceiling the field is shown is floored at zero too');
+  assert.ok(!String(decided.body.error).includes('-'), `no negative figure reaches the field: ${decided.body.error}`);
+
+  // Confirming accepts it, and then the audit records the true, negative ceiling — the record must
+  // not be flattered by the display floor.
+  const confirmed = await client.patch(`/api/field-collections/${collectionId}`).set(office).send({
+    decision: 'approve', confirmExcess: true, reason: 'المهندس واقف قدام العميل ومعه الفلوس',
+  });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+  const meta = JSON.parse(String(store.get(
+    "SELECT metadata AS meta FROM audit_log WHERE action='collection.excess_confirmed' ORDER BY rowid DESC LIMIT 1")?.meta ?? '{}'));
+  assert.ok(meta.ceilingPiasters < 0, 'the record keeps the real arithmetic');
+});
