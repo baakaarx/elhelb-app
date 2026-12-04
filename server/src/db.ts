@@ -1154,9 +1154,48 @@ export class Store {
   }
   all(sql: string, ...params: any[]): Row[] { return this.db.prepare(sql).all(...params) as Row[]; }
   run(sql: string, ...params: any[]) { return this.db.prepare(sql).run(...params); }
+  /** Depth of nested `transaction` calls on this connection; 0 means no transaction is open. */
+  private depth = 0;
   transaction(fn: () => void) {
+    // Nested calls used to run `BEGIN IMMEDIATE` a second time, which SQLite rejects — and the
+    // rejection aborted the caller's work with a message about a transaction it never mentioned.
+    // The inner call now becomes a SAVEPOINT: it can roll back its own work without discarding the
+    // outer transaction, which is what a helper that is sometimes called inside one expects.
+    if (this.depth > 0) {
+      const savepoint = `sp_${this.depth}`;
+      this.db.exec(`SAVEPOINT ${savepoint}`);
+      this.depth++;
+      try {
+        fn();
+        this.db.exec(`RELEASE ${savepoint}`);
+      } catch (e) {
+        // A failed rollback must not leave the connection believing it is nested: the outer
+        // `finally` resets to 0 only when the outermost call unwinds.
+        try { this.db.exec(`ROLLBACK TO ${savepoint}`); this.db.exec(`RELEASE ${savepoint}`); }
+        catch { this.depth = 0; throw e; }
+        throw e;
+      } finally { this.depth--; }
+      return;
+    }
     this.db.exec('BEGIN IMMEDIATE');
-    try { fn(); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    this.depth = 1;
+    try { fn(); this.db.exec('COMMIT'); }
+    catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    finally { this.depth = 0; }
+  }
+  /**
+   * A consistent read that does not take the write lock.
+   *
+   * `BEGIN IMMEDIATE` reserves the write lock up front, which is right for a write (it fails fast
+   * instead of discovering the conflict at COMMIT) and wrong for a GET: a statement view took the
+   * same lock as a sale, so a busy installation serialised reads behind writes for no reason.
+   * `BEGIN DEFERRED` gives the reader a stable snapshot — every statement inside sees the same
+   * database — while writers carry on.
+   */
+  readTransaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN DEFERRED');
+    try { const result = fn(); this.db.exec('COMMIT'); return result; }
+    catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }
   audit(userId: string, action: string, metadata: object = {}) {
     this.run('INSERT INTO audit_log(user_id,action,created_at,metadata) VALUES (?,?,?,?)', userId, action, Date.now(), JSON.stringify(metadata));

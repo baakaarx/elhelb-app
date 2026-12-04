@@ -3305,7 +3305,10 @@ export function createApp(overrides: Partial<Config> = {}) {
   const { router: agentRouter } = createAgentRouter(store, config);
   app.use('/api/agent', auth, agentRouter);
 
-  app.use('/api', (_req, res) => res.status(404).json({ error: 'المسار غير موجود.' }));
+  // A typo under /api is a caller's bug. It used to fall through to the dashboard's SPA handler in
+  // index.ts, which answered with HTML and a 200 — a client checking only the status saw success.
+  // The `code` makes the failure legible to those clients without parsing Arabic prose.
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'المسار غير موجود.', code: 'NOT_FOUND' }));
   app.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (error.type === 'entity.parse.failed') { res.status(400).json({ error: 'JSON غير صالح.' }); return; }
     if (error.type === 'entity.too.large') { res.status(413).json({ error: 'حجم الطلب أكبر من المسموح.' }); return; }

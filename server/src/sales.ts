@@ -435,7 +435,10 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     return {type,record,lines,events,version,revision:events.length,balancePiasters:balance(String(record.customerId)),
       cashRemaining:Number(record.paid)-Number(store.get(`SELECT COALESCE(SUM(cash_piasters),0) AS n FROM office_corrections_v1 WHERE ${key}=?`,targetId)?.n||0),snapshot:snapshot??null};
   }
-  const readDetail=(type:string,targetId:string):ReturnType<typeof detail>=>{let result:ReturnType<typeof detail>=null;store.transaction(()=>{result=detail(type,targetId);});return result;};
+  // A GET, so it must not take the write lock: a statement being read on a busy installation
+  // should not queue behind — or in front of — every sale. Consistency is still guaranteed, because
+  // every statement inside a deferred transaction sees the same snapshot.
+  const readDetail=(type:string,targetId:string):ReturnType<typeof detail>=>store.readTransaction(()=>detail(type,targetId));
   /**
    * The old balance — the debt a customer walked in with — was recorded exactly once and could
    * never be changed, so one mistyped digit meant editing the database by hand while every

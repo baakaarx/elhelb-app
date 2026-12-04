@@ -1,0 +1,130 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import request from 'supertest';
+import { createApp } from '../src/app.js';
+import { Store } from '../src/db.js';
+
+function tempStore(): { store: Store; cleanup: () => void } {
+  const directory = mkdtempSync(join(tmpdir(), 'elhelp-tx-'));
+  const store = new Store(join(directory, 'tx.db'));
+  return { store, cleanup: () => { store.close(); rmSync(directory, { recursive: true, force: true }); } };
+}
+
+/**
+ * A nested transaction must not destroy the caller's work.
+ *
+ * `BEGIN IMMEDIATE` inside an already-open transaction is an error in SQLite, and the error took
+ * the outer transaction with it. A helper that is safe to call on its own — and is called from
+ * inside another transaction by one of its callers — would abort everything around it and leave a
+ * message about a transaction the caller never started.
+ */
+test('a transaction inside a transaction becomes a savepoint and both writes land', () => {
+  const { store, cleanup } = tempStore();
+  try {
+    store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('c1','عميل',0,0)");
+    store.transaction(() => {
+      store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('c2','تاني',0,0)");
+      store.transaction(() => {
+        store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('c3','تالت',0,0)");
+      });
+    });
+    assert.equal(Number(store.get('SELECT COUNT(*) AS n FROM customers')?.n), 3);
+  } finally { cleanup(); }
+});
+
+test('an inner failure rolls back only the inner work, and the outer can still commit', () => {
+  const { store, cleanup } = tempStore();
+  try {
+    store.transaction(() => {
+      store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('outer','خارجي',0,0)");
+      assert.throws(() => store.transaction(() => {
+        store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('inner','داخلي',0,0)");
+        throw new Error('رفض داخلي');
+      }), /رفض داخلي/);
+    });
+    assert.ok(store.get("SELECT id FROM customers WHERE id='outer'"), 'the outer row survived');
+    assert.equal(store.get("SELECT id FROM customers WHERE id='inner'"), undefined, 'the inner row was undone');
+  } finally { cleanup(); }
+});
+
+test('an outer failure still rolls back everything, nested work included', () => {
+  const { store, cleanup } = tempStore();
+  try {
+    assert.throws(() => store.transaction(() => {
+      store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('a','أ',0,0)");
+      store.transaction(() => {
+        store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('b','ب',0,0)");
+      });
+      throw new Error('فشل خارجي');
+    }), /فشل خارجي/);
+    assert.equal(Number(store.get('SELECT COUNT(*) AS n FROM customers')?.n), 0, 'nothing was left behind');
+  } finally { cleanup(); }
+});
+
+test('the connection is usable again after a nested failure', () => {
+  // A depth counter that leaks would make every later transaction a savepoint with no outer one.
+  const { store, cleanup } = tempStore();
+  try {
+    assert.throws(() => store.transaction(() => {
+      store.transaction(() => { throw new Error('داخلي'); });
+    }));
+    store.transaction(() => {
+      store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('after','بعد',0,0)");
+    });
+    assert.ok(store.get("SELECT id FROM customers WHERE id='after'"), 'a plain transaction still commits');
+  } finally { cleanup(); }
+});
+
+test('a reader does not take the write lock', () => {
+  // BEGIN IMMEDIATE on a GET serialised every statement view behind every sale. A deferred reader
+  // holds a snapshot; the proof that it no longer reserves the write lock is that a second
+  // connection can write while the read transaction is open.
+  const directory = mkdtempSync(join(tmpdir(), 'elhelp-read-'));
+  const path = join(directory, 'read.db');
+  try {
+    const writer = new Store(path);
+    writer.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('c1','عميل',0,0)");
+    const reader = new Store(path);
+
+    let wroteDuringRead = false;
+    reader.readTransaction(() => {
+      // The snapshot opens at the first read — SQLite's deferred semantics — so read before writing
+      // to establish it, then prove the writer is not blocked.
+      const before = Number(reader.get('SELECT COUNT(*) AS n FROM customers')?.n);
+      assert.equal(before, 1, 'the snapshot sees the database as of the first read');
+      // With BEGIN IMMEDIATE this insert would block on the writer's reserved lock.
+      writer.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('c2','تاني',0,0)");
+      wroteDuringRead = true;
+      // The snapshot holds: the row written after it opened is not visible inside the transaction.
+      assert.equal(Number(reader.get('SELECT COUNT(*) AS n FROM customers')?.n), 1, 'the read stays consistent');
+    });
+    assert.equal(wroteDuringRead, true, 'a writer was not blocked by the open read');
+    assert.equal(Number(reader.get('SELECT COUNT(*) AS n FROM customers')?.n), 2, 'the new row is visible after commit');
+    reader.close(); writer.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+/**
+ * An unknown API path is a caller's bug, not a page.
+ */
+test('an unknown API route answers 404 JSON, not the dashboard', async () => {
+  const instance = createApp({
+    dbPath: ':memory:', production: false, timezone: 'Africa/Cairo',
+    adminEmail: 'office@test.local', adminPassword: 'AdminPassword123!', allowedOrigins: [],
+    apiRateLimit: { windowMs: 60_000, limit: 100_000 },
+  });
+  try {
+    const client = request(instance.app);
+    for (const method of ['get', 'post'] as const) {
+      const response = await client[method]('/api/does-not-exist');
+      assert.equal(response.status, 404, `${method.toUpperCase()} /api/does-not-exist`);
+      assert.match(String(response.headers['content-type']), /application\/json/);
+      assert.equal(response.body.code, 'NOT_FOUND');
+    }
+    // A real route still works, so the guard is not simply swallowing everything under /api.
+    assert.equal((await client.get('/api/health')).status, 200);
+  } finally { await instance.close(); }
+});
