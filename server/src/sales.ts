@@ -206,7 +206,9 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       const condition=active?'c.active=1':'1=1';
       const search=`(instr(${searchColumn('c.name')},?)>0 OR instr(${searchColumn('c.phone')},?)>0 OR instr(${searchColumn('c.id')},?)>0)`;
       const where=`${condition} AND (?='' OR ${search})`;
-      const args=active?[needle,needle,needle,needle]:[needle,needle,needle,needle];
+      // One array for both branches: the two used to be written out separately and were identical,
+      // which reads like a difference that matters and invites someone to «restore» it.
+      const args=[needle,needle,needle,needle];
       const total=Number(store.get(`SELECT COUNT(*) AS n FROM customers c WHERE ${where}`,...args)?.n||0);
       const rows=active
         ?store.all(`SELECT c.id,c.name,c.phone,c.price_tier_id AS priceTierId,EXISTS(SELECT 1 FROM office_debts_v1 d WHERE d.customer_id=c.id) AS hasOpening FROM customers c WHERE ${where} ORDER BY c.name COLLATE NOCASE,c.id LIMIT ? OFFSET ?`,...args,limit,offset)

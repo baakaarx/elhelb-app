@@ -128,3 +128,24 @@ test('an unknown API route answers 404 JSON, not the dashboard', async () => {
     assert.equal((await client.get('/api/health')).status, 200);
   } finally { await instance.close(); }
 });
+
+test('a malformed allowance stops the server instead of silently using the default', async () => {
+  // The key used to be read inside a module that nothing validated, so a typo like «10,000» was
+  // accepted and quietly ignored: the operator believed he had raised the ceiling and the server
+  // carried on refusing deposits. `readConfig` now refuses to start.
+  const { readConfig } = await import('../src/config.js');
+  const original = process.env.ADVANCE_ALLOWANCE_PIASTERS;
+  try {
+    process.env.ADVANCE_ALLOWANCE_PIASTERS = '10,000';
+    assert.throws(() => readConfig(), /ADVANCE_ALLOWANCE_PIASTERS/);
+    process.env.ADVANCE_ALLOWANCE_PIASTERS = '-500';
+    assert.throws(() => readConfig(), /ADVANCE_ALLOWANCE_PIASTERS/);
+    process.env.ADVANCE_ALLOWANCE_PIASTERS = '500000';
+    assert.equal(readConfig().advanceAllowancePiasters, 500_000, 'a valid value is read');
+    delete process.env.ADVANCE_ALLOWANCE_PIASTERS;
+    assert.equal(readConfig().advanceAllowancePiasters, 1_000_000, 'unset means the documented default');
+  } finally {
+    if (original === undefined) delete process.env.ADVANCE_ALLOWANCE_PIASTERS;
+    else process.env.ADVANCE_ALLOWANCE_PIASTERS = original;
+  }
+});

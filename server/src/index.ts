@@ -27,6 +27,10 @@ instance.httpServer.listen(instance.config.port, instance.config.host, () => {
   console.log(`Elhelb engineer server is listening on ${instance.config.host}:${instance.config.port}`);
   // The manager address comes from ADMIN_EMAIL; never print the password.
   console.log(`Manager account: ${instance.config.adminEmail}`);
+  // Printed at start so an operator can see the ceiling the server actually resolved — the value
+  // used to be read deep inside a module with nothing reporting it, and «I set the variable» was
+  // impossible to check without making a deposit.
+  console.log(`Advance allowance: ${instance.config.advanceAllowancePiasters} piastres (${instance.config.advanceAllowancePiasters / 100} EGP)`);
 });
 let closing = false;
 async function shutdown() {

@@ -602,9 +602,18 @@ export class Store {
         -- promise made inside a swept visit is still a promise. The order survives; it only stops claiming
         -- a visit it can no longer point at.
         visit_id TEXT REFERENCES visits(id) ON DELETE SET NULL,
-        -- draft: on the phone, not sent. sent: the office's turn. priced: the team put the numbers on it
-        -- and closed it. There is no «cancelled» on purpose — a field order going away is a decision
-        -- somebody signs, not a row that disappears, and it will be added with its reason when it is needed.
+        -- draft: on the phone, not sent. sent: the office's turn. priced: RETIRED.
+        --
+        -- The value priced is a legacy one, kept because CHECK constraints cannot be narrowed in SQLite
+        -- and
+        -- an old installation may still hold such rows. Nothing in this server writes it: the pricing
+        -- route returns 410 ORDER_PRICING_DISABLED, because the price now lives with the accountant
+        -- and reaches this system as an invoice. Every read that mentions it does so to keep those
+        -- legacy rows visible to the office, not to support the flow. If pricing ever returns here,
+        -- revive it deliberately — total, priced_at and priced_by are likewise only read.
+        --
+        -- There is no «cancelled» on purpose — a field order going away is a decision somebody
+        -- signs, not a row that disappears, and it will be added with its reason when it is needed.
         status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','sent','priced')),
         notes TEXT NOT NULL DEFAULT '',
         -- The engineer's free-text recommendation, preserved separately from the office's invoice.
