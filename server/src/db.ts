@@ -215,6 +215,16 @@ export class Store {
         from_warehouse_id TEXT REFERENCES warehouses(id) ON DELETE RESTRICT,
         to_warehouse_id TEXT REFERENCES warehouses(id) ON DELETE RESTRICT,
         milli_qty INTEGER NOT NULL CHECK(milli_qty >= 0), note TEXT NOT NULL DEFAULT '',
+        -- What put the stock where it is. kind says which way the goods moved; this says who
+        -- decided, and without it a sale and a hand-balanced shelf were both just out — so the
+        -- corrections screen could not tell one from the other, and a manual write-down never
+        -- appeared there at all. 'unknown' is reserved for rows that predate the column and whose
+        -- note matches nothing the server writes; see the backfill for the patterns it recognises.
+        -- The default is 'unknown', not 'manual': a writer that forgets the column must not put a
+        -- plausible-looking «somebody wrote this down by hand» entry on the loss screen. Being
+        -- absent from that screen is the safe failure; a false entry there is not.
+        source TEXT NOT NULL DEFAULT 'unknown'
+          CHECK(source IN ('opening','in','out','transfer','sale','sale_correction','count','supplier_return','lot_receipt','manual','unknown')),
         actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
         actor_name TEXT NOT NULL, created_at INTEGER NOT NULL
       );
@@ -765,6 +775,37 @@ export class Store {
         CREATE INDEX IF NOT EXISTS field_collections_status ON field_collections_v1(status, created_at);
       `);
     }
+    // What produced each movement. Added after the fact because kind alone cannot answer it: a
+    // sale writes out with a free-text note saying so, and a hand-balanced shelf writes the same
+    // out with whatever the operator typed — so the corrections screen had no way to show a
+    // manual write-down, and the office could not tell «sold» from «somebody dropped the count».
+    //
+    // The backfill reads the notes this server has actually written. Anything unrecognised becomes
+    // 'unknown' rather than 'manual': guessing that an old row was hand-entered would put a
+    // plausible-looking entry on a screen where the office reviews losses.
+    const movementColumns = new Set(this.all('PRAGMA table_info(inventory_movements)').map(column => column.name));
+    if (movementColumns.size && !movementColumns.has('source')) {
+      this.db.exec(`
+        ALTER TABLE inventory_movements ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown';
+        UPDATE inventory_movements SET source = CASE
+          WHEN kind = 'opening' THEN 'opening'
+          WHEN kind = 'count' THEN 'count'
+          WHEN kind = 'supplier_return' THEN 'supplier_return'
+          WHEN kind = 'transfer' THEN 'transfer'
+          WHEN kind = 'sale' THEN 'sale'
+          WHEN kind = 'out' AND note LIKE 'صرف للفاتورة رقم %' THEN 'sale'
+          WHEN kind = 'in' AND note LIKE 'مرتجع تالف لـ%' THEN 'sale_correction'
+          WHEN kind = 'in' AND note LIKE '% لـ% - مرجع التصحيح %' THEN 'sale_correction'
+          WHEN kind = 'in' AND note LIKE 'تشغيلة %' THEN 'lot_receipt'
+          WHEN kind = 'in' THEN 'in'
+          WHEN kind = 'out' THEN 'unknown'
+          ELSE 'unknown'
+        END;
+      `);
+      this.run("INSERT OR IGNORE INTO inventory_migrations(name) VALUES ('movement_source_v1')");
+      // The rebuild below recreates the table from an explicit column list; now that the list has a
+      // new member, a database that needs both must not lose what this block just filled in.
+    }
     // Stocktakes, their corrections and supplier returns are ordinary inventory movements so they
     // appear in the same warehouse history, but the original table's CHECK allowed four kinds only.
     // Rebuilding is the only way to widen a CHECK in SQLite; ids and every column are preserved.
@@ -777,11 +818,15 @@ export class Store {
           from_warehouse_id TEXT REFERENCES warehouses(id) ON DELETE RESTRICT,
           to_warehouse_id TEXT REFERENCES warehouses(id) ON DELETE RESTRICT,
           milli_qty INTEGER NOT NULL CHECK(milli_qty >= 0), note TEXT NOT NULL DEFAULT '',
+          source TEXT NOT NULL DEFAULT 'unknown',
           actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
           actor_name TEXT NOT NULL, created_at INTEGER NOT NULL
         );
-        INSERT INTO inventory_movements_rebuilt
-          SELECT id, kind, product_id, from_warehouse_id, to_warehouse_id, milli_qty, note, actor_id, actor_name, created_at
+        -- The column list is explicit, so it must name the new column too: an INSERT with fewer
+        -- values than the table has columns fails here rather than shifting anything.
+        INSERT INTO inventory_movements_rebuilt(id, kind, product_id, from_warehouse_id, to_warehouse_id, milli_qty, note, source, actor_id, actor_name, created_at)
+          SELECT id, kind, product_id, from_warehouse_id, to_warehouse_id, milli_qty, note,
+            COALESCE(source, 'unknown'), actor_id, actor_name, created_at
           FROM inventory_movements;
         DROP TABLE inventory_movements;
         ALTER TABLE inventory_movements_rebuilt RENAME TO inventory_movements;

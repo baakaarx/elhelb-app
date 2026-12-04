@@ -116,8 +116,8 @@ export function createStockRouter(store: Store) {
           const next = current + diff;
           if (!Number.isSafeInteger(next) || next < 0) { outcome = 'short'; return; }
           store.run('UPDATE warehouse_stock SET milli_qty=? WHERE warehouse_id=? AND product_id=?', next, data.warehouseId, data.productId);
-          store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?)`,
+          store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at)
+            VALUES(?,?,?,?,?,?,?,'count',?,?,?)`,
             data.id, 'count', data.productId,
             diff < 0 ? data.warehouseId : null, diff > 0 ? data.warehouseId : null,
             Math.abs(diff), data.reason, actor.id, actor.name, Date.now());
@@ -187,8 +187,8 @@ export function createStockRouter(store: Store) {
         // there» and refuses every later sale LOT_EXPIRED.
         capLotsToShelf(store, data.warehouseId, data.productId, data.id);
         remaining = Number(store.get('SELECT milli_qty AS n FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', data.warehouseId, data.productId)?.n ?? 0) / 1000;
-        store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?)`,
+        store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at)
+          VALUES(?,?,?,?,?,?,?,'supplier_return',?,?,?)`,
           data.id, 'supplier_return', data.productId, data.warehouseId, null, moveMilli,
           `${data.supplier} · ${data.reason}`, actor.id, actor.name, Date.now());
         store.run('INSERT INTO supplier_returns_v1(id,warehouse_id,product_id,milli_qty,supplier,reason,actor_id,actor_name,created_at,request_json) VALUES(?,?,?,?,?,?,?,?,?,?)',
@@ -224,6 +224,18 @@ export function createStockRouter(store: Store) {
       r.milli_qty AS qty,r.supplier,r.reason,r.actor_name AS actorName,r.created_at AS createdAt
       FROM supplier_returns_v1 r JOIN warehouses w ON w.id=r.warehouse_id JOIN products p ON p.id=r.product_id
       ${warehouse ? 'WHERE r.warehouse_id=?' : ''} ORDER BY r.created_at DESC,r.rowid DESC LIMIT ?`, ...(warehouse ? [warehouse, limit] : [limit]));
+    // Hand-entered write-downs. Every other way stock leaves a shelf has a line on this screen —
+    // a sale is on the invoice, a stocktake is in `counts`, a supplier return is in `returns` — and
+    // a manual `out` was the one that moved the balance and trimmed the lots with nothing to explain
+    // either. `source` is how this became answerable: `kind` alone could not tell a sale (which also
+    // writes `out`) from somebody balancing a shelf by hand.
+    const manualOut = store.all(`SELECT m.id,m.from_warehouse_id AS warehouseId,w.name AS warehouseName,
+      p.name AS productName,p.unit,p.unit_size AS unitSize,m.milli_qty AS qty,m.note AS reason,
+      m.actor_name AS actorName,m.created_at AS createdAt
+      FROM inventory_movements m JOIN warehouses w ON w.id=m.from_warehouse_id JOIN products p ON p.id=m.product_id
+      WHERE m.kind='out' AND m.source='manual'
+      ${warehouse ? 'AND m.from_warehouse_id=?' : ''} ORDER BY m.created_at DESC,m.rowid DESC LIMIT ?`,
+      ...(warehouse ? [warehouse, limit] : [limit]));
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       counts: counts.map((row: any) => ({
@@ -231,6 +243,7 @@ export function createStockRouter(store: Store) {
         countQty: Number(row.countQty) / 1000, bookQty: Number(row.bookQty) / 1000, diffQty: Number(row.diffQty) / 1000,
       })),
       returns: returns.map((row: any) => ({ ...row, qty: Number(row.qty) / 1000 })),
+      manualOut: manualOut.map((row: any) => ({ ...row, qty: Number(row.qty) / 1000 })),
     });
   });
 

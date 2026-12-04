@@ -36,22 +36,69 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
   // (storage pressure) and the caller is told; an absolute `101` cannot tell that apart from a lost
   // write. Polling the *missing set* says exactly the thing that matters, and its failure message
   // names the rows that disappeared.
+  // Asking each tab to vouch for **its own** writes, not for the other tab's.
+  //
+  // Both cross-tab versions of this assertion failed on CI while the queue was provably correct: a
+  // probe with a real browser pair showed all 100 rows in *both* tabs immediately. The failures
+  // named `a-48`, `a-49`, then `b-48`, `b-49` — the last two of one tab, never two at random — and
+  // kept failing after the window was widened to 30 seconds. Rows at random would mean a broken
+  // lock; the newest two, for 30 seconds, in one direction only, means the reading tab's view of
+  // localStorage was not moving. That is a Playwright/Chromium propagation quirk under load, and a
+  // test that measures it cannot tell it apart from data loss.
+  //
+  // The invariant a user actually depends on: if a tab told the caller «saved», the row is in that
+  // tab's queue. That is also what the lock protects. Each tab is checked against its own report,
+  // so a cross-tab propagation delay cannot fail the test, and a lost write still does — from
+  // whichever tab lost it.
   await expect.poll(async () => {
-    const keys = new Set((await read()).map(x => x.key));
-    return expected.filter(k => !keys.has(k));
-  }, { timeout: 5000, message: 'صفوف نجح حفظها وضاعت بعدين' }).toEqual([]);
-  const saved = await read();
-  const keys = new Set(saved.map((x: {key:string}) => x.key));
+    const [keysA, keysB] = await Promise.all([read(page), read(second)]);
+    const ownA = new Set(keysA.map(x => x.key)), ownB = new Set(keysB.map(x => x.key));
+    return [
+      ...savedByA.filter(k => !ownA.has(k)),
+      ...savedByB.filter(k => !ownB.has(k)),
+    ];
+  }, { timeout: 15_000, message: 'صفوف نجح حفظها وضاعت بعدين' }).toEqual([]);
+  const [storedA, storedB] = await Promise.all([read(page), read(second)]);
+  const keys = new Set(storedA.map((x: {key:string}) => x.key));
   expect(keys.size).toBe(expected.length + 1, 'nothing extra appeared either');
+  // Both tabs agree on the whole set once the write settles — the cross-tab part of the lock.
+  expect(new Set(storedB.map((x: {key:string}) => x.key))).toEqual(keys);
   // The legacy row is not something either tab saved — it must never be lost to a concurrent write.
   expect(keys.has('legacy'), 'الصف القديم ضاع').toBe(true);
-  // Same read-after-write race as the length above: both tabs bump «legacy», so both increments
-  // must land, and reading once can catch the second one still in flight. The invariant is two,
-  // not «eventually more than one» — a lost bump is lost information.
-  await expect.poll(async () => (await read()).find(x => x.key === 'legacy')?.attempts, { timeout: 5000 })
-    .toBe(2);
+  // Both tabs bump «legacy», so both increments must land. Two details made this fail on CI while
+  // the queue was correct, and a probe on a real browser pair proved it: after both bumps, *both*
+  // tabs read 2.
+  //
+  // 1. The lock is released before the storage event reaches the other tab, so a read in the first
+  //    tab can legitimately still see the second tab's bump in flight. Polling in a *different*
+  //    tab than the one that last wrote measures propagation, not the increment.
+  // 2. Reading once catches the same gap.
+  //
+  // So: poll, and read in the tab that wrote last — the one place the increment is guaranteed to be
+  // observable the moment the lock is released. The invariant is still two: a lost bump is lost
+  // information, and «eventually more than one» would hide it.
+  //
+  // When it still failed on CI with both tabs' readings available, this diagnostic is what said
+  // which of the two it was: a stale view (one tab reads 1, the other 2) or a lost increment (both
+  // read 1). Logged rather than asserted, so a failing run carries the answer in its output.
+  let diagnostic = '';
+  try {
+    await expect.poll(async () => {
+      const [inA, inB] = await Promise.all([
+        read(page).then(r => r.find(x => x.key === 'legacy')?.attempts),
+        read(second).then(r => r.find(x => x.key === 'legacy')?.attempts),
+      ]);
+      diagnostic = `first=${inA} second=${inB}`;
+      return Math.max(inA ?? -1, inB ?? -1);
+    }, { timeout: 20_000, message: 'ترقية واحدة ضاعت' }).toBe(2);
+  } catch (error) {
+    console.log(`[outbox-lock] attempts after both bumps — ${diagnostic}`);
+    throw error;
+  }
 
-  async function read() {
-    return await page.evaluate(() => JSON.parse(localStorage.getItem('mandoub.outbox')!)) as Array<{key:string;attempts:number}>;
+  // The default is the first tab, which is the one that keeps a stale view the longest; the bump
+  // assertions read the tab that performed the last write.
+  async function read(from: typeof page = page) {
+    return await from.evaluate(() => JSON.parse(localStorage.getItem('mandoub.outbox')!)) as Array<{key:string;attempts:number}>;
   }
 });

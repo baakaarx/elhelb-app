@@ -105,8 +105,8 @@ export function createStockLotsRouter(store: Store, timezone: string) {
         // balance first, exactly like an ordinary movement.
         if (!store.get('SELECT 1 FROM warehouse_stock WHERE warehouse_id=? AND product_id=?', data.warehouseId, data.productId)) { outcome = 'no-stock'; return; }
         store.run('UPDATE warehouse_stock SET milli_qty=milli_qty+? WHERE warehouse_id=? AND product_id=?', receiveMilli, data.warehouseId, data.productId);
-        store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?)`, data.id, 'in', data.productId, null, data.warehouseId, receiveMilli,
+        store.run(`INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at)
+          VALUES(?,?,?,?,?,?,?,'lot_receipt',?,?,?)`, data.id, 'in', data.productId, null, data.warehouseId, receiveMilli,
           `تشغيلة ${data.batch}${data.expiresOn ? ` · صلاحية ${data.expiresOn}` : ''}`, actor.id, actor.name, Date.now());
         store.run(`INSERT INTO stock_lots_v1(id,warehouse_id,product_id,batch,expires_on,milli_qty,movement_id,created_at)
           VALUES(?,?,?,?,?,?,?,?)`, data.id, data.warehouseId, data.productId, data.batch, data.expiresOn ?? null, receiveMilli, data.id, Date.now());

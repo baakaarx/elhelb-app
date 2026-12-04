@@ -84,7 +84,9 @@ test('prior inventory ledger is copied once without losing balances or reimporti
     store.close(); store = new Store(dbPath);
     assert.equal(store.get('SELECT milli_qty FROM inventory_movements WHERE id=?',id)?.milli_qty, 3000);
     assert.equal(store.get("SELECT milli_qty FROM warehouse_stock WHERE warehouse_id='w' AND product_id='p'")?.milli_qty, 3000);
-    store.run("INSERT INTO inventory_movements VALUES(?,'in','p',NULL,'w',1000,'',NULL,'جديد',2)", randomUUID());
+    // Named columns, not a positional list: the table has gained a column since this test was
+    // written, and `VALUES(...)` without a list would silently encode the old shape.
+    store.run("INSERT INTO inventory_movements(id,kind,product_id,to_warehouse_id,milli_qty,note,actor_name,created_at) VALUES(?,'in','p','w',1000,'','جديد',2)", randomUUID());
     store.close(); store = new Store(dbPath);
     assert.equal(store.get('SELECT COUNT(*) AS n FROM inventory_movements')?.n, 2);
     assert.equal(store.get('SELECT COUNT(*) AS n FROM stock_movements')?.n, 1);
