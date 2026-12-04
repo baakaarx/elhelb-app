@@ -3,7 +3,9 @@ import { resolve } from 'node:path';
 
 test('طابور الويب يحفظ البيانات القديمة والتغييرات المتزامنة بين تبويبين', async ({ page, context }) => {
   const second = await context.newPage();
-  await Promise.all([page.goto('/'), second.goto('/')]);
+  // A blank page, not the app: this test measures the queue module, and loading the dashboard would
+  // run its background flush against the same localStorage the test is counting.
+  await Promise.all([page.goto('/outbox-sandbox.html'), second.goto('/outbox-sandbox.html')]);
   const moduleUrl = '/@fs' + resolve('mobile/src/queue.web.ts');
   await page.evaluate(() => localStorage.setItem('mandoub.outbox', JSON.stringify([{key:'legacy',kind:'report',payload:'{"id":"legacy"}',createdAt:1,attempts:0}])));
   // Returns the keys this tab believes it saved. A rejected add is not a saved key, so it must
