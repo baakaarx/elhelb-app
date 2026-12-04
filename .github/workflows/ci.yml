@@ -114,9 +114,36 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      # «Install Chromium» once sat for 23 minutes and ate the whole job, then the job was
+      # cancelled at its 25-minute ceiling with no failing test to show. A hung download is not a
+      # broken test, and it must not look like one: bound the step, and fall back to the browser
+      # the runner image already ships rather than stalling the pipeline.
       - name: Install Chromium
-        run: npx playwright install --with-deps chromium
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if timeout 420 npx playwright install --with-deps chromium; then
+            echo "Playwright Chromium installed."
+          else
+            echo "::warning::Playwright Chromium install did not finish; using the runner's browser."
+          fi
+      - name: Locate browser
+        id: browser
+        run: |
+          set -euo pipefail
+          exe="$(node -e "try{console.log(require('playwright-core').chromium.executablePath())}catch{console.log('')}")"
+          if [ -n "$exe" ] && [ -x "$exe" ]; then
+            echo "path=$exe" >> "$GITHUB_OUTPUT"
+            echo "Using Playwright's Chromium at $exe"
+          else
+            found="$(command -v chromium || command -v chromium-browser || command -v google-chrome || true)"
+            if [ -z "$found" ]; then echo "No browser available." >&2; exit 1; fi
+            echo "path=$found" >> "$GITHUB_OUTPUT"
+            echo "Using the runner's browser at $found"
+          fi
       - name: Playwright
+        env:
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: ${{ steps.browser.outputs.path }}
         run: |
           set -o pipefail
           npm run test:e2e 2>&1 | tee playwright.log
