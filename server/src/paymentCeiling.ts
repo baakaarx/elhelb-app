@@ -13,16 +13,20 @@ import type { Store } from './db.js';
  * before every order needs a bigger one than a contractor paid monthly. What it cannot be is
  * unlimited — that is the defect this replaced.
  */
+export const DEFAULT_ADVANCE_ALLOWANCE_PIASTERS = 1_000_000;
+
 export function advanceAllowancePiasters(override?: number): number {
   // An explicit figure wins, so a caller that already resolved configuration does not have to read
   // the environment a second time — and a test can state one without changing global state.
   if (override !== undefined) return override;
+  // Validated at startup by `readConfig`, which refuses to start on a malformed value; the read
+  // stays here rather than being snapshotted so a running server picks up a changed setting the
+  // way the tests and the deployment guide assume. The fallback below is for a reader that never
+  // went through the config at all (a script, a test), not a second opinion about validity.
   const text = (process.env.ADVANCE_ALLOWANCE_PIASTERS ?? '').trim();
-  // An unset or blank variable must fall back to the documented default — `Number('')` is 0, and 0 is
-  // itself a valid allowance, so treating the absence as a number silently refused every deposit.
-  if (!/^\d+$/.test(text)) return 1_000_000;
+  if (!/^\d+$/.test(text)) return DEFAULT_ADVANCE_ALLOWANCE_PIASTERS;
   const raw = Number(text);
-  return Number.isSafeInteger(raw) ? raw : 1_000_000;
+  return Number.isSafeInteger(raw) ? raw : DEFAULT_ADVANCE_ALLOWANCE_PIASTERS;
 }
 
 /**

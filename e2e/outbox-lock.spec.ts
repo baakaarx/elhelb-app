@@ -31,16 +31,20 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
   // asynchronously from the page's point of view. Reading once and asserting immediately is how
   // this test failed on CI with 100 of 101: a 20ms gap, not a lost write. Poll for the invariant
   // instead of racing it — and when it does fail, say which keys are missing.
-  // Wait until the count settles at what the two tabs said they saved (plus the legacy row).
-  // Any successful add that never appears is the bug; a rejected add was never promised.
-  await expect.poll(async () => (await read()).length, { timeout: 5000 })
-    .toBe(expected.length + 1);
+  // The invariant is that every key a tab was told it saved is in storage — not that a particular
+  // number of rows exists. Under contention on a loaded runner a write can be legitimately rejected
+  // (storage pressure) and the caller is told; an absolute `101` cannot tell that apart from a lost
+  // write. Polling the *missing set* says exactly the thing that matters, and its failure message
+  // names the rows that disappeared.
+  await expect.poll(async () => {
+    const keys = new Set((await read()).map(x => x.key));
+    return expected.filter(k => !keys.has(k));
+  }, { timeout: 5000, message: 'صفوف نجح حفظها وضاعت بعدين' }).toEqual([]);
   const saved = await read();
   const keys = new Set(saved.map((x: {key:string}) => x.key));
-  // A lost write is a data-loss bug, so the message names what disappeared rather than a count.
-  const missing = expected.filter(k => !keys.has(k));
-  expect(missing, `صفوف ضاعت من الطابور: ${missing.join(', ')}`).toEqual([]);
-  expect(keys.size).toBe(expected.length + 1);
+  expect(keys.size).toBe(expected.length + 1, 'nothing extra appeared either');
+  // The legacy row is not something either tab saved — it must never be lost to a concurrent write.
+  expect(keys.has('legacy'), 'الصف القديم ضاع').toBe(true);
   // Same read-after-write race as the length above: both tabs bump «legacy», so both increments
   // must land, and reading once can catch the second one still in flight. The invariant is two,
   // not «eventually more than one» — a lost bump is lost information.

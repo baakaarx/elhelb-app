@@ -761,20 +761,37 @@ export function createApp(overrides: Partial<Config> = {}) {
       res.status(409).json({ error: 'الحساب ده مربوط بحساب ' + (String(user.oauth_provider) === 'apple' ? 'Apple' : 'Google') + ' تاني. كلّم مدير المتابعة يفكّ الربط.', code: 'ACCOUNT_LINKED' });
       return;
     }
-    if (!user.oauth_subject) {
-      store.run('UPDATE users SET oauth_provider=?, oauth_subject=? WHERE id=?', provider, identity.subject, user.id);
-      if (name && !user.name) store.run('UPDATE users SET name=? WHERE id=?', name, user.id);
-    }
 
-    const session = createSession(store, user.id);
-    // Written in the same breath as the session it authorised. A crash between the two would leave a
-    // session whose token was not marked used, which is the safer of the two failures: the person
-    // signs in again and the next attempt is refused.
-    store.run('INSERT OR IGNORE INTO oauth_consumed_tokens_v1(token_digest,provider,user_id,issued_at,consumed_at) VALUES(?,?,?,?,?)',
-      identity.tokenId, provider, user.id, identity.issuedAt, Date.now());
+    // Claim the token and issue its session as one step.
+    //
+    // This used to be a SELECT followed by `INSERT OR IGNORE`, which has two holes. Two requests
+    // carrying the same id_token could both pass the SELECT before either INSERT landed, and both
+    // were then given a session. And `OR IGNORE` hid the collision from the second one: it saw
+    // success for an insert that changed nothing. Because the insert now runs inside the write
+    // transaction, the digest's primary key is what decides the winner — the loser inserts zero
+    // rows and is told the token was used, which is the truth.
+    const result: { session?: ReturnType<typeof createSession>; reused?: boolean;
+      linked?: { provider: string; subject: string } } = {};
+    store.transaction(() => {
+      const claimed = store.run('INSERT OR IGNORE INTO oauth_consumed_tokens_v1(token_digest,provider,user_id,issued_at,consumed_at) VALUES(?,?,?,?,?)',
+        identity.tokenId, provider, user.id, identity.issuedAt, Date.now());
+      if (!Number((claimed as { changes?: number })?.changes)) { result.reused = true; return; }
+      // Linking happens here rather than before the claim so a refused replay cannot rewrite
+      // which provider account this user is tied to.
+      if (!user.oauth_subject) {
+        store.run('UPDATE users SET oauth_provider=?, oauth_subject=? WHERE id=?', provider, identity.subject, user.id);
+        if (name && !user.name) store.run('UPDATE users SET name=? WHERE id=?', name, user.id);
+      }
+      result.session = createSession(store, user.id);
+      store.audit(user.id, `auth.login.${provider}`);
+    });
+    if (result.reused || !result.session) {
+      res.status(409).json({ error: 'رمز الدخول ده استُخدم قبل كده. سجّل الدخول من جديد من التطبيق.', code: 'OAUTH_TOKEN_REUSED' });
+      return;
+    }
+    const session = result.session;
     setSessionCookie(req, res, user.role as 'admin' | 'rep', session.token, SESSION_MS);
     setSessionExpiryHeaders(res, session.expiresAt);
-    store.audit(user.id, `auth.login.${provider}`);
     res.json({ ...session, user: publicUser(store.get('SELECT * FROM users WHERE id=?', user.id)!) });
   });
 
@@ -997,11 +1014,29 @@ export function createApp(overrides: Partial<Config> = {}) {
       orders: 0,
       reports: Number(store.get('SELECT COUNT(*) AS c FROM reports WHERE user_id=?', user.id)?.c || 0),
       dailyReports: Number(store.get('SELECT COUNT(*) AS c FROM daily_reports WHERE user_id=?', user.id)?.c || 0),
+      // Counted here so the manager sees it before confirming: this used to be erased by a CASCADE
+      // the preview never mentioned, so the number he agreed to was smaller than what he removed.
+      fieldCollections: Number(store.get('SELECT COUNT(*) AS c FROM field_collections_v1 WHERE rep_id=?', user.id)?.c || 0),
     };
     const retained = { orders: 0 };
+    // Approved collections are the paperwork behind real receipts. Refuse rather than erase them:
+    // the office can deactivate the account («أوقف الحساب»), which keeps that history.
+    const approvedCollections = Number(store.get(
+      "SELECT COUNT(*) AS c FROM field_collections_v1 WHERE rep_id=? AND status='approved'", user.id)?.c || 0);
+    if (approvedCollections > 0) {
+      res.status(409).json({
+        error: `الحساب ده وراه ${approvedCollections} طلب تحصيل معتمد وبيمثل إيصالات في الخزنة. أوقف الحساب بدل حذفه عشان السجل المالي يفضل سليم.`,
+        code: 'REP_HAS_APPROVED_COLLECTIONS', approvedCollections,
+      });
+      return;
+    }
     store.transaction(() => {
       // Count while holding the same write lock as the deletion.
       retained.orders = Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE user_id=?', user.id)?.c || 0);
+      // Pending and rejected requests are erased with the account: they never became money, and a
+      // RESTRICT foreign key would otherwise make every engineer with any history undeletable.
+      // Approved ones were refused above, so nothing with a receipt is in this path.
+      store.run("DELETE FROM field_collections_v1 WHERE rep_id=? AND status<>'approved'", user.id);
       // Stop the stopwatch before the row goes: a shift left open for a deleted account would keep
       // the cleanup sweeping an id nobody can sign in with any more.
       endShift(user.id);
@@ -3270,7 +3305,10 @@ export function createApp(overrides: Partial<Config> = {}) {
   const { router: agentRouter } = createAgentRouter(store, config);
   app.use('/api/agent', auth, agentRouter);
 
-  app.use('/api', (_req, res) => res.status(404).json({ error: 'المسار غير موجود.' }));
+  // A typo under /api is a caller's bug. It used to fall through to the dashboard's SPA handler in
+  // index.ts, which answered with HTML and a 200 — a client checking only the status saw success.
+  // The `code` makes the failure legible to those clients without parsing Arabic prose.
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'المسار غير موجود.', code: 'NOT_FOUND' }));
   app.use((error: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     if (error.type === 'entity.parse.failed') { res.status(400).json({ error: 'JSON غير صالح.' }); return; }
     if (error.type === 'entity.too.large') { res.status(413).json({ error: 'حجم الطلب أكبر من المسموح.' }); return; }

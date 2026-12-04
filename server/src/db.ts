@@ -390,7 +390,12 @@ export class Store {
       CREATE TABLE IF NOT EXISTS field_collections_v1 (
         id TEXT PRIMARY KEY,
         customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
-        rep_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        -- RESTRICT, not CASCADE: an approved collection is the paperwork behind a real office
+        -- receipt, and the receipt's request_json points back at this row. Deleting the engineer
+        -- used to erase the request — including the approved ones — leaving a receipt that cited a
+        -- request nobody could produce. The name is snapshotted beside the id so the row still
+        -- reads correctly if the account is ever removed.
+        rep_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
         rep_name TEXT NOT NULL,
         amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0),
         note TEXT NOT NULL DEFAULT '',
@@ -408,9 +413,9 @@ export class Store {
         receipt_id TEXT,
         created_at INTEGER NOT NULL
       );
-      CREATE INDEX IF NOT EXISTS field_collections_rep ON field_collections_v1(rep_id, created_at);
-      CREATE INDEX IF NOT EXISTS field_collections_status ON field_collections_v1(status, created_at);
-      CREATE UNIQUE INDEX IF NOT EXISTS field_collections_receipt ON field_collections_v1(receipt_id) WHERE receipt_id IS NOT NULL;
+      -- The indexes on this table are created in ensureIndexes, after the migration that rebuilds
+      -- it: a database from before the rep_id column existed cannot index a column it does not
+      -- have, and the whole startup would abort on the way to the migration that adds it.
       -- A rejection the engineer already saw; a late retry must not resurrect the request.
       CREATE TABLE IF NOT EXISTS cancelled_field_collections_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -597,9 +602,18 @@ export class Store {
         -- promise made inside a swept visit is still a promise. The order survives; it only stops claiming
         -- a visit it can no longer point at.
         visit_id TEXT REFERENCES visits(id) ON DELETE SET NULL,
-        -- draft: on the phone, not sent. sent: the office's turn. priced: the team put the numbers on it
-        -- and closed it. There is no «cancelled» on purpose — a field order going away is a decision
-        -- somebody signs, not a row that disappears, and it will be added with its reason when it is needed.
+        -- draft: on the phone, not sent. sent: the office's turn. priced: RETIRED.
+        --
+        -- The value priced is a legacy one, kept because CHECK constraints cannot be narrowed in SQLite
+        -- and
+        -- an old installation may still hold such rows. Nothing in this server writes it: the pricing
+        -- route returns 410 ORDER_PRICING_DISABLED, because the price now lives with the accountant
+        -- and reaches this system as an invoice. Every read that mentions it does so to keep those
+        -- legacy rows visible to the office, not to support the flow. If pricing ever returns here,
+        -- revive it deliberately — total, priced_at and priced_by are likewise only read.
+        --
+        -- There is no «cancelled» on purpose — a field order going away is a decision somebody
+        -- signs, not a row that disappears, and it will be added with its reason when it is needed.
         status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','sent','priced')),
         notes TEXT NOT NULL DEFAULT '',
         -- The engineer's free-text recommendation, preserved separately from the office's invoice.
@@ -717,6 +731,38 @@ export class Store {
         ALTER TABLE locations_rebuilt RENAME TO locations;
         CREATE INDEX IF NOT EXISTS locations_user_time ON locations(user_id, recorded_at);
         CREATE INDEX IF NOT EXISTS locations_recorded ON locations(recorded_at);
+      `);
+    }
+    // A filed collection must outlive the account that filed it. SQLite cannot alter a foreign
+    // key in place, so the table is rebuilt: ids and every column are preserved. Row ids stay the
+    // same, which matters because office_receipts_v1.request_json names them.
+    const collectionSql = String(this.get("SELECT sql FROM sqlite_master WHERE type='table' AND name='field_collections_v1'")?.sql || '');
+    if (collectionSql.includes('field_collections_v1') && /rep_id[^,]*ON DELETE CASCADE/.test(collectionSql)) {
+      this.db.exec(`
+        CREATE TABLE field_collections_v1_rebuilt (
+          id TEXT PRIMARY KEY,
+          customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
+          rep_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+          rep_name TEXT NOT NULL,
+          amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0),
+          note TEXT NOT NULL DEFAULT '',
+          receipt_image TEXT,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+          decided_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+          decided_by_name TEXT NOT NULL DEFAULT '',
+          decision_reason TEXT NOT NULL DEFAULT '',
+          decided_at INTEGER,
+          receipt_id TEXT,
+          created_at INTEGER NOT NULL
+        );
+        INSERT INTO field_collections_v1_rebuilt
+          SELECT id, customer_id, rep_id, rep_name, amount_piasters, note, receipt_image, status,
+                 decided_by, decided_by_name, decision_reason, decided_at, receipt_id, created_at
+          FROM field_collections_v1;
+        DROP TABLE field_collections_v1;
+        ALTER TABLE field_collections_v1_rebuilt RENAME TO field_collections_v1;
+        CREATE INDEX IF NOT EXISTS field_collections_rep ON field_collections_v1(rep_id, created_at);
+        CREATE INDEX IF NOT EXISTS field_collections_status ON field_collections_v1(status, created_at);
       `);
     }
     // Stocktakes, their corrections and supplier returns are ordinary inventory movements so they
@@ -946,6 +992,11 @@ export class Store {
       { table: 'products', index: 'products_active_category', stmt: 'CREATE INDEX IF NOT EXISTS products_active_category ON products(active, category, name COLLATE NOCASE)', needs: ['active', 'category', 'name'] },
       { table: 'product_prices', index: 'product_prices_tier', stmt: 'CREATE INDEX IF NOT EXISTS product_prices_tier ON product_prices(tier_id, price)', needs: ['tier_id', 'price'] },
       { table: 'orders', index: 'orders_rep_time', stmt: 'CREATE INDEX IF NOT EXISTS orders_rep_time ON orders(user_id, created_at)', needs: ['user_id', 'created_at'] },
+      // These live here rather than in the schema block because the table is rebuilt by a startup
+      // migration: an older database without `rep_id` must reach that migration instead of aborting.
+      { table: 'field_collections_v1', index: 'field_collections_rep', stmt: 'CREATE INDEX IF NOT EXISTS field_collections_rep ON field_collections_v1(rep_id, created_at)', needs: ['rep_id', 'created_at'] },
+      { table: 'field_collections_v1', index: 'field_collections_status', stmt: 'CREATE INDEX IF NOT EXISTS field_collections_status ON field_collections_v1(status, created_at)', needs: ['status', 'created_at'] },
+      { table: 'field_collections_v1', index: 'field_collections_receipt', stmt: 'CREATE UNIQUE INDEX IF NOT EXISTS field_collections_receipt ON field_collections_v1(receipt_id) WHERE receipt_id IS NOT NULL', needs: ['receipt_id'] },
       { table: 'orders', index: 'orders_customer_time', stmt: 'CREATE INDEX IF NOT EXISTS orders_customer_time ON orders(customer_id, created_at)', needs: ['customer_id', 'created_at'] },
       { table: 'orders', index: 'orders_visit', stmt: 'CREATE INDEX IF NOT EXISTS orders_visit ON orders(visit_id)', needs: ['visit_id'] },
       // The badge on the manager's dashboard is exactly «what is still waiting for the team», so the
@@ -1112,9 +1163,48 @@ export class Store {
   }
   all(sql: string, ...params: any[]): Row[] { return this.db.prepare(sql).all(...params) as Row[]; }
   run(sql: string, ...params: any[]) { return this.db.prepare(sql).run(...params); }
+  /** Depth of nested `transaction` calls on this connection; 0 means no transaction is open. */
+  private depth = 0;
   transaction(fn: () => void) {
+    // Nested calls used to run `BEGIN IMMEDIATE` a second time, which SQLite rejects — and the
+    // rejection aborted the caller's work with a message about a transaction it never mentioned.
+    // The inner call now becomes a SAVEPOINT: it can roll back its own work without discarding the
+    // outer transaction, which is what a helper that is sometimes called inside one expects.
+    if (this.depth > 0) {
+      const savepoint = `sp_${this.depth}`;
+      this.db.exec(`SAVEPOINT ${savepoint}`);
+      this.depth++;
+      try {
+        fn();
+        this.db.exec(`RELEASE ${savepoint}`);
+      } catch (e) {
+        // A failed rollback must not leave the connection believing it is nested: the outer
+        // `finally` resets to 0 only when the outermost call unwinds.
+        try { this.db.exec(`ROLLBACK TO ${savepoint}`); this.db.exec(`RELEASE ${savepoint}`); }
+        catch { this.depth = 0; throw e; }
+        throw e;
+      } finally { this.depth--; }
+      return;
+    }
     this.db.exec('BEGIN IMMEDIATE');
-    try { fn(); this.db.exec('COMMIT'); } catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    this.depth = 1;
+    try { fn(); this.db.exec('COMMIT'); }
+    catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    finally { this.depth = 0; }
+  }
+  /**
+   * A consistent read that does not take the write lock.
+   *
+   * `BEGIN IMMEDIATE` reserves the write lock up front, which is right for a write (it fails fast
+   * instead of discovering the conflict at COMMIT) and wrong for a GET: a statement view took the
+   * same lock as a sale, so a busy installation serialised reads behind writes for no reason.
+   * `BEGIN DEFERRED` gives the reader a stable snapshot — every statement inside sees the same
+   * database — while writers carry on.
+   */
+  readTransaction<T>(fn: () => T): T {
+    this.db.exec('BEGIN DEFERRED');
+    try { const result = fn(); this.db.exec('COMMIT'); return result; }
+    catch (e) { this.db.exec('ROLLBACK'); throw e; }
   }
   audit(userId: string, action: string, metadata: object = {}) {
     this.run('INSERT INTO audit_log(user_id,action,created_at,metadata) VALUES (?,?,?,?)', userId, action, Date.now(), JSON.stringify(metadata));

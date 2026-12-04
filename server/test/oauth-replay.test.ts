@@ -91,3 +91,29 @@ test('the retention sweep forgets spent tokens once they could not be valid anyw
   store.cleanup(30);
   assert.equal(store.get('SELECT 1 AS x FROM oauth_consumed_tokens_v1 WHERE token_digest=?', stale), undefined, 'a five-day-old token is forgotten');
 });
+
+test('two simultaneous requests with the same token issue exactly one session', async () => {
+  // The replay rule used to be a SELECT followed by `INSERT OR IGNORE`. Both requests could read
+  // «unused» before either insert landed, both were handed a session, and `OR IGNORE` hid the
+  // collision — the loser saw success for a write that changed nothing. Firing them together is
+  // the only way to catch that: one at a time, the SELECT always sees the previous insert.
+  // The email is already linked to `google-subject-1` by the first test, so the parallel pair must
+  // present that subject — a new one is refused as ACCOUNT_LINKED before the token is even claimed,
+  // which would make this test pass for the wrong reason.
+  const token = idToken();
+  const before = Number(store.get('SELECT COUNT(*) AS c FROM sessions WHERE user_id=(SELECT id FROM users WHERE email=?)', EMAIL)?.c);
+  const [a, b] = await Promise.all([
+    client.post('/api/auth/oauth').send({ provider: 'google', idToken: token }),
+    client.post('/api/auth/oauth').send({ provider: 'google', idToken: token }),
+  ]);
+
+  const accepted = [a, b].filter(r => r.status === 200);
+  const refused = [a, b].filter(r => r.status === 409);
+  assert.equal(accepted.length, 1, `exactly one sign-in won: ${a.status}/${b.status}`);
+  assert.equal(refused.length, 1, 'the loser is told the token was used, not handed a session');
+  assert.equal(refused[0].body.code, 'OAUTH_TOKEN_REUSED');
+
+  const after = Number(store.get('SELECT COUNT(*) AS c FROM sessions WHERE user_id=(SELECT id FROM users WHERE email=?)', EMAIL)?.c);
+  assert.equal(after - before, 1, 'one token, one session');
+  assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM oauth_consumed_tokens_v1 WHERE user_id=(SELECT id FROM users WHERE email=?)', EMAIL)?.c) >= 1, true);
+});

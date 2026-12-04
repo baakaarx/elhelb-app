@@ -202,12 +202,19 @@ export function createFieldCollectionsRouter(store: Store) {
         // A threshold, not a wall: the engineer may already be holding the money, and refusing it
         // outright would leave cash unrecorded. The first attempt states the figures; a second send
         // with `confirmExcess` accepts them, and the decision is written to the audit log.
-        const allowed = assertPaymentAllowed(store, record.customerId, Number(record.amount), true, parsed.data.confirmExcess === true);
+        // Field money is always a deposit against a balance, never the settlement of a specific
+        // invoice: the engineer collects what the customer hands over, and no invoice is named.
+        // Stating that here (instead of a bare `true`) is what keeps this route honest with the
+        // office one, where `advance:false` means «this pays an existing invoice» and skips the
+        // ceiling. A collection that skipped it could turn a zero-debt customer into a credit
+        // balance from the field — the defect the ceiling exists for.
+        const FIELD_IS_ADVANCE = true;
+        const allowed = assertPaymentAllowed(store, record.customerId, Number(record.amount), FIELD_IS_ADVANCE, parsed.data.confirmExcess === true);
         if (!allowed.ok) { state = 'over_ceiling'; ceiling = allowed.ceilingPounds; return; }
         if (parsed.data.confirmExcess === true) {
           // The ceiling is recomputed from the same inputs the check used, so the audit line reports
           // what was actually overridden rather than a copy that could drift.
-          const check = assertPaymentAllowed(store, record.customerId, Number(record.amount), true, false);
+          const check = assertPaymentAllowed(store, record.customerId, Number(record.amount), FIELD_IS_ADVANCE, false);
           store.audit(actor.id, 'collection.excess_confirmed', {
             collectionId: id, customerId: record.customerId, amountPiasters: Number(record.amount),
             ceilingPiasters: check.ok ? Number(record.amount) : check.ceilingPiasters,
@@ -215,7 +222,11 @@ export function createFieldCollectionsRouter(store: Store) {
         }
         store.run(`INSERT INTO office_receipts_v1(id,customer_id,amount_piasters,actor_id,actor_name,request_json,created_at,method)
           VALUES(?,?,?,?,?,?,?,?)`, id, record.customerId, Number(record.amount), actor.id, actor.name,
-          JSON.stringify({ source: 'field-collection', collectionId: id, approvedBy: actor.id }), now, method ?? null);
+          // `advance` is recorded because the ceiling was applied as one: a reader of this receipt
+          // must be able to tell it apart from a settlement of an existing invoice, which is
+          // checked differently. Leaving it off made the marker a property of the route that
+          // happened to write the row rather than of the money it records.
+          JSON.stringify({ source: 'field-collection', collectionId: id, approvedBy: actor.id, advance: FIELD_IS_ADVANCE }), now, method ?? null);
         const changed = store.run("UPDATE field_collections_v1 SET status='approved',decided_by=?,decided_by_name=?,decided_at=?,receipt_id=? WHERE id=? AND status='pending'", actor.id, actor.name, now, id, id);
         if (!Number((changed as any)?.changes)) { state = 'decided'; throw new Error('COLLECTION_TAKEN'); }
         store.audit(actor.id, 'collection.approve', { collectionId: id, receiptId: id, amountPiasters: Number(record.amount) });
