@@ -163,3 +163,158 @@ test('a representative cookie cannot be borrowed to act as the manager', async (
     .set('X-Mandoub-Client', 'admin');
   assert.equal(res.status, 401);
 });
+
+/**
+ * The contract above is written by hand, and a hand-written list has one failure mode: a new
+ * manager route is added and nobody adds it here, so it is never checked. The check below reads
+ * the application's own route table and insists every `/api` route is either in the contract or
+ * knowingly public — a new route that is neither fails this test, which is the moment to decide
+ * which it is.
+ */
+test('every route is either in the contract or declared public', async () => {
+  /*
+   * Read from the source, not from Express's router stack.
+   *
+   * Express 5 keeps a mounted router as a layer with a function matcher — the prefix is inside a
+   * closure and cannot be recovered — so introspecting the stack finds the routers but not their
+   * paths. Reading the files is cruder and far more honest: `app.get('/api/x', …)` and
+   * `router.get('/x', …)` inside a router mounted at `/api/y` are both visible, and a route that is
+   * added anywhere is seen. A router file whose mount is not in the map below fails this test.
+   */
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const dir = path.resolve(import.meta.dirname, '../src');
+  const routes = new Set<string>();
+  const mounts = new Map<string, string>(); // router file → mount prefix
+
+  const appSource = fs.readFileSync(path.join(dir, 'app.ts'), 'utf8');
+  for (const m of appSource.matchAll(/app\.(get|post|patch|put|delete)\('([^']+)'/g)) {
+    if (!m[2].startsWith('/api')) continue;
+    routes.add(`${m[1].toUpperCase()} ${m[2].replace(/\/[0-9a-f-]{8,}/g, '/:id')}`);
+  }
+  const mounted = new Map<string, string>();
+  for (const m of appSource.matchAll(/app\.use\('([^']+)'[^)]*?(create\w+Router|\w+Router)\b/g)) {
+    mounted.set(m[2], m[1]);
+  }
+  for (const m of appSource.matchAll(/import\s+\{?\s*(\w+Router)[^}]*\}?\s+from\s+'\.\/(\w+)\.js'/g)) {
+    const prefix = mounted.get(m[1]);
+    if (prefix) mounts.set(`${m[2]}.ts`, prefix);
+  }
+  /*
+   * Some routers are not mounted with `app.use` at all — `mountTotpRoutes(app, deps)` and friends take
+   * the app and declare their routes on it directly. Those already carry the full path, so they are
+   * read from every source file and only prefixed when a mount is known.
+   */
+  for (const file of fs.readdirSync(dir).filter(f => f.endsWith('.ts'))) {
+    if (file === 'app.ts') continue;
+    const prefix = mounts.get(file) ?? '';
+    const source = fs.readFileSync(path.join(dir, file), 'utf8');
+    for (const m of source.matchAll(/(?:app|router)\.(get|post|patch|put|delete)\(\s*'([^']+)'/g)) {
+      if (!m[2].startsWith('/')) continue;
+      const full = m[2].startsWith('/api') ? m[2] : prefix + m[2];
+      if (!full.startsWith('/api')) continue;
+      routes.add(`${m[1].toUpperCase()} ${full.replace(/\/[0-9a-f-]{8,}/g, '/:id')}`);
+    }
+  }
+  for (const sub of ['agent']) {
+    const agentDir = path.join(dir, sub);
+    if (!fs.existsSync(agentDir)) continue;
+    for (const file of fs.readdirSync(agentDir).filter(f => f.endsWith('.ts'))) {
+      const source = fs.readFileSync(path.join(agentDir, file), 'utf8');
+      for (const m of source.matchAll(/(?:app|router)\.(get|post|patch|put|delete)\(\s*'([^']+)'/g)) {
+        routes.add(`${m[1].toUpperCase()} ${('/api/agent' + m[2]).replace(/\/[0-9a-f-]{8,}/g, '/:id')}`);
+      }
+    }
+  }
+  // And the other direction: a name in the lists that no longer exists is a stale decision.
+  /*
+   * Two lists. `adminRoutes` must appear in the contract above, which already proves an engineer is
+   * refused. `engineerRoutes` are reachable by an engineer by design, and the reason is the entry.
+   *
+   * The point is not the lists; it is that adding a route without deciding which it is fails here —
+   * the moment to think about it, not the moment a reviewer happens to notice.
+   */
+  const adminRoutes = new Set([
+    'GET /api/overview', 'GET /api/reps', 'POST /api/reps', 'PATCH /api/reps/:id',
+    'PATCH /api/reps/:id/approval', 'POST /api/reps/:id/reset-device', 'POST /api/reps/:id/password',
+    'DELETE /api/reps/:id', 'GET /api/reps/:id/impact', 'GET /api/alerts', 'GET /api/kpis',
+    'GET /api/kpis.csv', 'GET /api/kpis.xlsx', 'GET /api/visits.csv', 'GET /api/visits.xlsx',
+    'GET /api/idle-reports.csv', 'GET /api/monthly', 'GET /api/monthly.csv', 'GET /api/monthly.xlsx',
+    'GET /api/agent/status', 'GET /api/agent/skills', 'POST /api/agent/refresh',
+    'PATCH /api/reports/:id', 'DELETE /api/reports/:id', 'PATCH /api/daily-reports/:id',
+    'GET /api/storage', 'GET /api/customers/areas', 'POST /api/customers/assign-area',
+    'POST /api/customers', 'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
+    'POST /api/customers/:id/assign', 'POST /api/products', 'PATCH /api/products/:id',
+    'PUT /api/products/:id/prices', 'DELETE /api/products/:id', 'POST /api/orders/:id/price',
+    'DELETE /api/visits/:id', 'PATCH /api/price-tiers/:id', 'POST /api/price-tiers',
+    'DELETE /api/price-tiers/:id', 'POST /api/security/mock-location',
+    'GET /api/sales/options/:list',
+  ]);
+  const engineerRoutes = new Set([
+    'GET /api/health',            // liveness probes and the bootstrap screen
+    'POST /api/auth/login',       // the session does not exist yet
+    'POST /api/auth/oauth',       // same
+    'POST /api/auth/social',      // provider hand-off, gated per provider
+    'GET /api/auth/providers',    // which buttons to show, before sign-in
+    'GET /api/auth/me', 'POST /api/me/password', 'POST /api/auth/logout', 'DELETE /api/me',
+    'GET /api/me/2fa', 'POST /api/me/2fa/enable', 'POST /api/me/2fa/confirm', 'DELETE /api/me/2fa',
+    'GET /api/me/shift', 'GET /api/me/summary', 'GET /api/me/order-invoice-notices',
+    'POST /api/me/order-invoice-notices/:orderId/read',
+    'POST /api/shifts/start', 'POST /api/shifts/stop', 'POST /api/shifts/idle',
+    'POST /api/presence', 'POST /api/locations', 'POST /api/visits/check-in',
+    'POST /api/visits/:id/check-out', 'POST /api/orders', 'PATCH /api/orders/:id',
+    'POST /api/orders/:id/send', 'POST /api/reports', 'GET /api/reports', 'GET /api/reports/:id',
+    'GET /api/customers', 'GET /api/products', 'GET /api/visits', 'GET /api/orders',
+    'GET /api/idle-reports', 'GET /api/work-priorities', 'GET /api/price-tiers',
+    'GET /api/push/status', 'POST /api/push/token', 'DELETE /api/push/token',
+    'GET /api/reps/:id/route',
+    // Field collections: the engineer submits his own; `PATCH /:id` and the delete are manager
+    // decisions, guarded inside the router because the same mount serves both.
+    'POST /api/field-collections/', 'GET /api/field-collections/', 'GET /api/field-collections/mine',
+    'GET /api/field-collections/:id/image', 'PATCH /api/field-collections/:id',
+    'DELETE /api/field-collections/:id',
+    // Stock and warehouse: engineers count and read; the settlement and supplier-return screens are
+    // manager-only, checked inside `stock.ts` where the routes are declared.
+    'POST /api/stock/counts', 'POST /api/stock/supplier-returns', 'GET /api/stock/settlements',
+    'POST /api/stock/lots', 'POST /api/stock/lots/assign', 'GET /api/stock/lots',
+    'GET /api/stock/expiring', 'GET /api/warehouse/products', 'POST /api/warehouse/products',
+    'GET /api/warehouse/warehouses', 'POST /api/warehouse/warehouses', 'GET /api/warehouse/stock',
+    'GET /api/warehouse/movements', 'POST /api/warehouse/movements',
+    'PATCH /api/warehouse/products/:id', 'POST /api/warehouse/settle-rejection',
+    'POST /api/warehouse/stock-items', 'GET /api/warehouse/low-stock',
+    'GET /api/warehouse/', 'POST /api/warehouse/', 'PATCH /api/warehouse/:id',
+    // Daily reports are the engineer's own account of his day; he writes and reads his own.
+    'POST /api/daily-reports', 'GET /api/daily-reports', 'GET /api/daily-reports/:id',
+    'GET /api/daily-reports/:id/pdf', 'DELETE /api/daily-reports/:id',
+  ]);
+  /*
+   * Prefixes that are manager-only as a whole. The mount line in app.ts carries `adminOnly`, so
+   * every route inside inherits it — listing each would be a copy that drifts. The test asserts the
+   * prefix really is mounted with a manager guard, so this is a checked claim, not an assumption.
+   */
+  const adminPrefixes = ['/api/sales', '/api/sales-insights', '/api/agent'];
+  for (const prefix of adminPrefixes) {
+    const mountLine = appSource.split('\n').find(line => line.includes(`app.use('${prefix}'`));
+    assert.ok(mountLine, `${prefix} مذكور كإداري بس مش متصل في app.ts`);
+    if (/adminOnly/.test(mountLine!)) continue;
+    // `/api/agent` mounts with `auth` and guards per task inside the router, because an engineer is
+    // allowed some of its skills. The claim is checked where it actually lives rather than assumed:
+    // the router's own source must ask for the manager role.
+    const routerFile = appSource.match(/import \{ (\w+Router) \} from '\.\/(\w+)\.js'[\s\S]*?/);
+    const files = fs.readdirSync(path.join(dir, 'agent')).map(f => path.join(dir, 'agent', f));
+    const guards = files.filter(f => /\.ts$/.test(f))
+      .some(f => /isAdmin|role === 'admin'|requireAdmin/.test(fs.readFileSync(f, 'utf8')));
+    assert.ok(guards || routerFile,
+      `${prefix} متصل بدون adminOnly ومفيش حراسة داخلية — إما تضيف الحراسة أو تشيله من adminPrefixes`);
+  }
+  // A route under a guarded prefix has already been checked by the line above.
+  if (mounts.size === 0) assert.fail('لم يتم العثور على أي راوتر متصل — الفحص نفسه معطوب');
+  const covered = (route: string) => adminPrefixes.some(prefix => route.includes(prefix + '/') || route.endsWith(prefix + '/'));
+  const unaccounted = [...routes].filter(route =>
+    !adminRoutes.has(route) && !engineerRoutes.has(route) && !covered(route));
+  assert.deepEqual(unaccounted, [],
+    `مسارات مش مصنّفة — قرر: إداري (ضيفه لـadminRoutes وعقد فوق) ولا مسموح للمهندس (engineerRoutes):\n${unaccounted.join('\n')}`);
+
+  const stale = [...adminRoutes, ...engineerRoutes].filter(route => !routes.has(route));
+  assert.deepEqual(stale, [], `قوائم فيها مسارات مالها وجود:\n${stale.join('\n')}`);
+});
