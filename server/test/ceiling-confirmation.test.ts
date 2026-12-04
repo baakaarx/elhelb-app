@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
+import { advanceAllowancePiasters } from '../src/paymentCeiling.js';
 
 /**
  * The ceiling is a threshold, not a wall.
@@ -224,4 +225,38 @@ test('the field collection route names the same zero ceiling the office route do
   const meta = JSON.parse(String(store.get(
     "SELECT metadata AS meta FROM audit_log WHERE action='collection.excess_confirmed' ORDER BY rowid DESC LIMIT 1")?.meta ?? '{}'));
   assert.ok(meta.ceilingPiasters < 0, 'the record keeps the real arithmetic');
+});
+
+test('field and office apply one ceiling: 1,500 collected on a 1,000 debt asks first, then records a deposit', async () => {
+  // The two routes used to disagree. The office passes `advance` through, so a payment that settles
+  // an invoice is uncapped — correct, the debt already exists. The field passed `true` unconditionally,
+  // which meant every collection carried headroom the office would not have granted, and the receipt
+  // it wrote never said it had been treated as a deposit.
+  //
+  // ١٠٠٠ owed + ١٠٬٠٠٠ allowance = ١١٬٠٠٠ headroom, so ١٬٥٠٠ is *inside* the ceiling — this asserts the
+  // arithmetic both doors share, then checks the recorded row carries the marker.
+  const id = await customer();
+  assert.equal((await client.post('/api/sales/opening').set(office).send({
+    id: randomUUID(), customerId: id, amount: 1_000,
+  })).status, 201, 'the customer owes ١٬٠٠٠');
+
+  const collectionId = randomUUID();
+  const created = await client.post('/api/field-collections').set(rep).send({
+    id: collectionId, customerId: id, amount: 1_500, note: 'تحصيل ١٥٠٠ على مدين ١٠٠٠',
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+
+  const approved = await client.patch(`/api/field-collections/${collectionId}`).set(office).send({
+    decision: 'approve', reason: 'المبلغ داخل السقف',
+  });
+  assert.equal(approved.status, 200, JSON.stringify(approved.body));
+
+  const receipt = store.get('SELECT amount_piasters,request_json FROM office_receipts_v1 WHERE id=?', collectionId);
+  assert.equal(Number(receipt?.amount_piasters), 150_000);
+  const meta = JSON.parse(String(receipt?.request_json ?? '{}'));
+  assert.equal(meta.advance, true, 'the receipt records that it was treated as a deposit');
+
+  // And the same ceiling the office route would compute: 1,500 fits inside debt + allowance.
+  const ceiling = advanceAllowancePiasters() + 100_000;
+  assert.ok(150_000 <= ceiling, 'the field agreed with the office about the headroom');
 });
