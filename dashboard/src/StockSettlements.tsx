@@ -23,6 +23,10 @@ type SupplierReturn = {
   id: string; warehouseId: string; warehouseName: string; productName: string; unit: string; unitSize: string;
   qty: number; supplier: string; reason: string; actorName: string; createdAt: number;
 };
+type ManualOut = {
+  id: string; warehouseId: string; warehouseName: string; productName: string; unit: string; unitSize: string;
+  qty: number; reason: string; actorName: string; createdAt: number;
+};
 type Warehouse = { id: string; name: string; damaged?: boolean };
 
 const qtyText = (value: number) => value.toLocaleString('ar-EG', { maximumFractionDigits: 3 });
@@ -36,6 +40,7 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
   const [stock, setStock] = useState<Stock[] | null>(null);
   const [counts, setCounts] = useState<Count[]>([]);
   const [returns, setReturns] = useState<SupplierReturn[]>([]);
+  const [manualOut, setManualOut] = useState<ManualOut[]>([]);
   const [countProduct, setCountProduct] = useState('');
   const [counted, setCounted] = useState('');
   const [countReason, setCountReason] = useState('');
@@ -75,12 +80,13 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     try {
       const [stockResult, log] = await Promise.all([
         api<{ stock: Stock[] }>(`/api/warehouse/stock?warehouseId=${encodeURIComponent(warehouseId)}`),
-        api<{ counts: Count[]; returns: SupplierReturn[] }>(`/api/stock/settlements?warehouseId=${encodeURIComponent(warehouseId)}`),
+        api<{ counts: Count[]; returns: SupplierReturn[]; manualOut: ManualOut[] }>(`/api/stock/settlements?warehouseId=${encodeURIComponent(warehouseId)}`),
       ]);
       if (ticket !== request.current) return;
       setStock(stockResult.stock);
       setCounts(log.counts);
       setReturns(log.returns);
+      setManualOut(log.manualOut);
       setError('');
     } catch (e) {
       if (ticket !== request.current) return;
@@ -227,12 +233,17 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
       </form>
 
       <h4>سجل التسويات</h4>
-      {counts.length === 0 && returns.length === 0 ? <p className="muted">مفيش جرد ولا مرتجع في المخزن ده لسه.</p> : <ul className="stack-list">
+      {counts.length === 0 && returns.length === 0 && manualOut.length === 0 ? <p className="muted">مفيش جرد ولا مرتجع ولا صرف يدوي في المخزن ده لسه.</p> : <ul className="stack-list">
         {counts.map(row => <li key={`count-${row.id}`}>
           <strong>جرد</strong> · {row.productName} · الدفتري {qtyText(row.bookQty)} · الفعلي {qtyText(row.countQty)} · {diffText(row.diffQty)} {row.unit} · {row.reason} · {row.actorName} · {dateTimeText(row.createdAt, timezone)}
         </li>)}
         {returns.map(row => <li key={`return-${row.id}`}>
           <strong>مرتجع مورد</strong> · {row.productName} · {qtyText(row.qty)} {row.unit} · {row.supplier} · {row.reason} · {row.actorName} · {dateTimeText(row.createdAt, timezone)}
+        </li>)}
+        {/* A sale is explained by its invoice and a stocktake by its count; this is the one way
+            stock leaves a shelf with nothing else pointing at it. */}
+        {manualOut.map(row => <li key={`manual-${row.id}`}>
+          <strong>صرف يدوي</strong> · {row.productName} · {qtyText(row.qty)} {row.unit} · {row.reason || 'من غير سبب مكتوب'} · {row.actorName} · {dateTimeText(row.createdAt, timezone)}
         </li>)}
       </ul>}
     </>}

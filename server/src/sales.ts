@@ -573,7 +573,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
             const stock=store.get('SELECT milli_qty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',current.record.warehouseId,product.product_id);
             if(!stock || Number(stock.milli_qty)>Number.MAX_SAFE_INTEGER-good)throw Error('STOCK');
             store.run('UPDATE warehouse_stock SET milli_qty=milli_qty+? WHERE warehouse_id=? AND product_id=?',good,current.record.warehouseId,product.product_id);
-            store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,?,?,?)",randomUUID(),product.product_id,current.record.warehouseId,good,`${x.stockKind==='error'?'تصحيح خصم مخزون بالخطأ':'إرجاع بضاعة سليمة'} لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
+            store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,'sale_correction',?,?,?)",randomUUID(),product.product_id,current.record.warehouseId,good,`${x.stockKind==='error'?'تصحيح خصم مخزون بالخطأ':'إرجاع بضاعة سليمة'} لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
             // The goods came out of a batch; they go back into it, so its remaining count stays true.
             returnToBatches(store, current.record.id, x.lineId, good);
           }
@@ -582,7 +582,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
             const stock=store.get('SELECT milli_qty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',damagedId,product.product_id);
             if(stock && Number(stock.milli_qty)>Number.MAX_SAFE_INTEGER-damaged)throw Error('STOCK');
             store.run('INSERT INTO warehouse_stock(warehouse_id,product_id,milli_qty) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty',damagedId,product.product_id,damaged);
-            store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,?,?,?)",randomUUID(),product.product_id,damagedId,damaged,`مرتجع تالف لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
+            store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,'sale_correction',?,?,?)",randomUUID(),product.product_id,damagedId,damaged,`مرتجع تالف لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
             store.run('INSERT INTO damaged_return_lines_v1(correction_id,line_id,warehouse_id,milli_qty) VALUES(?,?,?,?)',data.id,x.lineId,damagedId,damaged);
           }
         }
@@ -700,7 +700,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
           if (batch === 'expired') throw Error('LOT_EXPIRED');
           if (batch === 'short') throw Error('LOT_SHORT');
           store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),data.id,line.productId,line.name,line.unit,line.unitSize,line.qtyMilli,line.priceCents,line.amount);
-          store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES(?,'out',?,?,NULL,?,?,?,?,?)",randomUUID(),line.productId,data.warehouseId,line.qtyMilli,`صرف للفاتورة رقم ${invoiceNumber}`,actor.id,actor.name,now);
+          store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'out',?,?,NULL,?,?,'sale',?,?,?)",randomUUID(),line.productId,data.warehouseId,line.qtyMilli,`صرف للفاتورة رقم ${invoiceNumber}`,actor.id,actor.name,now);
         }
         if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=? AND user_id IS NOT NULL',now,data.orderId);
         store.audit(actor.id,'sales.confirm',{saleId:data.id,customerId:data.customerId,orderId:data.orderId??null});

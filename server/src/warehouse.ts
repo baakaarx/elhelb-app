@@ -147,7 +147,7 @@ export function createWarehouseRouter(store: Store) {
         if(store.get("SELECT id FROM products WHERE name COLLATE NOCASE=? AND unit COLLATE NOCASE=? AND (trim(unit_size)='' OR ?='' OR unit_size COLLATE NOCASE=?)",p.name,p.unit,p.unitSize,p.unitSize)) throw Error('PRODUCT_PACK_CONFLICT');
         store.run('INSERT INTO products(id,name,category,unit,unit_size,created_at,updated_at) VALUES(?,?,?,?,?,?,?)',productId,p.name,p.category,p.unit,p.unitSize,now,now);
         store.run('INSERT INTO warehouse_stock(warehouse_id,product_id,milli_qty) VALUES(?,?,?)',data.warehouseId,productId,milli);
-        store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES(?,'opening',?,NULL,?,?, '',?,?,?)",data.id,productId,data.warehouseId,milli,actor.id,actor.name,now);
+        store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'opening',?,NULL,?,?, '','opening',?,?,?)",data.id,productId,data.warehouseId,milli,actor.id,actor.name,now);
         store.run('INSERT INTO warehouse_item_requests_v1(id,actor_id,request_json,product_id) VALUES(?,?,?,?)',data.id,actor.id,request,productId);
         store.audit(actor.id,'warehouse.product.create',{productId,warehouseId:data.warehouseId});
       });
@@ -267,7 +267,10 @@ export function createWarehouseRouter(store: Store) {
         }
         if (to && m.kind !== 'opening' && Number(store.get('SELECT milli_qty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',to,m.productId)!.milli_qty) > Number.MAX_SAFE_INTEGER-milli) throw new Error('STOCK_LIMIT');
         if (to && m.kind !== 'opening') store.run('INSERT INTO warehouse_stock(warehouse_id,product_id,milli_qty) VALUES (?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty', to, m.productId, milli);
-        store.run('INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,actor_id,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)', m.id,m.kind,m.productId,from,to,milli,m.note,res.locals.user.id,res.locals.user.name,Date.now());
+        store.run('INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', m.id,m.kind,m.productId,from,to,milli,m.note,
+      // The operator's own entry is the only movement typed by hand, so its source is the kind
+      // itself — unless it is an `out`, which is a write-down with no other explanation.
+      m.kind === 'out' ? 'manual' : (m.kind === 'in' ? 'in' : m.kind), res.locals.user.id,res.locals.user.name,Date.now());
         // A transfer moves goods, so their batches and dates move with them.
         if (m.kind === 'transfer' && from && to) transferBatches(store, from, to, m.productId, milli, Date.now());
         store.audit(res.locals.user.id, 'warehouse.movement', { movementId:m.id, kind:m.kind, productId:m.productId, from, to, qty:m.qty });
