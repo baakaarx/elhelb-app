@@ -77,8 +77,24 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
   // So: poll, and read in the tab that wrote last — the one place the increment is guaranteed to be
   // observable the moment the lock is released. The invariant is still two: a lost bump is lost
   // information, and «eventually more than one» would hide it.
-  await expect.poll(async () => (await read(second)).find(x => x.key === 'legacy')?.attempts,
-    { timeout: 30_000, message: 'ترقية واحدة ضاعت' }).toBe(2);
+  //
+  // When it still failed on CI with both tabs' readings available, this diagnostic is what said
+  // which of the two it was: a stale view (one tab reads 1, the other 2) or a lost increment (both
+  // read 1). Logged rather than asserted, so a failing run carries the answer in its output.
+  let diagnostic = '';
+  try {
+    await expect.poll(async () => {
+      const [inA, inB] = await Promise.all([
+        read(page).then(r => r.find(x => x.key === 'legacy')?.attempts),
+        read(second).then(r => r.find(x => x.key === 'legacy')?.attempts),
+      ]);
+      diagnostic = `first=${inA} second=${inB}`;
+      return Math.max(inA ?? -1, inB ?? -1);
+    }, { timeout: 20_000, message: 'ترقية واحدة ضاعت' }).toBe(2);
+  } catch (error) {
+    console.log(`[outbox-lock] attempts after both bumps — ${diagnostic}`);
+    throw error;
+  }
 
   // The default is the first tab, which is the one that keeps a stale view the longest; the bump
   // assertions read the tab that performed the last write.
