@@ -656,8 +656,24 @@ export function createApp(overrides: Partial<Config> = {}) {
     socket.join(`user:${user.id}`);
     if (user.role === 'admin') { socket.join('admins'); socket.emit('overview', overview()); }
     else socket.emit('shift', store.get('SELECT * FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', user.id) || null);
-    invalidateKpis(); broadcast();
-    socket.on('disconnect', broadcast);
+    /*
+     * Connecting a socket is not a change to anything the rollup reads.
+     *
+     * Both this handler and `disconnect` used to call `invalidateKpis()` and `broadcast()`. Neither
+     * is a write: distance, visits, reports and collections all come from the tables, and presence
+     * is derived from the socket adapter and from `last_seen` when a request arrives. Clearing here
+     * meant every open dashboard rebuilt the whole rollup — the expensive part, one query set per
+     * rep — because a phone reconnected on a weak signal, and `broadcast()` then made every admin
+     * recompute and repaint. On a rep with a flapping connection this repeated all day.
+     *
+     * The overview still reaches a new client: an admin is sent one on connect just above, and a
+     * rep is sent his shift. Writes keep invalidating and broadcasting exactly as before.
+     */
+    socket.on('disconnect', () => {
+      // A departure is not a data change either. The dashboard's «مفيش إشارة» state is computed
+      // from `last_seen` and the adapter at request time, so it becomes right on the next poll
+      // without every disconnecting phone clearing the cache.
+    });
   });
 
   app.get('/api/health', (_req, res) => { res.json({ ok: true, timezone: config.timezone, retentionDays: config.retentionDays, consentVersion: CONSENT_VERSION, staleGpsMinutes: config.staleGpsMinutes, idleReasonMinutes: config.idleReasonMinutes }); });
