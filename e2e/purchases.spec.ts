@@ -116,7 +116,13 @@ test.describe('المشتريات والربح', () => {
 
     const row = page.locator('.kpi-table tbody tr').filter({ hasText: supplierName }).first();
     await expect.poll(async () => digits(await row.innerText())).toContain('2500');
-    // Weighted by quantity: (100 at 200 + 10 at 250) / 110 = 204.55, rounded for display to 204.55.
-    await expect.poll(async () => digits(await page.getByRole('status').innerText())).toContain('204');
+    /*
+     * Weighted by quantity, over everything on the shelf — the opening 100 included.
+     *
+     * The seed opens with 100 sacks and then buys 100 more at 200, and an opening balance nobody
+     * priced takes the first purchase's price by convention. So the 100 bought here at 250 sits
+     * beside 200 sacks already averaging 200: (200×200 + 10×250) / 210 = 202.38 EGP.
+     */
+    await expect.poll(async () => digits(await page.getByRole('status').innerText())).toContain('202.38');
   });
 });
