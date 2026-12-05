@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { AUTO_CLOSED_OUTCOME, DELETED_REP_ID, runCleanup, Store } from './db.js';
 import { MIN_ADMIN_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
 import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, setSessionExpiryHeaders, SESSION_MS } from './auth.js';
-import { dayBounds, distanceMeters, haversine, localDate, type GeoPoint } from './geo.js';
+import { dayBounds, distanceMeters, haversine, implausibleMove, localDate, type GeoPoint } from './geo.js';
 import { classifySilence, LOW_BATTERY_PERCENT, PRESENT_FRESH_MS, stationaryMinutes } from './fieldStatus.js';
 import { elapsedMinutesText } from './elapsedTime.js';
 import { deleteAccountPage, privacyPage } from './privacy.js';
@@ -1469,6 +1469,23 @@ export function createApp(overrides: Partial<Config> = {}) {
         const outside = !shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
           || (recordedAt === p.recordedAt && recordedAt < Number(shift.started_at));
         if (outside) { refused.push({ id: p.id, code: 'LOCATION_OUTSIDE_SHIFT' }); continue; }
+        /*
+         * A fix no vehicle could have produced is refused before it is stored, and refused alone.
+         *
+         * The phone's own mock-location check rests on a flag the OS may not provide, so a device
+         * with a spoofer installed can report anything. Until now the server took the position at its
+         * word: a point 400 km away two minutes after the last one was stored, counted in the day's
+         * distance, and drawn on the map beside honest ones. The check is only against the previous
+         * fix of the same engineer, and only rejects what is physically impossible — see
+         * `implausibleMove` — so a fast car, a tunnel and a lagging clock all still pass.
+         */
+        const previous = store.get('SELECT lat,lng,accuracy,recorded_at FROM locations WHERE user_id=? AND shift_id=? AND recorded_at<=? ORDER BY recorded_at DESC LIMIT 1',
+          res.locals.user.id, p.shiftId, p.recordedAt);
+        if (previous) {
+          const move = implausibleMove({ lat: previous.lat, lng: previous.lng, accuracy: previous.accuracy, recordedAt: previous.recorded_at },
+            { lat: p.lat, lng: p.lng, accuracy: p.accuracy, recordedAt });
+          if (move?.code === 'IMPOSSIBLE_SPEED') { refused.push({ id: p.id, code: 'LOCATION_IMPLAUSIBLE' }); continue; }
+        }
         store.run(`INSERT INTO locations(point_id,user_id,shift_id,lat,lng,accuracy,speed,heading,battery,recorded_at,received_at,source)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, p.id, res.locals.user.id, p.shiftId, p.lat, p.lng, p.accuracy, p.speed, p.heading, p.battery, recordedAt, now, 'gps');
         store.run('INSERT INTO location_requests_v1(user_id,point_id,request_hash) VALUES(?,?,?)',res.locals.user.id,p.id,hash(p));

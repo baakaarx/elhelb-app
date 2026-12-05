@@ -64,3 +64,20 @@ test('every reply accounts for every point sent',async()=>{
  const response=await client.post('/api/locations').set(auth).send({points:sent});
  assert.equal(response.body.accepted+response.body.duplicates+(response.body.refused?.length??0),sent.length,'stored + duplicates + refused equals the batch');
 });
+
+test('a fix no vehicle could have produced is refused alone, and the rest still lands',async()=>{
+  // The phone cannot be trusted to spot a spoofed position: `mocked` is a flag the OS may not
+  // provide, and its absence is accepted on purpose. So the server checks physics: ~180 km in two
+  // minutes is refused, and — because of the per-point rule — only that point is.
+  const hereId=randomUUID(), thereId=randomUUID(), afterId=randomUUID();
+  const here=point(hereId,started+600000);
+  const there={...point(thereId,started+720000),lat:30.0444,lng:31.2357};
+  const after={...point(afterId,started+780000),lat:31.2002,lng:29.9188};
+  const response=await client.post('/api/locations').set(auth).send({points:[here,there,after]});
+  assert.equal(response.status,200);
+  assert.equal(response.body.accepted,2,'the honest fixes are stored');
+  assert.deepEqual(response.body.refused,[{id:thereId,code:'LOCATION_IMPLAUSIBLE'}],'the impossible one is named');
+  const stored=instance.store.all('SELECT point_id FROM locations WHERE shift_id=?',shift).map((row:{point_id:string})=>row.point_id);
+  assert.ok(stored.includes(hereId)&&stored.includes(afterId));
+  assert.ok(!stored.includes(thereId),'the impossible fix never reached the table');
+});

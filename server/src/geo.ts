@@ -119,3 +119,75 @@ export function localDate(timezone: string, time = Date.now()): string {
   const value = (type: string) => parts.find(p => p.type === type)?.value;
   return `${value('year')}-${value('month')}-${value('day')}`;
 }
+
+/**
+ * Is this fix physically possible after the previous one?
+ *
+ * Mock-location detection on the phone rests on a flag the OS may simply not provide, so a phone
+ * with a spoofer installed can report anything, including a position that jumps across the country
+ * and back. Nothing on the server looked at whether a fix was possible: a point 400 km from the last
+ * one, two minutes later, was stored and counted in the day's distance like any other.
+ *
+ * This is deliberately conservative. It does not reject a fast vehicle, a bad tunnel fix that comes
+ * back where it started, or a phone whose clock lags. It rejects only what no vehicle can do, and it
+ * compares against the *reported* accuracy as well, because a fix that admits to ±200 m cannot be
+ * used to prove a 40 m move.
+ *
+ * Returns `null` when the move is possible (or when there is nothing to compare against), and a
+ * reason when it is not.
+ */
+export const IMPOSSIBLE_SPEED_MPS = 90; // 324 km/h — above any car, below «clearly fabricated»
+export function implausibleMove(
+  previous: Pick<GeoPoint, 'lat' | 'lng' | 'recordedAt'> & { accuracy?: number | null },
+  next: Pick<GeoPoint, 'lat' | 'lng' | 'recordedAt'> & { accuracy?: number | null },
+): { code: 'IMPOSSIBLE_SPEED' | 'IDENTICAL_COORDINATES'; distanceMeters: number; seconds: number } | null {
+  const seconds = (next.recordedAt - previous.recordedAt) / 1000;
+  const distance = haversine(previous, next);
+  // A clock that went backwards is the clock-skew rule's problem, not this one, and it must be
+  // settled before the distance checks: otherwise a fix is classified as «identical» or «jumping»
+  // depending on a timestamp that cannot be trusted.
+  if (seconds <= 0) return null;
+  /*
+   * A stream of fixes at exactly the same coordinates, with the same accuracy, is what a mocked
+   * provider returns when it is pinned. Real GPS wanders by a few metres even when the phone is on a
+   * desk — the noise is the signal here, and its absence is the evidence.
+   *
+   * Only a long run counts: a brief stop under a bridge can produce identical readings, and a test
+   * that rejects a single repeat would refuse honest fixes at every red light.
+   */
+  if (distance < IDENTICAL_FIX_METERS) {
+    // The caller decides whether this is a long run; see `identicalRun` below.
+    return { code: 'IDENTICAL_COORDINATES', distanceMeters: distance, seconds };
+  }
+  // A fix that admits to poor accuracy cannot be used to prove a jump.
+  const slack = Math.max(0, (Number(previous.accuracy) || 0) + (Number(next.accuracy) || 0));
+  if (distance - slack <= IMPOSSIBLE_SPEED_MPS * seconds) return null;
+  return { code: 'IMPOSSIBLE_SPEED', distanceMeters: distance, seconds };
+}
+
+/** How close two fixes must be to count as «the same spot» despite GPS noise. */
+export const IDENTICAL_FIX_METERS = 5;
+
+/**
+ * True when at least `runLength` consecutive fixes report the same spot and the same accuracy.
+ *
+ * A pinned mock provider produces a flat line; a parked car under open sky does not, because a real
+ * receiver keeps re-solving and the answer wobbles. The accuracy is part of the test for the same
+ * reason: a real receiver's estimate moves too.
+ */
+export function identicalRun(
+  points: Array<Pick<GeoPoint, 'lat' | 'lng'> & { accuracy?: number | null }>,
+  runLength = 20,
+): boolean {
+  if (points.length < runLength) return false;
+  const first = points[0];
+  let run = 1;
+  for (let index = 1; index < points.length; index++) {
+    const point = points[index];
+    if (haversine(first, point) < IDENTICAL_FIX_METERS && Number(point.accuracy) === Number(first.accuracy)) {
+      run += 1;
+      if (run >= runLength) return true;
+    } else return false;
+  }
+  return false;
+}
