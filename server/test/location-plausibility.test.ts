@@ -45,9 +45,21 @@ test('a clock that went backwards does not produce a speed', () => {
 test('the same spot twice is not, by itself, a jump', () => {
   // Standing still is reported as IDENTICAL_COORDINATES, and the caller decides — a single repeat is
   // what a red light looks like.
-  const move = implausibleMove({ ...alexandria, recordedAt: 0 }, { ...alexandria, recordedAt: 1000 });
+  const move = implausibleMove({ ...alexandria, recordedAt: 0 }, { ...alexandria, recordedAt: 30000 });
   assert.equal(move?.code, 'IDENTICAL_COORDINATES');
   assert.ok(move!.distanceMeters < 1);
+});
+
+test('a gap too short to measure a speed is never refused', () => {
+  /*
+   * The regression this rule exists for: the first fix after a shift starts is recorded a fraction
+   * of a second after the start's own fix, a few metres away. Dividing a metre by 0.2 s produces a
+   * speed no vehicle reaches, and the honest fix was being refused as spoofed. Metres of GPS noise
+   * over a tenth of a second is rounding, not a vehicle.
+   */
+  const moved = { lat: alexandria.lat + 0.0001, lng: alexandria.lng, accuracy: 12 }; // ~11 m
+  assert.equal(implausibleMove({ ...alexandria, accuracy: 8, recordedAt: 0 }, { ...moved, recordedAt: 200 }), null);
+  assert.equal(implausibleMove({ ...alexandria, accuracy: 8, recordedAt: 0 }, { ...moved, recordedAt: 1000 }), null);
 });
 
 test('a long flat line at one spot with one accuracy is what a pinned mock looks like', () => {

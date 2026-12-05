@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { mkdirSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { foldSearch } from './search.js';
@@ -1205,7 +1205,7 @@ export class Store {
       }
     }
   }
-  get(sql: string, ...params: any[]): Row | undefined { return this.db.prepare(sql).get(...params) as Row | undefined; }
+  get(sql: string, ...params: any[]): Row | undefined { return this.prepared(sql).get(...params) as Row | undefined; }
   /**
    * Does this table have this column?
    *
@@ -1291,8 +1291,27 @@ export class Store {
     // the check above has already established it is a real table in this database.
     return new Set(this.all(`PRAGMA table_info(${JSON.stringify(table)})`).map(row => String(row.name)));
   }
-  all(sql: string, ...params: any[]): Row[] { return this.db.prepare(sql).all(...params) as Row[]; }
-  run(sql: string, ...params: any[]) { return this.db.prepare(sql).run(...params); }
+  /**
+   * Compiled statements, kept between calls.
+   *
+   * `prepare` parses and plans the SQL every time it is called. The location batch, the overview and
+   * the KPI rollup run the same handful of statements thousands of times a day, and each paid for a
+   * parse it had already paid for. The cache is bounded and keyed by the exact SQL text, so a
+   * statement is either the same statement or a different key — never a mismatch.
+   */
+  private statements = new Map<string, StatementSync>();
+  private prepared(sql: string): StatementSync {
+    let statement = this.statements.get(sql);
+    if (statement) return statement;
+    // A long-running installation sees many distinct SQL texts (report filters, range queries).
+    // Clearing wholesale is cheap here: the statements are re-prepared on the next call.
+    if (this.statements.size >= 512) this.statements.clear();
+    statement = this.db.prepare(sql);
+    this.statements.set(sql, statement);
+    return statement;
+  }
+  all(sql: string, ...params: any[]): Row[] { return this.prepared(sql).all(...params) as Row[]; }
+  run(sql: string, ...params: any[]) { return this.prepared(sql).run(...params); }
   /** Depth of nested `transaction` calls on this connection; 0 means no transaction is open. */
   private depth = 0;
   transaction(fn: () => void) {
@@ -1332,9 +1351,23 @@ export class Store {
    * database — while writers carry on.
    */
   readTransaction<T>(fn: () => T): T {
+    /*
+     * Never a second `BEGIN`.
+     *
+     * `transaction` already handles being called from inside another `transaction` by turning the
+     * inner one into a SAVEPOINT. This method did not, and the failure was worse than an error: a
+     * helper that opened a read transaction inside a write transaction issued `BEGIN DEFERRED`
+     * inside an open transaction, which SQLite rejects, and the throw escaped through the caller's
+     * code as «cannot start a transaction within a transaction» — with the outer work already half
+     * written. Read inside a write transaction, the caller is already in one and gets its snapshot
+     * for free, so there is nothing to open.
+     */
+    if (this.depth > 0) return fn();
     this.db.exec('BEGIN DEFERRED');
+    this.depth = 1;
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    finally { this.depth = 0; }
   }
   audit(userId: string, action: string, metadata: object = {}) {
     this.run('INSERT INTO audit_log(user_id,action,created_at,metadata) VALUES (?,?,?,?)', userId, action, Date.now(), JSON.stringify(metadata));

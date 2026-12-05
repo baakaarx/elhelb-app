@@ -15,7 +15,11 @@ test('production bootstrap creates only the configured admin and preserves exist
     adminPassword: 'ProductionPassword123!',
   });
   try {
-    assert.equal(Number(app.store.get('SELECT COUNT(*) AS c FROM users')?.c), 1);
+    // Exactly one real account. The reserved row that owns deleted accounts' receipts is not an
+    // account: it is inactive, cannot sign in, and is excluded everywhere engineers are listed. This
+    // assertion is about the bootstrap creating nobody beyond the configured manager, so it counts
+    // accounts, not rows.
+    assert.equal(Number(app.store.get("SELECT COUNT(*) AS c FROM users WHERE id<>'00000000-0000-4000-8000-000000000000'")?.c), 1);
     assert.equal(app.store.get('SELECT email FROM users WHERE role=?', 'admin')?.email, 'manager@production.test');
     for (const table of ['price_tiers', 'customers', 'products', 'warehouses', 'reports', 'daily_reports', 'visits', 'orders']) {
       assert.equal(Number(app.store.get(`SELECT COUNT(*) AS c FROM ${table}`)?.c), 0, `${table} starts empty`);

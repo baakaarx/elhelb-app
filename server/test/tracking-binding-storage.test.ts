@@ -40,22 +40,31 @@ test('old logout cleanup cannot erase a newer offline session or its field cache
  const c=await setup(), s=c.module.exports;
  const expiresAt=Date.now()+60_000;
  await s.saveOfflineSession({id:'owner'},'old-token',expiresAt);
- c.data.set('mandoub_field_cache_v1_owner_count','1');
- c.data.set('mandoub_field_cache_v1_owner_0','cached-field-data');
+ // One key per section plus the marker that makes a partial write read as absent.
+ c.data.set('mandoub_field_cache_v1_owner_summary','null');
+ c.data.set('mandoub_field_cache_v1_owner_visits','[]');
+ c.data.set('mandoub_field_cache_v1_owner_customers','[]');
+ c.data.set('mandoub_field_cache_v1_owner_products','[]');
+ c.data.set('mandoub_field_cache_v1_owner_version','v1');
  await s.saveOfflineSession({id:'owner'},'new-token',expiresAt);
  await s.clearOfflineSession('owner','old-token');
  assert.equal((await s.getOfflineSession('new-token')).token,'new-token');
- assert.equal(c.data.get('mandoub_field_cache_v1_owner_0'),'cached-field-data');
+ assert.equal(c.data.get('mandoub_field_cache_v1_owner_customers'),'[]','the cache of the newer session is untouched');
 });
 
 test('logout can clear its captured offline session when the API token is already absent',async()=>{
  const c=await setup(), s=c.module.exports;
  await s.saveOfflineSession({id:'owner'},'cached-token',Date.now()+60_000);
- c.data.set('mandoub_field_cache_v1_owner_count','1');
- c.data.set('mandoub_field_cache_v1_owner_0','cached-field-data');
+ // One key per section plus the marker that makes a partial write read as absent.
+ c.data.set('mandoub_field_cache_v1_owner_summary','null');
+ c.data.set('mandoub_field_cache_v1_owner_visits','[]');
+ c.data.set('mandoub_field_cache_v1_owner_customers','[]');
+ c.data.set('mandoub_field_cache_v1_owner_products','[]');
+ c.data.set('mandoub_field_cache_v1_owner_version','v1');
  const captured=await s.getOfflineSession();
  await s.setToken(null);
  await s.clearOfflineSession('owner',captured.token);
  assert.equal(await s.getOfflineSession(),null);
- assert.equal(c.data.has('mandoub_field_cache_v1_owner_0'),false);
+ assert.equal(c.data.has('mandoub_field_cache_v1_owner_customers'),false);
+ assert.equal(c.data.has('mandoub_field_cache_v1_owner_version'),false,'the marker goes too, so nothing reads as a cache');
 });

@@ -137,6 +137,12 @@ export function localDate(timezone: string, time = Date.now()): string {
  * reason when it is not.
  */
 export const IMPOSSIBLE_SPEED_MPS = 90; // 324 km/h — above any car, below «clearly fabricated»
+/**
+ * Below this gap, a speed is not measurable: metres of GPS noise over a tenth of a second is not a
+ * vehicle, it is rounding. The phone sends fixes every second, and the first one after a shift start
+ * lands a fraction of a second after the start's own fix.
+ */
+export const MIN_INTERVAL_SECONDS = 5;
 export function implausibleMove(
   previous: Pick<GeoPoint, 'lat' | 'lng' | 'recordedAt'> & { accuracy?: number | null },
   next: Pick<GeoPoint, 'lat' | 'lng' | 'recordedAt'> & { accuracy?: number | null },
@@ -147,6 +153,16 @@ export function implausibleMove(
   // settled before the distance checks: otherwise a fix is classified as «identical» or «jumping»
   // depending on a timestamp that cannot be trusted.
   if (seconds <= 0) return null;
+  /*
+   * A tiny gap is not evidence of anything.
+   *
+   * The first fix after the shift starts is recorded a fraction of a second after the start's own
+   * fix, and it is a few metres away — a genuine reading that this check refused, because dividing
+   * a metre by 0.2 s produces a speed no vehicle reaches. Two fixes closer together than this are
+   * treated as the same moment: GPS accuracy is metres and the clock is milliseconds, so a speed
+   * computed across a shorter gap is noise, not evidence.
+   */
+  if (seconds < MIN_INTERVAL_SECONDS) return null;
   /*
    * A stream of fixes at exactly the same coordinates, with the same accuracy, is what a mocked
    * provider returns when it is pinned. Real GPS wanders by a few metres even when the phone is on a

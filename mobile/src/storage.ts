@@ -308,8 +308,14 @@ export const getGpsSaveWarning = () => getPrivateString(GPS_SAVE_WARNING_KEY);
 export const setGpsSaveWarning = (value: string | null) => setPrivateString(GPS_SAVE_WARNING_KEY, value);
 
 /**
- * Removes everything this device keeps about the signed-in engineer: token, consent stamp and
- * the active shift. Used by logout and by account deletion (the store-mandated path).
+ * Clears the tracking state that survives a sign-out: the shift binding, the active shift, the
+ * consent stamp and the active user id.
+ *
+ * It does **not** clear the token, and the comment that said it did was wrong. Sign-out and expiry
+ * clear the session separately — `clearCurrentSession` and `logout` both run before this — so the
+ * token is already gone by the time this is called, and clearing it here as well would be a second
+ * owner of the same secret. Naming it in this comment was how a later reader would conclude that
+ * removing the call would leave a token behind, which is the opposite of true.
  */
 export async function clearDeviceData(): Promise<void> {
   await Promise.all([setTrackingBinding(null).catch(() => undefined), setActiveShift(null), setConsentAt(null), setActiveUserId(null)]);

@@ -59,7 +59,12 @@ const db = new DatabaseSync(path, { readOnly: true });
 try {
   const check = db.prepare('PRAGMA integrity_check').get().integrity_check;
   if (check !== 'ok') throw new Error(`integrity_check said ${check}`);
-  const users = db.prepare('SELECT COUNT(*) AS c FROM users').get().c;
+  /*
+   * Every database carries one reserved row that owns the receipts of deleted accounts, so «users
+   * is not empty» stopped meaning «the copy holds accounts»: a truncated file would pass this check
+   * and be archived as a good backup. Count the real accounts instead.
+   */
+  const users = db.prepare("SELECT COUNT(*) AS c FROM users WHERE id<>'00000000-0000-4000-8000-000000000000'").get().c;
   if (!users) throw new Error('copy has no accounts');
 } finally {
   db.close();

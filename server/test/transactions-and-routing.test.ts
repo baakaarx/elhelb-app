@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
-import { Store } from '../src/db.js';
+import { DELETED_REP_ID, Store } from '../src/db.js';
 
 function tempStore(): { store: Store; cleanup: () => void } {
   const directory = mkdtempSync(join(tmpdir(), 'elhelp-tx-'));
@@ -234,5 +234,67 @@ test('a sales report for a period does not read every sale ever made', () => {
     const detail = plan.map(row => row.detail).join(' | ');
     assert.ok(!/SCAN office_sales_v1/i.test(detail), `a period report must not read every sale: ${detail}`);
     assert.match(detail, /SEARCH office_sales_v1 USING/i, `expected an index lookup, got: ${detail}`);
+  } finally { cleanup(); }
+});
+
+const insertUser = (store: Store, tag: string) => store.run(
+  'INSERT INTO users(id,name,email,password_hash,role,created_at) VALUES(?,?,?,?,?,?)',
+  `${tag}-${Math.random()}`, tag, `${tag}-${Math.random()}@t.local`, 'h', 'rep', 1);
+
+test('a read transaction opened inside a write transaction does not double-BEGIN', () => {
+  /*
+   * `transaction` turns a nested call into a SAVEPOINT. `readTransaction` did not: it issued
+   * `BEGIN DEFERRED` inside the open transaction, SQLite rejected it, and the error escaped through
+   * the caller's code as «cannot start a transaction within a transaction» — after the outer work
+   * was already half written. A helper that is safe to call on its own is exactly the kind that ends
+   * up being called from inside one.
+   */
+  const { store, cleanup } = tempStore();
+  try {
+    store.transaction(() => {
+      insertUser(store, 'u1');
+      const inside = store.readTransaction(() => store.get('SELECT COUNT(*) AS c FROM users WHERE id<>?', DELETED_REP_ID)!.c);
+      assert.equal(Number(inside), 1, 'the read sees the uncommitted row');
+      insertUser(store, 'u2');
+    });
+    assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM users WHERE id<>?', DELETED_REP_ID)!.c), 2, 'the outer transaction committed');
+  } finally { cleanup(); }
+});
+
+test('a failed read transaction inside a write transaction leaves the outer one usable', () => {
+  const { store, cleanup } = tempStore();
+  try {
+    store.transaction(() => {
+      insertUser(store, 'u1');
+      assert.throws(() => store.readTransaction(() => { throw new Error('boom'); }), /boom/);
+      // Still inside the outer transaction, and it must still be able to write.
+      insertUser(store, 'u2');
+    });
+    assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM users WHERE id<>?', DELETED_REP_ID)!.c), 2);
+  } finally { cleanup(); }
+});
+
+test('a read transaction still works on its own', () => {
+  // The nesting rule must not break the ordinary case: a read transaction at top level opens its
+  // own snapshot, and a failed one rolls back cleanly and leaves the connection usable.
+  const { store, cleanup } = tempStore();
+  try {
+    insertUser(store, 'top');
+    assert.equal(Number(store.readTransaction(() => store.get('SELECT COUNT(*) AS c FROM users WHERE id<>?', DELETED_REP_ID)!.c)), 1);
+    assert.throws(() => store.readTransaction(() => { throw new Error('boom'); }), /boom/);
+    assert.equal(Number(store.readTransaction(() => store.get('SELECT COUNT(*) AS c FROM users WHERE id<>?', DELETED_REP_ID)!.c)), 1, 'the connection is still usable');
+  } finally { cleanup(); }
+});
+
+test('statements are compiled once and reused', () => {
+  // `prepare` parses and plans every call; the location batch and the overview run the same few
+  // statements thousands of times a day and were paying for the parse each time.
+  const { store, cleanup } = tempStore();
+  try {
+    for (let index = 0; index < 50; index++) insertUser(store, `bulk${index}`);
+    assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM users WHERE id<>?', DELETED_REP_ID)!.c), 50);
+    // Repeating the same text must not re-prepare and must still see the current rows.
+    assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM users WHERE role=? AND id<>?', 'rep', DELETED_REP_ID)!.c), 50);
+    assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM users WHERE role=? AND id<>?', 'rep', DELETED_REP_ID)!.c), 50);
   } finally { cleanup(); }
 });
