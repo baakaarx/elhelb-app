@@ -19,6 +19,14 @@ const DEFAULT_REP_COLOR = '#28745b';
 export const DEFAULT_PRICE_TIERS = ['جملة', 'نصف جملة', 'تجزئة'];
 export const AUTO_CLOSED_OUTCOME = 'أُغلقت تلقائيًا: انتهت الوردية قبل تسجيل النتيجة';
 /**
+ * The reserved owner of a deleted account's approved collections.
+ *
+ * It exists because the foreign key on `field_collections_v1.rep_id` is checked against `users`, so
+ * the paperwork cannot simply be pointed at a made-up string. Nothing may ever sign in as it, list
+ * it as an engineer, or delete the row — the money records would lose their owner.
+ */
+export const DELETED_REP_ID = '00000000-0000-4000-8000-000000000000';
+/**
  * The hourly sweep, and the reason it may fail.
  *
  * cleanup runs unattended at three in the morning inside a timer: a full disk, a lock held past
@@ -749,6 +757,23 @@ export class Store {
       this.run('DELETE FROM users WHERE is_demo=1');
       this.db.exec('ALTER TABLE users DROP COLUMN is_demo');
     }
+    /*
+     * One reserved row that owns the paperwork of deleted accounts.
+     *
+     * `field_collections_v1.rep_id` is `ON DELETE RESTRICT`, and SQLite enforces a foreign key on
+     * the value being written: pointing an approved collection at a synthetic id such as
+     * `deleted:abc123` fails with `FOREIGN KEY constraint failed`, so a deleted engineer's receipt
+     * had nowhere to go. Self-service deletion answered 500 for anyone who had ever filed one, which
+     * is exactly what Google Play and Apple test.
+     *
+     * The row is a real user so the key stays satisfied, and it is inert so it can never be used:
+     * `active=0` keeps it out of every login and every rep list, the role is `rep` (the narrowest
+     * that satisfies the CHECK), and the id and email are fixed and filtered wherever users are
+     * listed. It owns money records, so it must never be deleted or reused — see DELETED_REP_ID.
+     */
+    this.run(`INSERT OR IGNORE INTO users(id,name,email,password_hash,role,phone,region,color,active,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      DELETED_REP_ID, 'حساب محذوف', 'deleted-account@invalid.local', 'x', 'rep', '', '', '#94a3b8', 0, 0);
     // The legacy SQLite table allowed an additional location source. Rebuild it with the
     // GPS-only constraint and keep only genuine GPS rows.
     const locationsSql = String(this.get("SELECT sql FROM sqlite_master WHERE type='table' AND name='locations'")?.sql || '');
@@ -899,7 +924,9 @@ export class Store {
     // Every representative used to be created with the same default colour, so the live map
     // drew identical pins for the whole team. Give each one its own colour once; an explicit
     // colour is never touched, and the second run finds nothing to do.
-    const repColors = this.all("SELECT id, color FROM users WHERE role='rep' ORDER BY created_at, id");
+    // The reserved row for deleted accounts is not an engineer: counting it would make two engineers
+    // on a fresh installation look like a shared-colour team and get recoloured for no reason.
+    const repColors = this.all("SELECT id, color FROM users WHERE role='rep' AND id<>? ORDER BY created_at, id", DELETED_REP_ID);
     const shared = repColors.filter(rep => String(rep.color || '').toLowerCase() === DEFAULT_REP_COLOR).length;
     if (shared > 1) {
       const palette = ['#28745b', '#1f6feb', '#b8611a', '#7a3ea8', '#0f766e', '#b02a37', '#3f6212', '#a16207'];

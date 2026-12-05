@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
 import { z } from 'zod';
-import { AUTO_CLOSED_OUTCOME, runCleanup, Store } from './db.js';
+import { AUTO_CLOSED_OUTCOME, DELETED_REP_ID, runCleanup, Store } from './db.js';
 import { MIN_ADMIN_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
 import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, setSessionExpiryHeaders, SESSION_MS } from './auth.js';
 import { dayBounds, distanceMeters, haversine, localDate, type GeoPoint } from './geo.js';
@@ -521,7 +521,10 @@ export function createApp(overrides: Partial<Config> = {}) {
     };
   }
   function overview() {
-    const reps = store.all("SELECT * FROM users WHERE role='rep' ORDER BY created_at, name").map(repSnapshot);
+    // `id<>?` and not `active=1`: the live map is built from this list, and an engineer who was
+    // deactivated must keep his last position on it. The reserved row that owns a deleted account's
+    // receipts is excluded explicitly — it is inactive, but so is a real engineer on leave.
+    const reps = store.all("SELECT * FROM users WHERE role='rep' AND id<>? ORDER BY created_at, name", DELETED_REP_ID).map(repSnapshot);
     // The orders tab's badge: what the field sent and the office has not opened yet.
     const sentOrders = (store.get("SELECT COUNT(*) AS c FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)")?.c as number) || 0;
     const latestNotice = store.get("SELECT id,metadata FROM audit_log WHERE action='order.notification' ORDER BY id DESC LIMIT 1");
@@ -1032,7 +1035,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     const data = parsed.data;
     if (store.get('SELECT id FROM users WHERE email=?', data.email)) { res.status(409).json({ error: 'البريد الإلكتروني مستخدم بالفعل.' }); return; }
     const id = randomUUID();
-    const usedColors = store.all("SELECT color FROM users WHERE role='rep'").map(row => String(row.color || ''));
+    const usedColors = store.all("SELECT color FROM users WHERE role='rep' AND id<>?", DELETED_REP_ID).map(row => String(row.color || ''));
     store.run('INSERT INTO users(id,name,email,password_hash,role,phone,region,color,created_at) VALUES (?,?,?,?,?,?,?,?,?)', id, data.name, data.email, hashPassword(data.password), 'rep', data.phone, data.region, nextRepColor(usedColors), Date.now());
     store.audit(res.locals.user.id, 'rep.create', { repId: id });
     invalidateKpis(); broadcast();
@@ -1111,6 +1114,12 @@ export function createApp(overrides: Partial<Config> = {}) {
   app.delete('/api/reps/:id', adminOnly, (req, res) => {
     const parsed = deleteRepSchema.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json({ error: 'أكّد الحذف قبل تنفيذها.', code: 'CONFIRM_REQUIRED' }); return; }
+    // The reserved row owns the approved collections of every deleted account. It looks like an
+    // ordinary engineer to this route — role 'rep', no sessions — and deleting it would hit the same
+    // RESTRICT that made deletion fail in the first place, but as a 500 during an ordinary click.
+    if (String(req.params.id) === DELETED_REP_ID) {
+      res.status(409).json({ error: 'الحساب المحجوز لحفظ سجلات الحسابات المحذوفة لا يُحذف.', code: 'RESERVED_ACCOUNT' }); return;
+    }
     const user = store.get("SELECT * FROM users WHERE id=? AND role='rep'", String(req.params.id));
     if (!user) {
       // An address that exists but is not an engineer is a wrong click, not a missing account.
@@ -1650,7 +1659,7 @@ export function createApp(overrides: Partial<Config> = {}) {
         u.name AS repName, u.active AS repActive, COUNT(*) AS customers
       FROM customers c JOIN users u ON u.id=c.rep_id
       GROUP BY c.governorate, c.district, c.rep_id`) as Array<Record<string, any>>;
-    const engineers = store.all("SELECT id, name, region, color, active FROM users WHERE role='rep' ORDER BY active DESC, name COLLATE NOCASE") as Array<Record<string, any>>;
+    const engineers = store.all("SELECT id, name, region, color, active FROM users WHERE role='rep' AND id<>? ORDER BY active DESC, name COLLATE NOCASE", DELETED_REP_ID) as Array<Record<string, any>>;
     const sameArea = (row: Record<string, any>, area: { governorate: string; district: string }) =>
       areaWord(row.governorate) === areaWord(area.governorate)
       && areaWord(row.district) === areaWord(area.district);
@@ -2773,7 +2782,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     const today = localDate(config.timezone);
     const bounds = dayBounds(today, config.timezone);
     const alerts: Array<Record<string, any>> = [];
-    const reps = store.all("SELECT * FROM users WHERE role='rep' AND active=1 ORDER BY name");
+    const reps = store.all("SELECT * FROM users WHERE role='rep' AND active=1 AND id<>? ORDER BY name", DELETED_REP_ID);
     for (const rep of reps) {
       const shift = store.get('SELECT * FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', rep.id);
       const lastFix = store.get('SELECT recorded_at AS at, received_at AS receivedAt, battery FROM locations WHERE user_id=? ORDER BY recorded_at DESC, received_at DESC LIMIT 1', rep.id);
@@ -3060,7 +3069,7 @@ export function createApp(overrides: Partial<Config> = {}) {
   function kpiRows(from: string, to: string) {
     const start = dayBounds(from, config.timezone).start;
     const end = dayBounds(to, config.timezone).end;
-    return store.all("SELECT * FROM users WHERE role='rep' ORDER BY name").map(rep => {
+    return store.all("SELECT * FROM users WHERE role='rep' AND id<>? ORDER BY name", DELETED_REP_ID).map(rep => {
       const distance = rangeDistance(rep.id, start, end);
       const visits = store.get(`SELECT COUNT(*) AS total,
         SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) AS closed,

@@ -1215,13 +1215,15 @@ test('engineers who shared the old default colour get their own on the next star
   }
   legacy.close();
   const upgraded = new Store(file);
-  const colors = upgraded.all("SELECT color FROM users WHERE role='rep' ORDER BY created_at").map(row => String(row.color));
+  // The reserved row for deleted accounts is in this table too, with role 'rep'. It is not an
+  // engineer and has no opinion about the team's colours.
+  const colors = upgraded.all("SELECT color FROM users WHERE role='rep' AND id<>? ORDER BY created_at", '00000000-0000-4000-8000-000000000000').map(row => String(row.color));
   assert.equal(colors.length, 3);
   assert.equal(new Set(colors).size, 3, `colours must be distinct, got ${colors.join(',')}`);
   // Running again must not shuffle them a second time.
   upgraded.close();
   const again = new Store(file);
-  const after = again.all("SELECT color FROM users WHERE role='rep' ORDER BY created_at").map(row => String(row.color));
+  const after = again.all("SELECT color FROM users WHERE role='rep' AND id<>? ORDER BY created_at", '00000000-0000-4000-8000-000000000000').map(row => String(row.color));
   assert.deepEqual(after, colors);
   again.close();
   rmSync(dir, { recursive: true, force: true });
