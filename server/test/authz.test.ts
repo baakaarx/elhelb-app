@@ -117,6 +117,8 @@ test('an engineer is refused the buying side, and the refusal is real', async ()
     ['POST cancel', () => client.post(`/api/stock/purchases/${purchase.id}/cancel`).set(as(repToken)).send({ reason: 'محاولة' })],
     ['GET supplier payments', () => client.get('/api/stock/supplier-payments').set(as(repToken))],
     ['POST supplier payment', () => client.post('/api/stock/supplier-payments').set(as(repToken)).send({ id: crypto.randomUUID(), supplier: 'مورد', amount: 1 })],
+    ['GET expenses', () => client.get('/api/stock/expenses').set(as(repToken))],
+    ['POST expenses', () => client.post('/api/stock/expenses').set(as(repToken)).send({ id: crypto.randomUUID(), category: 'rent', amount: 10, spentOn: '2026-10-01' })],
   ];
   for (const [label, call] of attempts) {
     const response = await call();
@@ -284,6 +286,7 @@ test('every route is either in the contract or declared public', async () => {
     'GET /api/stock/purchases', 'POST /api/stock/purchases', 'POST /api/stock/purchases/:id/cancel',
     'GET /api/stock/suppliers', 'GET /api/sales/profit',
     'POST /api/stock/supplier-payments', 'GET /api/stock/supplier-payments',
+    'GET /api/stock/expenses', 'POST /api/stock/expenses',
   ]);
   const engineerRoutes = new Set([
     'GET /api/health',            // liveness probes and the bootstrap screen

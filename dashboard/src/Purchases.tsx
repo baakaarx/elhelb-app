@@ -31,7 +31,16 @@ type ProfitRow = {
 type Profit = {
   from: string; to: string; revenue: number; cost: number; grossProfit: number;
   pricedRevenue: number; unpricedRevenue: number; pricedShare: number | null; products: ProfitRow[];
+  expenses: number; netProfit: number; expensesByCategory: Array<{ category: string; total: number }>;
 };
+type Expense = { id: string; category: string; amount: number; note: string; spentOn: string; method: string | null; actorName: string; createdAt: number };
+
+/** The categories the server accepts, named as the office names them. */
+const EXPENSE_CATEGORIES: Array<[string, string]> = [
+  ['rent', 'إيجار'], ['wages', 'أجور ومرتبات'], ['transport', 'نقل ومواصلات'],
+  ['utilities', 'كهرباء ومياه'], ['maintenance', 'صيانة'], ['other', 'أخرى'],
+];
+const categoryLabel = (value: string) => EXPENSE_CATEGORIES.find(([id]) => id === value)?.[1] ?? value;
 type Stock = { id: string; name: string; unit: string; unitSize: string; active: boolean; qty: number | null };
 type Warehouse = { id: string; name: string; damaged?: boolean };
 
@@ -58,6 +67,11 @@ export default function Purchases({ timezone }: { timezone?: string }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [profit, setProfit] = useState<Profit | null>(null);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [expenseCategory, setExpenseCategory] = useState('rent');
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [expenseDate, setExpenseDate] = useState(today());
+  const [expenseNote, setExpenseNote] = useState('');
   const [paySupplier, setPaySupplier] = useState('');
   const [payAmount, setPayAmount] = useState('');
   const [payMethod, setPayMethod] = useState<'cash' | 'transfer' | 'cheque'>('cash');
@@ -69,6 +83,7 @@ export default function Purchases({ timezone }: { timezone?: string }) {
   // response is the *same* purchase, not a second one — the rule the whole system lives by.
   const requestId = useRef('');
   const paymentId = useRef('');
+  const expenseId = useRef('');
 
   const loadWarehouses = useCallback(async () => {
     const result = await api<{ warehouses: Warehouse[] }>('/api/warehouse/warehouses');
@@ -165,6 +180,34 @@ export default function Purchases({ timezone }: { timezone?: string }) {
       setPayAmount(''); setPayNote('');
       setMessage(result.duplicate ? 'الدفعة دي كانت اتسجلت بالفعل.' : `اتسجلت الدفعة. المتبقي للمورد ${money(result.owed)}.`);
       await loadList();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  const loadExpenses = useCallback(async () => {
+    try {
+      const result = await api<{ expenses: Expense[] }>(`/api/stock/expenses?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+      setExpenses(result.expenses);
+    } catch (e) { setError((e as Error).message); }
+  }, [from, to]);
+  useEffect(() => { void loadExpenses(); }, [loadExpenses]);
+
+  async function addExpense(event: React.FormEvent) {
+    event.preventDefault();
+    setError(''); setMessage('');
+    const amount = parseNumber(expenseAmount);
+    if (!Number.isFinite(amount) || amount <= 0) { setError('اكتب مبلغًا صحيحًا للمصروف.'); return; }
+    setBusy(true);
+    expenseId.current ||= crypto.randomUUID();
+    try {
+      const result = await post<{ ok: boolean; duplicate: boolean }>('/api/stock/expenses', {
+        id: expenseId.current, category: expenseCategory, amount, spentOn: expenseDate, note: expenseNote.trim(),
+      });
+      expenseId.current = '';
+      setExpenseAmount(''); setExpenseNote('');
+      setMessage(result.duplicate ? 'المصروف ده كان اتسجل بالفعل.' : 'اتسجل المصروف.');
+      await loadExpenses();
+      await loadProfit();
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -301,7 +344,13 @@ export default function Purchases({ timezone }: { timezone?: string }) {
               <div><span className="muted small">البيع</span><p><strong>{money(profit.revenue)}</strong></p></div>
               <div><span className="muted small">تكلفة البضاعة المتباعة</span><p><strong>{money(profit.cost)}</strong></p></div>
               <div><span className="muted small">الربح الإجمالي</span><p><strong>{money(profit.grossProfit)}</strong></p></div>
+              <div><span className="muted small">مصروفات الفترة</span><p><strong>{money(profit.expenses)}</strong></p></div>
+              <div><span className="muted small">صافي الربح</span><p><strong className={profit.netProfit < 0 ? 'error' : ''}>{money(profit.netProfit)}</strong></p></div>
             </div>
+            <p className="muted small">
+              الربح الإجمالي = البيع ناقص تكلفة البضاعة. صافي الربح = الربح الإجمالي ناقص المصروفات (إيجار، أجور، نقل، فواتير).
+              الاتنين رقمين مختلفين، والثاني هو اللي بيقول الشهر كسب ولا خسر.
+            </p>
             {/* The honesty line: a margin that covers part of the month must say so. */}
             {profit.unpricedRevenue > 0 && (
               <p className="notice">
@@ -333,6 +382,47 @@ export default function Purchases({ timezone }: { timezone?: string }) {
               </div>
             )}
           </>
+        )}
+      </div>
+
+      <div className="panel">
+        <h3>المصروفات</h3>
+        <form className="work-form" onSubmit={addExpense}>
+          <label className="field"><span>النوع</span>
+            <select value={expenseCategory} onChange={e => setExpenseCategory(e.target.value)}>
+              {EXPENSE_CATEGORIES.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>
+          <label className="field"><span>المبلغ (ج.م)</span>
+            <input value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} inputMode="decimal" placeholder="المبلغ المصروف" />
+          </label>
+          <label className="field"><span>تاريخ الصرف</span>
+            <input type="date" value={expenseDate} onChange={e => setExpenseDate(e.target.value)} />
+          </label>
+          <label className="field"><span>ملاحظة</span>
+            <input value={expenseNote} onChange={e => setExpenseNote(e.target.value)} maxLength={500} placeholder="اختياري" />
+          </label>
+          <button className="btn primary" disabled={busy || !expenseAmount}>تسجيل المصروف</button>
+        </form>
+        <p className="muted small">
+          المصروف بيتسجل على تاريخ الصرف اللي تكتبه، مش على تاريخ إدخاله — فاتورة كهرباء شهر فات بتتحسب على شهرها.
+          والأرقام فوق بتقرأ الفترة المختارة في قسم الربح.
+        </p>
+        {expenses.length > 0 && (
+          <div className="kpi-table-wrap">
+            <table className="kpi-table">
+              <thead><tr><th>التاريخ</th><th>النوع</th><th>المبلغ</th><th>ملاحظة</th><th>سجّله</th></tr></thead>
+              <tbody>{expenses.map(row => (
+                <tr key={row.id}>
+                  <td>{row.spentOn}</td>
+                  <td>{categoryLabel(row.category)}</td>
+                  <td>{money(row.amount)}</td>
+                  <td>{row.note || <span className="muted">—</span>}</td>
+                  <td className="muted small">{row.actorName}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
         )}
       </div>
 

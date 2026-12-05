@@ -81,6 +81,86 @@ export function createPurchasesRouter(store: Store) {
     return Math.round((current * onHandMilli + unitCostMilli * addedMilli) / total);
   };
 
+  /**
+   * «المصروفات»: what the shop spent that was not stock.
+   *
+   * Gross profit is a margin, not a result. Rent, wages, diesel and the electric bill are as real as
+   * a delivery, and a system that cannot hold them leaves the owner subtracting a bank statement
+   * from a screen. Every row names the day the money went out — not the day it was typed — because a
+   * bill paid on the 3rd for last month belongs to last month.
+   */
+  router.get('/expenses', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'المصروفات للمكتب فقط.' }); return; }
+    const from = typeof req.query.from === 'string' ? req.query.from : '';
+    const to = typeof req.query.to === 'string' ? req.query.to : '';
+    const date = /^\d{4}-\d{2}-\d{2}$/;
+    if ((from && !date.test(from)) || (to && !date.test(to)) || (from && to && from > to)) {
+      res.status(400).json({ error: 'اختار فترة صحيحة للمصروفات.', code: 'DATE_INVALID' }); return;
+    }
+    const rows = store.all(`SELECT id, category, amount_piasters AS amount, note, spent_on AS spentOn, method,
+        actor_name AS actorName, created_at AS createdAt
+      FROM expenses_v1 WHERE (?='' OR spent_on>=?) AND (?='' OR spent_on<=?)
+      ORDER BY spent_on DESC, created_at DESC LIMIT 500`, from, from, to, to) as Array<Record<string, any>>;
+    const byCategory = store.all(`SELECT category, SUM(amount_piasters) AS total FROM expenses_v1
+      WHERE (?='' OR spent_on>=?) AND (?='' OR spent_on<=?) GROUP BY category`, from, from, to, to) as Array<Record<string, any>>;
+    const total = byCategory.reduce((sum, row) => sum + Number(row.total), 0);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      from: from || null, to: to || null, total: total / 100,
+      categories: byCategory.map(row => ({ category: String(row.category), total: Number(row.total) / 100 })),
+      expenses: rows.map(row => ({
+        id: String(row.id), category: String(row.category), amount: Number(row.amount) / 100,
+        note: String(row.note ?? ''), spentOn: String(row.spentOn),
+        method: row.method === null ? null : String(row.method),
+        actorName: String(row.actorName), createdAt: Number(row.createdAt),
+      })),
+    });
+  });
+
+  router.post('/expenses', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'تسجيل المصروفات للمكتب فقط.' }); return; }
+    const parsed = z.object({
+      id,
+      category: z.enum(['rent', 'wages', 'transport', 'utilities', 'maintenance', 'other']),
+      amount: money,
+      // A day, not a timestamp: the office decides which month the money belongs to.
+      spentOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'اختار تاريخ المصروف.'),
+      note: z.string().trim().max(500).default(''),
+      method: z.enum(['cash', 'transfer', 'cheque']).nullish(),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message || 'راجع بيانات المصروف.', code: 'EXPENSE_INVALID' }); return; }
+    const data = parsed.data;
+    const amount = piasters(data.amount);
+    if (amount === null || amount < 1) { res.status(400).json({ error: 'المبلغ لازم يكون أكبر من صفر، بقرشين بعد العلامة العشرية.', code: 'AMOUNT_INVALID' }); return; }
+    // A future date is not a mistake worth blocking on for a day or two (the office may type ahead),
+    // but a year away is a typo that moves a number into a period nobody is looking at.
+    const today = new Date().toISOString().slice(0, 10);
+    if (data.spentOn > today) {
+      const ahead = Date.parse(`${data.spentOn}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`);
+      if (ahead > 7 * 86400000) { res.status(400).json({ error: 'تاريخ المصروف بعيد في المستقبل؛ راجع السنة.', code: 'DATE_FUTURE' }); return; }
+    }
+    const actor = res.locals.user;
+    let outcome = 'ok' as 'ok' | 'replay' | 'conflict';
+    try {
+      store.transaction(() => {
+        const previous = store.get('SELECT actor_id, request_json FROM expenses_v1 WHERE id=?', data.id);
+        if (previous) {
+          outcome = String(previous.actor_id) === actor.id && String(previous.request_json ?? '') === JSON.stringify(data) ? 'replay' : 'conflict';
+          return;
+        }
+        store.run(`INSERT INTO expenses_v1(id,category,amount_piasters,note,spent_on,method,request_json,actor_id,actor_name,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,?)`,
+          data.id, data.category, amount, data.note, data.spentOn, data.method ?? null, JSON.stringify(data), actor.id, actor.name, Date.now());
+        store.audit(actor.id, 'office.expense', { expenseId: data.id, category: data.category, amount: data.amount, spentOn: data.spentOn });
+      });
+    } catch (error) {
+      if ((error as Error).message.includes('SQLITE_CONSTRAINT')) { res.status(400).json({ error: 'بيانات المصروف غير صحيحة.', code: 'EXPENSE_INVALID' }); return; }
+      throw error;
+    }
+    if (outcome === 'conflict') { res.status(409).json({ error: 'معرّف المصروف مستخدم لعملية مختلفة.', code: 'REQUEST_CONFLICT' }); return; }
+    res.status(outcome === 'replay' ? 200 : 201).json({ ok: true, duplicate: outcome === 'replay', requestId: data.id });
+  });
+
   router.get('/purchases', (req, res) => {
     if (!isAdmin(res)) { res.status(403).json({ error: 'المشتريات للمكتب فقط.' }); return; }
     const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100));

@@ -318,6 +318,30 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS supplier_payments_v1_supplier ON supplier_payments_v1(supplier, created_at);
+      -- «المصروفات»: rent, wages, diesel, the electric bill.
+      --
+      -- Gross profit is what is left after the goods; it is not what the shop made. Everything the
+      -- shop spends that is not stock belongs here, or the owner is comparing a margin against rent
+      -- and calling the difference profit. Kept as its own table with a category rather than folded
+      -- into the warehouse, because an expense does not move a single unit and must never touch a
+      -- balance.
+      CREATE TABLE IF NOT EXISTS expenses_v1 (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL CHECK(category IN ('rent','wages','transport','utilities','maintenance','other')),
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0),
+        note TEXT NOT NULL DEFAULT '',
+        -- Local calendar date the money went out, YYYY-MM-DD. Chosen by the office, because a bill
+        -- paid on the 3rd for the previous month belongs to the month it was for, and the person
+        -- entering it knows which.
+        spent_on TEXT NOT NULL,
+        method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque')),
+        request_json TEXT NOT NULL DEFAULT '',
+        actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS expenses_v1_day ON expenses_v1(spent_on);
+      CREATE INDEX IF NOT EXISTS expenses_v1_category ON expenses_v1(category, spent_on);
       -- What each invoice line actually cost, fixed at confirmation.
       --
       -- The margin of a sale must not move later because stock was bought again at another price.

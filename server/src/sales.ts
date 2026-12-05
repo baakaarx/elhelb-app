@@ -415,13 +415,29 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       if(rowCost===null) item.unpricedRevenue+=amount; else item.cost+=rowCost;
       byProduct.set(key,item);
     }
-    if(![revenue,cost,pricedRevenue,unpricedRevenue].every(Number.isSafeInteger)){res.status(413).json({error:'الفترة أكبر من الحد الآمن للحساب؛ اختار فترة أقصر.'});return;}
+    /*
+     * What the shop spent that was not stock, in the same period.
+     *
+     * Gross profit alone is the number that flatters: it answers «did the sacks sell above cost» and
+     * the owner hears «did the month make money», while rent and wages never appear. They appear
+     * here, and the net is reported separately — a margin is not a result.
+     */
+    const expenseRows=store.all(`SELECT category,SUM(amount_piasters) AS total FROM expenses_v1
+      WHERE spent_on>=? AND spent_on<=? GROUP BY category`,from,to) as Array<Record<string,any>>;
+    let expenses=0;
+    for(const row of expenseRows) expenses+=Number(row.total);
+    if(![revenue,cost,pricedRevenue,unpricedRevenue,expenses].every(Number.isSafeInteger)){res.status(413).json({error:'الفترة أكبر من الحد الآمن للحساب؛ اختار فترة أقصر.'});return;}
     res.setHeader('Cache-Control','private, no-store');
     res.json({
       from,to,timezone,
       // Pounds on the way out; the integers above are the arithmetic.
       revenue:revenue/100, cost:cost/100, grossProfit:(pricedRevenue-cost)/100,
       pricedRevenue:pricedRevenue/100, unpricedRevenue:unpricedRevenue/100,
+      expenses:expenses/100,
+      expensesByCategory:expenseRows.map(row=>({category:String(row.category),total:Number(row.total)/100})),
+      // Net of *priced* revenue only: an unpriced sale is excluded from the gross profit above, and
+      // counting its revenue here would make the two numbers describe different things.
+      netProfit:(pricedRevenue-cost-expenses)/100,
       // The share of the period that could actually be costed. Not a decoration: at 40% the profit
       // number describes 40% of the month, and the screen has to say so next to it.
       pricedShare:revenue?pricedRevenue/revenue:null,

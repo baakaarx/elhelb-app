@@ -213,3 +213,58 @@ test('replaying a supplier payment does not pay twice', async () => {
   assert.equal(again.body.duplicate, true);
   assert.equal(again.body.owed, 0, 'the second request moved nothing');
 });
+
+test('an expense is recorded on the day the money went out, not the day it was typed', async () => {
+  const response = await client.post('/api/stock/expenses').set(office)
+    .send({ id: randomUUID(), category: 'rent', amount: 1500, spentOn: '2026-10-01', note: 'إيجار أكتوبر', method: 'transfer' });
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  const listed = await client.get('/api/stock/expenses?from=2026-10-01&to=2026-10-31').set(office);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.body.total, 1500);
+  assert.equal(listed.body.expenses[0].spentOn, '2026-10-01');
+  assert.equal(listed.body.categories[0].category, 'rent');
+});
+
+test('an expense outside the window is not counted in it', async () => {
+  await client.post('/api/stock/expenses').set(office)
+    .send({ id: randomUUID(), category: 'utilities', amount: 300, spentOn: '2026-09-15' });
+  const october = await client.get('/api/stock/expenses?from=2026-10-01&to=2026-10-31').set(office);
+  assert.equal(october.body.total, 1500, 'the September bill stays in September');
+  const both = await client.get('/api/stock/expenses?from=2026-09-01&to=2026-10-31').set(office);
+  assert.equal(both.body.total, 1800);
+});
+
+test('profit reports net after expenses, and says the two are different numbers', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const before = (await client.get(`/api/sales/profit?from=${today}&to=${today}`).set(office)).body;
+  await client.post('/api/stock/expenses').set(office)
+    .send({ id: randomUUID(), category: 'transport', amount: 200, spentOn: today });
+  const after = (await client.get(`/api/sales/profit?from=${today}&to=${today}`).set(office)).body;
+  assert.equal(after.expenses, before.expenses + 200, 'the expense lands in the period it was spent in');
+  assert.equal(after.expensesByCategory.find((x: any) => x.category === 'transport').total, 200);
+  // Gross profit is untouched by an expense; net profit moves by exactly the amount.
+  assert.equal(after.grossProfit, before.grossProfit);
+  assert.equal(after.netProfit, before.netProfit - 200);
+});
+
+test('an expense far in the future is refused rather than filed in a period nobody reads', async () => {
+  const response = await client.post('/api/stock/expenses').set(office)
+    .send({ id: randomUUID(), category: 'other', amount: 50, spentOn: '2036-01-01' });
+  assert.equal(response.status, 400);
+  assert.equal(response.body.code, 'DATE_FUTURE');
+});
+
+test('replaying an expense records it once', async () => {
+  const body = { id: randomUUID(), category: 'wages', amount: 900, spentOn: '2026-10-05' };
+  assert.equal((await client.post('/api/stock/expenses').set(office).send(body)).status, 201);
+  const again = await client.post('/api/stock/expenses').set(office).send(body);
+  assert.equal(again.status, 200);
+  assert.equal(again.body.duplicate, true);
+  const listed = await client.get('/api/stock/expenses?from=2026-10-05&to=2026-10-05').set(office);
+  assert.equal(listed.body.total, 900, 'one row, not two');
+});
+
+test('an expense of zero, or a made-up category, is refused', async () => {
+  assert.equal((await client.post('/api/stock/expenses').set(office).send({ id: randomUUID(), category: 'rent', amount: 0, spentOn: '2026-10-01' })).status, 400);
+  assert.equal((await client.post('/api/stock/expenses').set(office).send({ id: randomUUID(), category: 'bribes', amount: 10, spentOn: '2026-10-01' })).status, 400);
+});
