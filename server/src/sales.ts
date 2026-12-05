@@ -456,9 +456,16 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
      * returns are left out because they are not in the loss figure at all — they are a credit.
      */
     const unpricedLossRows=store.all(`SELECT COUNT(*) AS n FROM inventory_movements m
-      WHERE m.kind IN ('out','count','adjust','supplier_return') AND m.milli_qty>0
-        AND m.source NOT IN ('sale','sale_correction')
-        AND COALESCE(m.note,'') NOT LIKE 'صرف للفاتورة رقم %'
+      WHERE m.milli_qty>0
+        AND (
+          -- goods that left a shelf: a write-off, a count, a correction
+          (m.kind IN ('out','count','adjust') AND m.source NOT IN ('sale','sale_correction')
+            AND COALESCE(m.note,'') NOT LIKE 'صرف للفاتورة رقم %')
+          -- damaged goods that came back: an 'in' to the damaged shelf, so no kind-based filter sees it
+          OR (m.kind='in' AND m.source='sale_correction' AND COALESCE(m.note,'') LIKE 'مرتجع تالف لـ%')
+        )
+        -- a supplier return is a credit, not a loss: counting it here would call a credit note a loss
+        AND m.kind<>'supplier_return' AND m.source<>'supplier_return'
         AND m.created_at>=? AND m.created_at<?
         AND NOT EXISTS(SELECT 1 FROM inventory_loss_values_v1 l WHERE l.movement_id=m.id)`,start,end) as Array<Record<string,any>>;
     const unpricedLosses=Number(unpricedLossRows[0]?.n ?? 0);
