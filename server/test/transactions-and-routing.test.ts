@@ -187,3 +187,23 @@ test('the daily cleanup does not scan the whole locations table', async () => {
     assert.match(details, /SEARCH locations USING (COVERING )?INDEX/, `متوقع فهرس على shift_id: ${details}`);
   } finally { cleanup(); }
 });
+
+test('the tables that only grow are never read in full', async () => {
+  // `audit_log` has no retention and `stock_lots_v1` keeps every delivery ever received. Both are
+  // filtered by a column that had no index, so each of those reads was a full table scan of the
+  // table most likely to be the largest. The plan is asserted rather than a duration: a timing test
+  // on a loaded runner is a flake, a plan is a fact.
+  const { store, cleanup } = tempStore();
+  try {
+    const planOf = (sql: string) =>
+      (store.all(`EXPLAIN QUERY PLAN ${sql}`) as Array<{ detail: string }>).map(row => row.detail).join(' | ');
+
+    const audit = planOf("SELECT 1 FROM audit_log WHERE action IN ('report.delete','daily_report.delete')");
+    assert.doesNotMatch(audit, /SCAN audit_log/, `سجل التدقيق بيتقرا كله: ${audit}`);
+    assert.match(audit, /SEARCH audit_log USING (COVERING )?INDEX/, audit);
+
+    const lots = planOf("SELECT id FROM stock_lots_v1 WHERE expires_on IS NOT NULL AND expires_on <= '2026-01-01'");
+    assert.doesNotMatch(lots, /SCAN stock_lots_v1/, `شاشة الصلاحية بتقرا كل التشغيلات: ${lots}`);
+    assert.match(lots, /SEARCH stock_lots_v1 USING (COVERING )?INDEX/, lots);
+  } finally { cleanup(); }
+});

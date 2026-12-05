@@ -120,6 +120,11 @@ export class Store {
         action TEXT NOT NULL, created_at INTEGER NOT NULL, metadata TEXT NOT NULL DEFAULT '{}'
       );
       CREATE INDEX IF NOT EXISTS audit_log_time ON audit_log(created_at);
+      -- Two queries filter the audit log by action — the deleted-report replay barrier and the
+      -- order-notification lookup. audit_log grows with every operation and has no retention, so
+      -- it is the table most likely to outgrow the database; filtering it by action without an
+      -- index means reading all of it, every time.
+      CREATE INDEX IF NOT EXISTS audit_log_action ON audit_log(action);
       CREATE INDEX IF NOT EXISTS audit_order_notice ON audit_log(id) WHERE action='order.notification';
       -- Guard malformed imported audit JSON while migrating retained legacy deletions.
       CREATE INDEX IF NOT EXISTS audit_deleted_report_id ON audit_log(action,
@@ -297,6 +302,10 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS stock_lots_v1_lookup ON stock_lots_v1(warehouse_id, product_id, expires_on);
+      -- The expiring-soon screen asks «which lots expire by this date?» across every warehouse, which
+      -- the composite index above cannot serve: it starts with warehouse_id, and this query does not
+      -- name one. Without this the screen reads every lot ever received.
+      CREATE INDEX IF NOT EXISTS stock_lots_v1_expiry ON stock_lots_v1(expires_on);
       -- What each invoice line actually took, so «متبقي في التشغيلة» is a subtraction, not a guess.
       CREATE TABLE IF NOT EXISTS stock_lot_takes_v1 (
         sale_id TEXT NOT NULL,
