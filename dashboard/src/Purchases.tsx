@@ -22,6 +22,8 @@ type Purchase = {
   id: string; supplier: string; supplierInvoice: string; unitCost: number; qty: number; total: number; paid: number;
   note: string; createdAt: number; warehouseId: string; warehouseName: string; productId: string; productName: string;
   unit: string; unitSize: string; actorName: string;
+  /* A delivery the office voided: still listed, because the record has to show what was undone. */
+  cancelled: boolean;
 };
 type Supplier = {
   supplier: string; total: number; paid: number; owed: number; receipts: number;
@@ -477,7 +479,7 @@ export default function Purchases({ timezone }: { timezone?: string }) {
             <table className="kpi-table">
               <thead><tr><th>المورد</th><th>الصنف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th><th>المدفوع</th><th>التاريخ</th><th></th></tr></thead>
               <tbody>{purchases.map(row => (
-                <tr key={row.id}>
+                <tr key={row.id} className={row.cancelled ? 'purchase-cancelled' : undefined}>
                   <td>{row.supplier}{row.supplierInvoice ? <span className="muted small"> · {row.supplierInvoice}</span> : null}</td>
                   <td>{row.productName} <span className="muted small">{row.unit} {row.unitSize}</span><br /><span className="muted small">{row.warehouseName}</span></td>
                   <td>{qtyText(row.qty)}</td>
@@ -485,7 +487,9 @@ export default function Purchases({ timezone }: { timezone?: string }) {
                   <td>{money(row.total)}</td>
                   <td>{money(row.paid)}</td>
                   <td>{dateTimeText(row.createdAt, timezone)}<br /><span className="muted small">{row.actorName}</span></td>
-                  <td><button className="btn ghost sm" disabled={busy} onClick={() => void cancel(row.id)}>إلغاء</button></td>
+                  <td>{row.cancelled
+                    ? <span className="muted small">ملغي — الكمية رجعت من الرف والفلوس خرجت من الحساب</span>
+                    : <button className="btn ghost sm" disabled={busy} onClick={() => void cancel(row.id)}>إلغاء</button>}</td>
                 </tr>
               ))}</tbody>
             </table>

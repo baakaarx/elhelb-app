@@ -91,8 +91,18 @@ export function createPurchasesRouter(store: Store) {
    * `excludeId` is folded in rather than written twice so the caller cannot forget it.
    */
   const recomputeAverage = (productId: string, excludeId?: string) => {
-    const row = store.get(`SELECT SUM(unit_cost_piasters * milli_qty) AS weighted, SUM(milli_qty) AS qty
-      FROM purchase_receipts_v1 WHERE product_id=? AND id<>?`, productId, excludeId ?? '') as Record<string, any> | undefined;
+    /*
+     * Every receipt that still exists — not merely the one being cancelled.
+     *
+     * A cancelled delivery is not a cheaper source of goods, it is a delivery the shop says never
+     * happened. Reading it back in would make the average of a product whose only purchase was
+     * cancelled equal to that cancelled price: a number invented from a document that was voided.
+     */
+    const row = store.get(`SELECT SUM(r.unit_cost_piasters * r.milli_qty) AS weighted, SUM(r.milli_qty) AS qty
+      FROM purchase_receipts_v1 r
+      WHERE r.product_id=? AND r.id<>?
+        AND NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=r.id)`,
+      productId, excludeId ?? '') as Record<string, any> | undefined;
     const qty = Number(row?.qty ?? 0);
     if (!row || qty <= 0) return null;
     /*
@@ -216,6 +226,9 @@ export function createPurchasesRouter(store: Store) {
         productId: String(row.productId), productName: String(row.productName),
         unit: String(row.unit), unitSize: String(row.unitSize ?? ''),
         actorName: String(row.actorName),
+        // The screen has to be able to strike the row through. It was selected and then dropped
+        // here, so every client believed a cancelled delivery was a live one.
+        cancelled: Number(row.cancelled) > 0,
       })),
     });
   });
@@ -244,7 +257,9 @@ export function createPurchasesRouter(store: Store) {
           JOIN supplier_returns_v1 r ON r.id=v.return_id WHERE r.supplier=p.supplier) AS creditedPiasters,
         (SELECT COUNT(*) FROM supplier_returns_v1 r WHERE r.supplier=p.supplier
           AND NOT EXISTS(SELECT 1 FROM supplier_return_values_v1 v WHERE v.return_id=r.id)) AS unpricedReturns
-      FROM purchase_receipts_v1 p GROUP BY p.supplier ORDER BY totalPiasters DESC`) as Array<Record<string, any>>;
+      FROM purchase_receipts_v1 p
+      WHERE NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=p.id)
+      GROUP BY p.supplier ORDER BY totalPiasters DESC`) as Array<Record<string, any>>;
     res.json({
       suppliers: rows.map(row => {
         const total = Math.round(Number(row.totalPiasters));
@@ -308,8 +323,10 @@ export function createPurchasesRouter(store: Store) {
         // The same arithmetic as `GET /suppliers`, in the same order. Two formulas for one balance
         // is how a payment screen and a list start disagreeing by a credit note.
         const balance = store.get(`SELECT
-            COALESCE((SELECT SUM(unit_cost_piasters * milli_qty / 1000) FROM purchase_receipts_v1 WHERE supplier=?),0)
-            - COALESCE((SELECT SUM(paid_piasters) FROM purchase_receipts_v1 WHERE supplier=?),0)
+            COALESCE((SELECT SUM(r.unit_cost_piasters * r.milli_qty / 1000) FROM purchase_receipts_v1 r
+              WHERE r.supplier=? AND NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=r.id)),0)
+            - COALESCE((SELECT SUM(r.paid_piasters) FROM purchase_receipts_v1 r
+              WHERE r.supplier=? AND NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=r.id)),0)
             - COALESCE((SELECT SUM(amount_piasters) FROM supplier_payments_v1 WHERE supplier=?),0)
             - COALESCE((SELECT SUM(v.amount_piasters) FROM supplier_return_values_v1 v
                 JOIN supplier_returns_v1 r ON r.id=v.return_id WHERE r.supplier=?),0) AS owed`,
@@ -318,7 +335,8 @@ export function createPurchasesRouter(store: Store) {
         owed = current;
         // A supplier with no purchases is not a supplier this system knows; paying them here would
         // create a negative balance under a name nobody can reconcile.
-        if (!store.get('SELECT 1 FROM purchase_receipts_v1 WHERE supplier=? LIMIT 1', data.supplier)) { outcome = 'unknown_supplier'; return; }
+        if (!store.get(`SELECT 1 FROM purchase_receipts_v1 r WHERE r.supplier=?
+            AND NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=r.id) LIMIT 1`, data.supplier)) { outcome = 'unknown_supplier'; return; }
         if (amount > current) { outcome = 'overpaid'; return; }
         store.run(`INSERT INTO supplier_payments_v1(id,supplier,amount_piasters,method,note,request_json,actor_id,actor_name,created_at)
           VALUES(?,?,?,?,?,?,?,?,?)`,
