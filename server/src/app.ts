@@ -22,6 +22,7 @@ import { consumeTotpCode } from './totp.js';
 import { createAgentRouter } from './agent/router.js';
 import { createFieldCollectionsRouter } from './fieldCollections.js';
 import { createStockRouter } from './stock.js';
+import { createPurchasesRouter } from './purchases.js';
 import { createStockLotsRouter } from './stockLots.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountWorkPriorities } from './workPriorities.js';
@@ -356,6 +357,10 @@ export function createApp(overrides: Partial<Config> = {}) {
   // the engineer files his own; each route checks the role it needs.
   app.use('/api/field-collections', auth, createFieldCollectionsRouter(store));
   app.use('/api/stock', auth, createStockRouter(store));
+  // The buying side: what the goods cost. Mounted under the same path as the rest of the warehouse
+  // so a storekeeper's screens and an owner's reports read one API, but the routes inside are
+  // admin-only — a warehouseman receives goods, he does not agree their price.
+  app.use('/api/stock', auth, createPurchasesRouter(store));
   app.use('/api/stock', auth, createStockLotsRouter(store, config.timezone));
   app.use('/api/sales-insights', adminOnly, createInsightsRouter(store,config.timezone));
   // «أولويات الشغل» — the morning screen — answers only questions about the books, so it lives in

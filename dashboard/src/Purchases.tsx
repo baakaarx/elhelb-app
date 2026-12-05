@@ -1,0 +1,303 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, post } from './api';
+import { dateTimeText } from './dates';
+import { normalizeDecimal } from './decimal';
+
+/**
+ * «المشتريات» و«الربح».
+ *
+ * Every other screen in the office answers «what did we sell». This one answers the two questions
+ * that make the difference between a ledger and a business: what the goods cost, and what is left
+ * after paying for them.
+ *
+ * Two deliberate choices are visible on the screen:
+ *   - the running average is shown *next to* the price of the last purchase, because they are
+ *     different numbers and an owner who buys a cheap delivery expects the shelf to get cheaper —
+ *     it does, but only by the weight of what was already there;
+ *   - the profit figure is never shown without the share of the period it covers. «ربح ٤٠٠٠» means
+ *     nothing if it describes a tenth of the month's sales. When nothing is priced the screen says
+ *     so instead of printing a 100% margin.
+ */
+type Purchase = {
+  id: string; supplier: string; supplierInvoice: string; unitCost: number; qty: number; total: number; paid: number;
+  note: string; createdAt: number; warehouseId: string; warehouseName: string; productId: string; productName: string;
+  unit: string; unitSize: string; actorName: string;
+};
+type Supplier = { supplier: string; total: number; paid: number; owed: number; receipts: number };
+type ProfitRow = {
+  productId: string; productName: string; unit: string; unitSize: string; qty: number; revenue: number;
+  cost: number | null; grossProfit: number; unpricedRevenue: number;
+};
+type Profit = {
+  from: string; to: string; revenue: number; cost: number; grossProfit: number;
+  pricedRevenue: number; unpricedRevenue: number; pricedShare: number | null; products: ProfitRow[];
+};
+type Stock = { id: string; name: string; unit: string; unitSize: string; active: boolean; qty: number | null };
+type Warehouse = { id: string; name: string; damaged?: boolean };
+
+const money = (value: number) => `${value.toLocaleString('ar-EG', { maximumFractionDigits: 2 })} ج.م`;
+const qtyText = (value: number) => value.toLocaleString('ar-EG', { maximumFractionDigits: 3 });
+const parseNumber = (value: string) => { const normalized = normalizeDecimal(value); return /^\d+(\.\d+)?$/.test(normalized) ? Number(normalized) : NaN; };
+const today = () => new Date().toISOString().slice(0, 10);
+const monthStart = () => { const now = new Date(); return `${now.toISOString().slice(0, 7)}-01`; };
+
+export default function Purchases({ timezone }: { timezone?: string }) {
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
+  const [warehouseId, setWarehouseId] = useState('');
+  const [stock, setStock] = useState<Stock[] | null>(null);
+  const [purchases, setPurchases] = useState<Purchase[] | null>(null);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [productId, setProductId] = useState('');
+  const [supplier, setSupplier] = useState('');
+  const [supplierInvoice, setSupplierInvoice] = useState('');
+  const [unitCost, setUnitCost] = useState('');
+  const [qty, setQty] = useState('');
+  const [paid, setPaid] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [profit, setProfit] = useState<Profit | null>(null);
+  const [from, setFrom] = useState(monthStart());
+  const [to, setTo] = useState(today());
+  const [profitError, setProfitError] = useState('');
+  // The request id of the purchase being saved. Held across a failed send so a retry after a lost
+  // response is the *same* purchase, not a second one — the rule the whole system lives by.
+  const requestId = useRef('');
+
+  const loadWarehouses = useCallback(async () => {
+    const result = await api<{ warehouses: Warehouse[] }>('/api/warehouse/warehouses');
+    setWarehouses(result.warehouses);
+    setWarehouseId(current => current || result.warehouses.find(w => !w.damaged)?.id || '');
+  }, []);
+  useEffect(() => { void loadWarehouses().catch(e => setError((e as Error).message)); }, [loadWarehouses]);
+
+  useEffect(() => {
+    if (!warehouseId) { setStock([]); return; }
+    let active = true;
+    void api<{ stock: Stock[] }>(`/api/warehouse/stock?warehouseId=${encodeURIComponent(warehouseId)}`)
+      .then(result => { if (active) setStock(result.stock.filter(item => item.qty !== null)); })
+      .catch(e => { if (active) { setStock([]); setError((e as Error).message); } });
+    return () => { active = false; };
+  }, [warehouseId]);
+
+  const loadList = useCallback(async () => {
+    try {
+      const [list, balances] = await Promise.all([
+        api<{ purchases: Purchase[] }>('/api/stock/purchases?limit=100'),
+        api<{ suppliers: Supplier[] }>('/api/stock/suppliers'),
+      ]);
+      setPurchases(list.purchases);
+      setSuppliers(balances.suppliers);
+    } catch (e) { setError((e as Error).message); }
+  }, []);
+  useEffect(() => { void loadList(); }, [loadList]);
+
+  const loadProfit = useCallback(async () => {
+    setProfitError('');
+    try {
+      setProfit(await api<Profit>(`/api/sales/profit?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`));
+    } catch (e) { setProfit(null); setProfitError((e as Error).message); }
+  }, [from, to]);
+  useEffect(() => { void loadProfit(); }, [loadProfit]);
+
+  const selected = stock?.find(item => item.id === productId) ?? null;
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    setError(''); setMessage('');
+    const cost = parseNumber(unitCost), amount = parseNumber(qty), paidNow = paid.trim() ? parseNumber(paid) : 0;
+    if (!productId || !supplier.trim()) { setError('اختار الصنف واكتب اسم المورد.'); return; }
+    if (!Number.isFinite(cost) || !Number.isFinite(amount) || amount <= 0) { setError('اكتب سعر الوحدة والكمية بشكل صحيح.'); return; }
+    if (!Number.isFinite(paidNow) || paidNow < 0) { setError('المدفوع لازم يكون رقمًا صفرًا أو أكتر.'); return; }
+    if (paidNow > cost * amount) { setError('المدفوع أكبر من قيمة المشترى.'); return; }
+    setBusy(true);
+    // One id per attempt sequence: kept if the send failed, cleared once the server confirmed.
+    requestId.current ||= crypto.randomUUID();
+    try {
+      const body: Record<string, unknown> = {
+        id: requestId.current, warehouseId, productId, supplier: supplier.trim(),
+        supplierInvoice: supplierInvoice.trim(), unitCost: cost, qty: amount, paid: paidNow, note: note.trim(),
+      };
+      if (selected) body.productSnapshot = { name: selected.name, unit: selected.unit, unitSize: selected.unitSize, active: selected.active };
+      const result = await post<{ ok: boolean; duplicate: boolean; averageUnitCost: number | null }>('/api/stock/purchases', body);
+      requestId.current = '';
+      setUnitCost(''); setQty(''); setPaid(''); setNote(''); setSupplierInvoice('');
+      setMessage(result.duplicate
+        ? 'المشترى ده كان اتسجل بالفعل؛ ما اتسجلش مرتين.'
+        : `اتسجل المشترى. متوسط تكلفة الوحدة على الرف بقى ${result.averageUnitCost === null ? '—' : money(result.averageUnitCost)}.`);
+      await loadList();
+      await loadProfit();
+      if (warehouseId) {
+        const refreshed = await api<{ stock: Stock[] }>(`/api/warehouse/stock?warehouseId=${encodeURIComponent(warehouseId)}`);
+        setStock(refreshed.stock.filter(item => item.qty !== null));
+      }
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  async function cancel(id: string) {
+    const reason = window.prompt('سبب إلغاء المشترى (هيتسجل في الأثر):');
+    if (!reason || reason.trim().length < 3) { setError('الإلغاء محتاج سببًا مكتوبًا.'); return; }
+    setBusy(true); setError(''); setMessage('');
+    try {
+      await post(`/api/stock/purchases/${encodeURIComponent(id)}/cancel`, { reason: reason.trim() });
+      setMessage('اتلغى المشترى واتشالت الكمية من المخزن.');
+      await loadList(); await loadProfit();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <section className="page" aria-label="المشتريات والربح">
+      <h2>المشتريات والربح</h2>
+      <p className="muted small">
+        المشترى هو الطرف اللي كان ناقص: بيسجّل تكلفة البضاعة اللي داخلة المخزن، وبكده يصير للفاتورة تكلفة معروفة
+        وربح حقيقي. الفاتورة بتاخد تكلفة اللحظة اللي اتسجلت فيها، فمشروع شراء جديد مش هيغيّر ربح شهر قديم.
+      </p>
+      {error && <p className="error" role="alert">{error}</p>}
+      {message && <p className="notice" role="status">{message}</p>}
+
+      <form className="panel" onSubmit={save}>
+        <h3>تسجيل مشترى</h3>
+        <div className="work-form">
+          <label className="field"><span>المخزن</span>
+            <select value={warehouseId} onChange={e => { setWarehouseId(e.target.value); setProductId(''); }}>
+              <option value="">اختار المخزن</option>
+              {warehouses.filter(w => !w.damaged).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+          </label>
+          <label className="field"><span>الصنف</span>
+            <select value={productId} onChange={e => setProductId(e.target.value)}>
+              <option value="">اختار الصنف</option>
+              {(stock ?? []).map(item => (
+                <option key={item.id} value={item.id}>{item.name} · {item.unit} {item.unitSize}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field"><span>المورد</span>
+            <input value={supplier} onChange={e => setSupplier(e.target.value)} maxLength={200} required placeholder="اسم المورد" />
+          </label>
+          <label className="field"><span>فاتورة المورد (اختياري)</span>
+            <input value={supplierInvoice} onChange={e => setSupplierInvoice(e.target.value)} maxLength={80} placeholder="رقم الفاتورة كما هو مكتوب" />
+          </label>
+          <label className="field"><span>سعر الوحدة (ج.م)</span>
+            <input value={unitCost} onChange={e => setUnitCost(e.target.value)} inputMode="decimal" required placeholder="سعر {selected?.unit ?? 'الوحدة'} الواحدة" />
+          </label>
+          <label className="field"><span>الكمية ({selected?.unit ?? 'وحدة'})</span>
+            <input value={qty} onChange={e => setQty(e.target.value)} inputMode="decimal" required placeholder="الكمية الداخلة" />
+          </label>
+          <label className="field"><span>مدفوع الآن (ج.م)</span>
+            <input value={paid} onChange={e => setPaid(e.target.value)} inputMode="decimal" placeholder="اتركه فاضي لو لم يُدفع شيء" />
+          </label>
+          <label className="field"><span>ملاحظة</span>
+            <input value={note} onChange={e => setNote(e.target.value)} maxLength={500} placeholder="اختياري" />
+          </label>
+        </div>
+        {selected && <p className="muted small">
+          الرصيد الحالي في {warehouses.find(w => w.id === warehouseId)?.name}: {qtyText(selected.qty ?? 0)} {selected.unit}.
+          {' '}سعر الوحدة هنا هو نفس الوحدة اللي السعر بيتباع بيها — مش سعر العبوة كلها.
+        </p>}
+        <button className="btn primary" disabled={busy || !productId || !warehouseId}>{busy ? 'جارٍ التسجيل…' : 'تسجيل المشترى'}</button>
+        <p className="muted small">
+          المشترى بيزوّد الرصيد ويحدّث متوسط التكلفة. لو الجملة اتلغي، الكمية بتتشال من المخزن —
+          والنظام بيرفض الإلغاء لو الكمية نفسها اتباعت.
+        </p>
+      </form>
+
+      <div className="panel">
+        <h3>مستحقات الموردين</h3>
+        {suppliers.length === 0 ? <p className="muted">مفيش مشتريات مسجلة لسه.</p> : (
+          <div className="kpi-table-wrap">
+            <table className="kpi-table">
+              <thead><tr><th>المورد</th><th>إجمالي المشتريات</th><th>المدفوع</th><th>المتبقي عليه</th><th>عدد الفواتير</th></tr></thead>
+              <tbody>{suppliers.map(row => (
+                <tr key={row.supplier}>
+                  <td>{row.supplier}</td>
+                  <td>{money(row.total)}</td>
+                  <td>{money(row.paid)}</td>
+                  <td>{row.owed > 0 ? money(row.owed) : row.owed === 0 ? 'مسدد' : `دفعة زيادة ${money(-row.owed)}`}</td>
+                  <td>{row.receipts}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+        <p className="muted small">المتبقي = قيمة المشتريات ناقص اللي اتدفع عليها. الأرقام دي عن اللي اشتريته، مش عن كل تاريخ المورد معاك.</p>
+      </div>
+
+      <div className="panel">
+        <h3>الربح</h3>
+        <div className="filters">
+          <label className="field"><span>من</span><input type="date" value={from} onChange={e => setFrom(e.target.value)} /></label>
+          <label className="field"><span>إلى</span><input type="date" value={to} onChange={e => setTo(e.target.value)} /></label>
+          <button className="btn ghost sm" disabled={busy} onClick={() => void loadProfit()}>تحديث</button>
+        </div>
+        {profitError && <p className="error" role="alert">{profitError}</p>}
+        {profit && (
+          <>
+            <div className="work-form">
+              <div><span className="muted small">البيع</span><p><strong>{money(profit.revenue)}</strong></p></div>
+              <div><span className="muted small">تكلفة البضاعة المتباعة</span><p><strong>{money(profit.cost)}</strong></p></div>
+              <div><span className="muted small">الربح الإجمالي</span><p><strong>{money(profit.grossProfit)}</strong></p></div>
+            </div>
+            {/* The honesty line: a margin that covers part of the month must say so. */}
+            {profit.unpricedRevenue > 0 && (
+              <p className="notice">
+                من إجمالي {money(profit.revenue)} بيع، فيه {money(profit.unpricedRevenue)} من أصناف ما اتسجلش لها
+                سعر شراء، فمش داخلة في الربح محسوبة كصفر تكلفة. سجّل مشترياتها عشان تبقى الأرقام كاملة.
+              </p>
+            )}
+            {profit.revenue === 0 ? <p className="muted">مفيش مبيعات مؤكدة في الفترة.</p> : (
+              <p className="muted small">
+                الربح محسوب على {profit.pricedShare === null ? '0' : Math.round(profit.pricedShare * 100)}% من قيمة الفترة.
+              </p>
+            )}
+            {profit.products.length > 0 && (
+              <div className="kpi-table-wrap">
+                <table className="kpi-table">
+                  <thead><tr><th>الصنف</th><th>الكمية</th><th>البيع</th><th>التكلفة</th><th>الربح</th></tr></thead>
+                  <tbody>{profit.products.map(row => (
+                    <tr key={row.productId}>
+                      <td>{row.productName} <span className="muted small">{row.unit} {row.unitSize}</span></td>
+                      <td>{qtyText(row.qty)}</td>
+                      <td>{money(row.revenue)}</td>
+                      <td>{row.cost === null ? <span className="muted">التكلفة غير مسجلة</span> : money(row.cost)}</td>
+                      <td>{row.unpricedRevenue > 0 && row.cost === null
+                        ? <span className="muted">—</span>
+                        : money(row.grossProfit)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="panel">
+        <h3>آخر المشتريات</h3>
+        {purchases === null ? <p className="muted">جارٍ التحميل…</p> : purchases.length === 0 ? <p className="muted">مفيش مشتريات مسجلة.</p> : (
+          <div className="kpi-table-wrap">
+            <table className="kpi-table">
+              <thead><tr><th>المورد</th><th>الصنف</th><th>الكمية</th><th>سعر الوحدة</th><th>الإجمالي</th><th>المدفوع</th><th>التاريخ</th><th></th></tr></thead>
+              <tbody>{purchases.map(row => (
+                <tr key={row.id}>
+                  <td>{row.supplier}{row.supplierInvoice ? <span className="muted small"> · {row.supplierInvoice}</span> : null}</td>
+                  <td>{row.productName} <span className="muted small">{row.unit} {row.unitSize}</span><br /><span className="muted small">{row.warehouseName}</span></td>
+                  <td>{qtyText(row.qty)}</td>
+                  <td>{money(row.unitCost)}</td>
+                  <td>{money(row.total)}</td>
+                  <td>{money(row.paid)}</td>
+                  <td>{dateTimeText(row.createdAt, timezone)}<br /><span className="muted small">{row.actorName}</span></td>
+                  <td><button className="btn ghost sm" disabled={busy} onClick={() => void cancel(row.id)}>إلغاء</button></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        )}
+        <p className="muted small">آخر ١٠٠ مشترى. الإلغاء متاح طالما الكمية لسه في المخزن.</p>
+      </div>
+    </section>
+  );
+}

@@ -266,6 +266,54 @@ export class Store {
         actor_name TEXT NOT NULL, created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS inventory_movements_time ON inventory_movements(created_at DESC);
+      -- «مشتريات»: goods arriving with what they cost.
+      --
+      -- This is the leg every other figure in the system was missing. Stock went in through a bare
+      -- movement that carried no price, so the office could see how much it *sold* and never what the
+      -- goods cost — a shop that knows its revenue and not its margin is not an ERP, it is a till.
+      -- A receipt is kept separate from inventory_movements on purpose: a movement is a shelf
+      -- event, and a purchase is a priced document with a supplier, an invoice number and a price per
+      -- unit. The movement stays the single source of «how many units are on the shelf»; this table
+      -- records what they cost, and the running average is derived from it.
+      CREATE TABLE IF NOT EXISTS purchase_receipts_v1 (
+        id TEXT PRIMARY KEY,
+        warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        supplier TEXT NOT NULL,
+        -- The supplier's own invoice number, typed as printed. Not unique: they reuse numbers.
+        supplier_invoice TEXT NOT NULL DEFAULT '',
+        -- Per unit, not per pack: the same arithmetic as a sale price, so a margin is a subtraction.
+        unit_cost_piasters INTEGER NOT NULL CHECK(unit_cost_piasters >= 0),
+        milli_qty INTEGER NOT NULL CHECK(milli_qty > 0),
+        -- What was paid up front. The rest is what the shop owes the supplier.
+        paid_piasters INTEGER NOT NULL DEFAULT 0 CHECK(paid_piasters >= 0),
+        note TEXT NOT NULL DEFAULT '',
+        request_json TEXT NOT NULL DEFAULT '',
+        movement_id TEXT REFERENCES inventory_movements(id) ON DELETE SET NULL,
+        actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS purchase_receipts_v1_time ON purchase_receipts_v1(created_at DESC);
+      CREATE INDEX IF NOT EXISTS purchase_receipts_v1_product ON purchase_receipts_v1(product_id, created_at);
+      CREATE INDEX IF NOT EXISTS purchase_receipts_v1_warehouse ON purchase_receipts_v1(warehouse_id, created_at);
+      -- Permanent fence for a purchase the office cancelled before it reached the shelf.
+      CREATE TABLE IF NOT EXISTS cancelled_purchases_v1 (
+        id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      -- What each invoice line actually cost, fixed at confirmation.
+      --
+      -- The margin of a sale must not move later because stock was bought again at another price.
+      -- The unit cost is copied from the running average at the moment the invoice commits, the same
+      -- way the line price is copied: both are facts about that sale, not about today. A line with
+      -- no row here was sold from stock whose cost was never recorded, and the margin report says so
+      -- rather than counting it as pure profit.
+      CREATE TABLE IF NOT EXISTS office_sale_line_costs_v1 (
+        sale_id TEXT NOT NULL REFERENCES office_sales_v1(id) ON DELETE RESTRICT,
+        line_id TEXT NOT NULL,
+        unit_cost_milli_piasters INTEGER NOT NULL CHECK(unit_cost_milli_piasters >= 0),
+        PRIMARY KEY(sale_id, line_id)
+      );
       CREATE TABLE IF NOT EXISTS inventory_migrations (name TEXT PRIMARY KEY);
       -- Permanent fence for rejected stock-item and movement requests.
       CREATE TABLE IF NOT EXISTS cancelled_warehouse_requests_v1 (
@@ -995,6 +1043,11 @@ export class Store {
       // now carries its own reorder point, in thousandths of its unit; null keeps the old default
       // so an untouched catalogue behaves exactly as before.
       { table:'products', column:'min_milli_qty', sql:'ALTER TABLE products ADD COLUMN min_milli_qty INTEGER' },
+      // The running average purchase cost per one unit, in thousandths of a piaster, so a cheap unit
+      // bought in bulk does not round to zero. Null means «no purchase has ever been priced», which
+      // is a different fact from «it costs nothing» — the margin screen must say which one it sees
+      // rather than printing a 100% profit on a product nobody has ever bought.
+      { table:'products', column:'avg_cost_milli_piasters', sql:'ALTER TABLE products ADD COLUMN avg_cost_milli_piasters INTEGER' },
       // Cash, transfer or cheque. Nullable with no default: the receipts already on file were
       // recorded before the office asked the question, and a null means «not recorded», not «cash».
       { table:'office_receipts_v1', column:'method', sql:"ALTER TABLE office_receipts_v1 ADD COLUMN method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque'))" },

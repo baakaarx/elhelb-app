@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import test from 'node:test';
+import request from 'supertest';
+import { createApp } from '../src/app.js';
+
+/**
+ * «المشتريات والتكلفة والربح» — the leg the system did not have.
+ *
+ * Before this, stock arrived through a movement with no price, so the office could read a month of
+ * revenue and never what the goods in it cost. These tests pin the whole chain: a purchase moves the
+ * shelf and sets a running average, an invoice copies that average at confirmation, and the profit
+ * report separates what it can cost from what it cannot instead of calling the difference profit.
+ */
+const instance = createApp({ dbPath: ':memory:', production: false, timezone: 'Africa/Cairo', adminEmail: 'owner@test.local', adminPassword: 'AdminPassword123!', allowedOrigins: [] });
+test.after(async () => instance.close());
+const client = request(instance.app);
+const office = { Authorization: `Bearer ${(await client.post('/api/auth/login').send({ email: 'owner@test.local', password: 'AdminPassword123!' })).body.token}` };
+await client.post('/api/reps').set(office).send({ name: 'مهندس الربح', email: 'profit-rep@test.local', password: 'RepPassword123!', region: 'الاسكندرية' });
+const rep = { Authorization: `Bearer ${(await client.post('/api/auth/login').send({ email: 'profit-rep@test.local', password: 'RepPassword123!' })).body.token}` };
+
+const warehouse = (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن ربح ${Date.now()}` })).body.warehouse.id;
+const product = (await client.post('/api/warehouse/products').set(office).send({ name: `سماد ربح ${Date.now()}`, category: 'fertilizer', unit: 'شيكارة' })).body.product.id;
+const unpriced = (await client.post('/api/warehouse/products').set(office).send({ name: `صنف بلا شراء ${Date.now()}`, category: 'other', unit: 'زجاجة' })).body.product.id;
+const customer = (await client.post('/api/customers').set(office).send({ name: `عميل ربح ${Date.now()}`, phone: '01000000001', governorate: 'الاسكندرية', district: 'المنتزه', village: 'المنتزه' })).body.customer.id;
+await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: product, toWarehouseId: warehouse, qty: 100 });
+await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: unpriced, toWarehouseId: warehouse, qty: 100 });
+
+const stockOf = async (id = product) => (await client.get(`/api/warehouse/stock?warehouseId=${warehouse}`).set(office)).body.stock.find((x: any) => x.id === id)?.qty;
+const averageOf = (id: string) => Number(instance.store.get('SELECT avg_cost_milli_piasters AS cost FROM products WHERE id=?', id)?.cost ?? NaN);
+const buy = (body: Record<string, unknown>) => client.post('/api/stock/purchases').set(office).send({ warehouseId: warehouse, supplier: 'شركة السماد', ...body });
+
+test('a purchase adds the goods to the shelf and records what they cost', async () => {
+  const before = await stockOf();
+  const response = await buy({ id: randomUUID(), productId: product, unitCost: 200, qty: 40, paid: 3000 });
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  assert.equal(response.body.duplicate, false);
+  assert.equal(await stockOf(), before + 40, 'the shelf moved by the quantity bought');
+  // 200 EGP a sack, in thousandths of a piaster: 200 * 100 * 1000.
+  assert.equal(averageOf(product), 200 * 100 * 1000, 'the average cost is the only purchase so far');
+  const listed = (await client.get('/api/stock/purchases').set(office)).body.purchases.find((x: any) => x.id === response.body.requestId);
+  assert.equal(listed.unitCost, 200);
+  assert.equal(listed.qty, 40);
+  assert.equal(listed.total, 8000, 'the document totals what was bought, not what was paid');
+  assert.equal(listed.paid, 3000);
+});
+
+test('the average is weighted by quantity, not a plain mean of the last two prices', async () => {
+  // 140 on the shelf averaging 200, plus 40 bought at 300 → (140*200 + 40*300)/180 = 222.22 EGP.
+  const response = await buy({ id: randomUUID(), productId: product, unitCost: 300, qty: 40 });
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  assert.equal(averageOf(product), Math.round((200 * 100 * 1000 * 140 + 300 * 100 * 1000 * 40) / 180));
+});
+
+test('replaying the same purchase stores nothing twice', async () => {
+  const before = await stockOf();
+  const body = { id: randomUUID(), productId: product, unitCost: 250, qty: 10 };
+  assert.equal((await buy(body)).status, 201);
+  const again = await buy(body);
+  assert.equal(again.status, 200, 'a retry is acknowledged, not repeated');
+  assert.equal(again.body.duplicate, true);
+  assert.equal(await stockOf(), before + 10, 'only one receipt reached the shelf');
+});
+
+test('the same id with different numbers is a conflict, never an overwrite', async () => {
+  const id = randomUUID();
+  assert.equal((await buy({ id, productId: product, unitCost: 250, qty: 5 })).status, 201);
+  const conflicting = await buy({ id, productId: product, unitCost: 250, qty: 6 });
+  assert.equal(conflicting.status, 409);
+  assert.equal(conflicting.body.code, 'REQUEST_CONFLICT');
+});
+
+test('paying more than the purchase costs is refused, so a supplier balance cannot go negative', async () => {
+  const response = await buy({ id: randomUUID(), productId: product, unitCost: 100, qty: 2, paid: 500 });
+  assert.equal(response.status, 400);
+  assert.equal(response.body.code, 'PAID_OVER_TOTAL');
+});
+
+test('a purchase into a warehouse that never held the item is refused', async () => {
+  const response = await buy({ id: randomUUID(), productId: unpriced, unitCost: 10, qty: 1, warehouseId: (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن فاضي ${Date.now()}` })).body.warehouse.id });
+  assert.equal(response.status, 400);
+  assert.equal(response.body.code, 'STOCK_NOT_INITIALIZED');
+});
+
+test('an invoice records the cost it was sold at, and a later purchase does not rewrite it', async () => {
+  const saleId = randomUUID();
+  const sale = await client.post('/api/sales').set(office).send({
+    id: saleId, customerId: customer, warehouseId: warehouse,
+    lines: [{ productId: product, qty: 10, price: 400 }], paid: 0,
+  });
+  assert.equal(sale.status, 201, JSON.stringify(sale.body));
+  const costRow = instance.store.get('SELECT unit_cost_milli_piasters AS c FROM office_sale_line_costs_v1 WHERE sale_id=?', saleId);
+  const costAtSale = Number(costRow.c);
+  assert.ok(costAtSale > 0, 'the line carries a cost');
+  // A much more expensive delivery arrives afterwards.
+  assert.equal((await buy({ id: randomUUID(), productId: product, unitCost: 900, qty: 50 })).status, 201);
+  const after = instance.store.get('SELECT unit_cost_milli_piasters AS c FROM office_sale_line_costs_v1 WHERE sale_id=?', saleId);
+  assert.equal(Number(after.c), costAtSale, 'the old invoice still costs what it cost');
+});
+
+test('the profit report separates priced revenue from what nobody has priced', async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const report = await client.get(`/api/sales/profit?from=${today}&to=${today}`).set(office);
+  assert.equal(report.status, 200, JSON.stringify(report.body));
+  assert.ok(report.body.revenue > 0, 'the period has revenue');
+  assert.ok(report.body.pricedRevenue > 0, 'at least the priced invoice counts');
+  assert.ok(report.body.cost > 0, 'and it has a cost');
+  assert.equal(report.body.unpricedRevenue, 0, 'nothing unpriced was sold in this test');
+  // One invoice: 10 sacks at 400 = 4000 revenue, cost 10 × the average at the time.
+  assert.equal(report.body.revenue, 4000);
+  const row = report.body.products.find((x: any) => x.productId === product);
+  assert.ok(row.grossProfit > 0 && row.grossProfit < row.revenue, 'margin is a real figure, not 100%');
+  assert.equal(row.unpricedRevenue, 0);
+});
+
+test('a sale of stock nobody has priced is reported as unpriced, not as pure profit', async () => {
+  // `unpriced` has an opening balance but no purchase, so its cost is unknown — a real state, not a bug.
+  const sale = await client.post('/api/sales').set(office).send({
+    id: randomUUID(), customerId: customer, warehouseId: warehouse,
+    lines: [{ productId: unpriced, qty: 5, price: 100 }], paid: 0,
+  });
+  assert.equal(sale.status, 201, JSON.stringify(sale.body));
+  const today = new Date().toISOString().slice(0, 10);
+  const report = (await client.get(`/api/sales/profit?from=${today}&to=${today}`).set(office)).body;
+  const row = report.products.find((x: any) => x.productId === unpriced);
+  assert.equal(row.cost, null, 'no cost is claimed');
+  assert.equal(row.unpricedRevenue, 500, 'the 500 is named as unpriced');
+  assert.equal(row.grossProfit, 0, 'and it is not counted as profit');
+  assert.equal(report.unpricedRevenue, 500);
+  assert.ok(report.pricedShare < 1, 'the period is not fully costed, and the report says so');
+});
+
+test('the supplier balance is purchases minus what was paid on them', async () => {
+  const suppliers = (await client.get('/api/stock/suppliers').set(office)).body.suppliers;
+  const row = suppliers.find((x: any) => x.supplier === 'شركة السماد');
+  assert.ok(row, 'the supplier is listed');
+  assert.ok(row.owed > 0, `the shop still owes the supplier, got ${JSON.stringify(row)}`);
+  assert.equal(row.total - row.paid, row.owed);
+});
+
+test('a purchase that was already sold on cannot be cancelled', async () => {
+  const id = randomUUID();
+  assert.equal((await buy({ id, productId: unpriced, unitCost: 50, qty: 20 })).status, 201);
+  // Sell more than the shelf held before this purchase, so the purchase's own bags are gone.
+  const sale = await client.post('/api/sales').set(office).send({
+    id: randomUUID(), customerId: customer, warehouseId: warehouse,
+    lines: [{ productId: unpriced, qty: 110, price: 100 }], paid: 0,
+  });
+  assert.equal(sale.status, 201, JSON.stringify(sale.body));
+  const cancelled = await client.post(`/api/stock/purchases/${id}/cancel`).set(office).send({ reason: 'فاتورة المورد غلط' });
+  assert.equal(cancelled.status, 409);
+  assert.equal(cancelled.body.code, 'STOCK_SOLD');
+});
+
+test('a purchase that is still on the shelf is cancelled, fenced, and replayed as a no-op', async () => {
+  const id = randomUUID();
+  assert.equal((await buy({ id, productId: unpriced, unitCost: 20, qty: 10 })).status, 201);
+  const before = await stockOf(unpriced);
+  const first = await client.post(`/api/stock/purchases/${id}/cancel`).set(office).send({ reason: 'المورد رجع البضاعة' });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(await stockOf(unpriced), before - 10, 'the goods came back off the shelf');
+  const again = await client.post(`/api/stock/purchases/${id}/cancel`).set(office).send({ reason: 'المورد رجع البضاعة' });
+  assert.equal(again.body.duplicate, true);
+  assert.equal(await stockOf(unpriced), before - 10, 'the replay moved nothing');
+  // The fence: a delayed retry of the original purchase must not recreate it.
+  const retry = await buy({ id, productId: unpriced, unitCost: 20, qty: 10 });
+  assert.equal(retry.status, 409);
+  assert.equal(retry.body.code, 'REQUEST_CANCELLED');
+});
+
+test('a field engineer cannot read or write purchases', async () => {
+  assert.equal((await client.get('/api/stock/purchases').set(rep)).status, 403);
+  assert.equal((await buy({ id: randomUUID(), productId: product, unitCost: 1, qty: 1 })).status, 201);
+  const asRep = await client.post('/api/stock/purchases').set(rep).send({ id: randomUUID(), warehouseId: warehouse, productId: product, supplier: 'مورد', unitCost: 1, qty: 1 });
+  assert.equal(asRep.status, 403);
+});

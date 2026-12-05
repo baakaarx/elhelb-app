@@ -34,7 +34,13 @@ function tierId(store: Store, name: string) {
 test('a new installation gets the price list, and starts with the three buyer types', () => {
   const { dir, store } = tempStore();
   // «min_milli_qty» is the item's own reorder point; null keeps the shared default.
-  assert.deepEqual(columns(store, 'products'), ['id', 'name', 'category', 'unit', 'unit_size', 'notes', 'active', 'created_at', 'updated_at', 'min_milli_qty']);
+  // «avg_cost_milli_piasters» is the running purchase cost, and null means «nobody has priced this
+  // item yet» — a fact the margin report has to be able to tell apart from «it costs nothing».
+  assert.deepEqual(columns(store, 'products'), ['id', 'name', 'category', 'unit', 'unit_size', 'notes', 'active', 'created_at', 'updated_at', 'min_milli_qty', 'avg_cost_milli_piasters']);
+  assert.equal(column(store, 'products', 'avg_cost_milli_piasters')!.notnull, 0, 'an unpriced item is allowed to stay unpriced');
+  // The buying side has its own document; the shelf keeps one explanation for a balance.
+  assert.deepEqual(columns(store, 'purchase_receipts_v1'),
+    ['id', 'warehouse_id', 'product_id', 'supplier', 'supplier_invoice', 'unit_cost_piasters', 'milli_qty', 'paid_piasters', 'note', 'request_json', 'movement_id', 'actor_id', 'actor_name', 'created_at']);
   assert.deepEqual(columns(store, 'product_prices'), ['product_id', 'tier_id', 'price', 'updated_at']);
   // A customer carries a buyer type, and it is not the relationship stage: «جديد» says where things
   // stand, «جملة» says what he pays.

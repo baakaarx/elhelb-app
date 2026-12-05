@@ -8,6 +8,7 @@ import { XLSX_CONTENT_TYPE } from './xlsx.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 import { officeToday } from './businessDate.js';
+import { dayBounds } from './geo.js';
 import { assertPaymentAllowed, customerBalancePiasters } from './paymentCeiling.js';
 import { lotsFor, takeFromLot } from './stockLots.js';
 
@@ -368,6 +369,72 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     res.setHeader('Cache-Control','private, no-store');
     res.json({invoices:rows.slice(0,limit).map(x=>({...x,total:Number(x.total)/100,paid:Number(x.paid)/100})),offset,hasMore:rows.length>limit});
   });
+  /**
+   * «الربح»: what the period earned, what its goods cost, and what is left.
+   *
+   * Until this existed the office could read revenue and never margin — the purchase side of the
+   * business was invisible to the system, so «the month was good» meant the sales number was big.
+   *
+   * Two facts are deliberately kept apart:
+   *   - lines sold from stock with a recorded cost produce a real gross profit;
+   *   - lines sold from stock nobody has ever priced produce **no** profit figure, and their sale
+   *     value is reported as «غير مسعّر» rather than counted as 100% profit. A margin that silently
+   *     treats every unrecorded kilogram as free is worse than no margin at all: it is a number that
+   *     looks complete and is not.
+   */
+  router.get('/profit', (req,res) => {
+    const from=String(req.query.from??''),to=String(req.query.to??'');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to){res.status(400).json({error:'اختار فترة صحيحة للربح (من - إلى).',code:'DATE_INVALID'});return;}
+    const start=dayBounds(from,timezone).start,end=dayBounds(to,timezone).end;
+    const rows=store.all(`SELECT l.id AS lineId,l.sale_id AS saleId,l.product_id AS productId,l.product_name AS productName,
+        l.unit,l.unit_size AS unitSize,l.milli_qty AS qtyMilli,l.line_piasters AS amount,
+        c.unit_cost_milli_piasters AS unitCostMilli
+      FROM office_sales_net_v1 s JOIN office_sales_lines_net_v1 l ON l.sale_id=s.id
+      LEFT JOIN office_sale_line_costs_v1 c ON c.sale_id=l.sale_id AND c.line_id=l.id
+      WHERE s.created_at>=? AND s.created_at<? AND l.milli_qty>0`,start,end) as Array<Record<string,any>>;
+    let revenue=0,cost=0,pricedRevenue=0,unpricedRevenue=0;
+    const byProduct=new Map<string,{productId:string;productName:string;unit:string;unitSize:string;qtyMilli:number;revenue:number;cost:number;unpricedRevenue:number}>();
+    for(const row of rows){
+      const amount=Number(row.amount), qtyMilli=Number(row.qtyMilli);
+      revenue+=amount;
+      let rowCost:number|null=null;
+      if(row.unitCostMilli!==null&&row.unitCostMilli!==undefined){
+        /*
+         * Both numbers are «per thousand» but of different things: the cost is thousandths of a
+         * piaster per *unit*, and the quantity is thousandths of a *unit*. A line of ten sacks at a
+         * cost of 200 piasters is ten sacks times 200 piasters — so the two thousands cancel and the
+         * result is whole piasters. Dividing one more time is the bug that made a 200-pound sack look
+         * like 200,000 pounds of cost.
+         */
+        rowCost=Math.round(Number(row.unitCostMilli)*qtyMilli/1_000_000);
+        cost+=rowCost; pricedRevenue+=amount;
+      } else unpricedRevenue+=amount;
+      const key=String(row.productId);
+      const item=byProduct.get(key)??{productId:key,productName:String(row.productName),unit:String(row.unit),unitSize:String(row.unitSize??''),qtyMilli:0,revenue:0,cost:0,unpricedRevenue:0};
+      item.qtyMilli+=qtyMilli; item.revenue+=amount;
+      if(rowCost===null) item.unpricedRevenue+=amount; else item.cost+=rowCost;
+      byProduct.set(key,item);
+    }
+    if(![revenue,cost,pricedRevenue,unpricedRevenue].every(Number.isSafeInteger)){res.status(413).json({error:'الفترة أكبر من الحد الآمن للحساب؛ اختار فترة أقصر.'});return;}
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({
+      from,to,timezone,
+      // Pounds on the way out; the integers above are the arithmetic.
+      revenue:revenue/100, cost:cost/100, grossProfit:(pricedRevenue-cost)/100,
+      pricedRevenue:pricedRevenue/100, unpricedRevenue:unpricedRevenue/100,
+      // The share of the period that could actually be costed. Not a decoration: at 40% the profit
+      // number describes 40% of the month, and the screen has to say so next to it.
+      pricedShare:revenue?pricedRevenue/revenue:null,
+      products:[...byProduct.values()].sort((a,b)=>b.revenue-a.revenue||a.productId.localeCompare(b.productId)).map(item=>({
+        productId:item.productId,productName:item.productName,unit:item.unit,unitSize:item.unitSize,
+        qty:item.qtyMilli/1000,revenue:item.revenue/100,
+        cost:item.cost?item.cost/100:null,
+        grossProfit:(item.revenue-item.unpricedRevenue-item.cost)/100,
+        unpricedRevenue:item.unpricedRevenue/100,
+      })),
+    });
+  });
+
   router.get('/overview', (_req,res) => {
     const totals=store.get(`SELECT COUNT(*) AS count,COALESCE(SUM(total_piasters),0) AS sales FROM office_sales_net_v1`)!;
     const paid=Number(store.get('SELECT COALESCE(SUM(paid_piasters),0) AS n FROM office_sales_v1')?.n||0);
@@ -699,7 +766,20 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
           const batch = takeBatches(store, data.id, data.warehouseId, line.productId, line.qtyMilli, officeToday(timezone));
           if (batch === 'expired') throw Error('LOT_EXPIRED');
           if (batch === 'short') throw Error('LOT_SHORT');
-          store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),data.id,line.productId,line.name,line.unit,line.unitSize,line.qtyMilli,line.priceCents,line.amount);
+          const lineId = randomUUID();
+          store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',lineId,data.id,line.productId,line.name,line.unit,line.unitSize,line.qtyMilli,line.priceCents,line.amount);
+          /*
+           * What this line cost, fixed now.
+           *
+           * The margin of a sale is a fact about that sale, so it is copied at confirmation the same
+           * way the price is — a purchase next month must not rewrite last month's profit. A product
+           * nobody has ever priced has no cost row, and the profit report says «التكلفة غير مسجلة»
+           * for it instead of counting the whole line as profit.
+           */
+          const cost = store.get('SELECT avg_cost_milli_piasters AS cost FROM products WHERE id=?', line.productId);
+          if (cost && cost.cost !== null && cost.cost !== undefined) {
+            store.run('INSERT INTO office_sale_line_costs_v1(sale_id,line_id,unit_cost_milli_piasters) VALUES(?,?,?)', data.id, lineId, Number(cost.cost));
+          }
           store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'out',?,?,NULL,?,?,'sale',?,?,?)",randomUUID(),line.productId,data.warehouseId,line.qtyMilli,`صرف للفاتورة رقم ${invoiceNumber}`,actor.id,actor.name,now);
         }
         if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=? AND user_id IS NOT NULL',now,data.orderId);

@@ -9,6 +9,7 @@ const paths: Record<string, ReactNode> = {
   customers: <><circle cx="9" cy="8" r="3"/><path d="M3 20v-1a6 6 0 0 1 12 0v1M16 5a3 3 0 0 1 0 6m1 3a5 5 0 0 1 4 5v1"/></>,
   products: <><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M8 4V2m8 2V2M8 10h8m-8 4h8m-8 4h4"/></>,
   warehouses: <><path d="m3 10 9-6 9 6v10H3V10Zm4 10v-7h10v7M7 16h10"/></>,
+  purchases: <><path d="M3 6h2l2.2 9.5A2 2 0 0 0 9.2 17H18a2 2 0 0 0 2-1.6L21.7 8H6"/><circle cx="9.5" cy="20" r="1.3"/><circle cx="17.5" cy="20" r="1.3"/><path d="M12 5v4m-2-2h4"/></>,
   staff: <><circle cx="12" cy="7" r="3"/><path d="M5 20v-1a7 7 0 0 1 14 0v1M18 5h3m-1.5-1.5v3"/></>,
   team: <><circle cx="12" cy="8" r="3"/><path d="M5 20a7 7 0 0 1 14 0M5 6a2.5 2.5 0 0 0 0 5m14-5a2.5 2.5 0 0 1 0 5M2 18a5 5 0 0 1 3-4m17 4a5 5 0 0 0-3-4"/></>,
   agent: <><path d="m12 3 1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6L12 3Zm6 11 .8 2.2L21 17l-2.2.8L18 20l-.8-2.2L15 17l2.2-.8L18 14ZM5 14l.7 1.8 1.8.7-1.8.7L5 19l-.7-1.8-1.8-.7 1.8-.7L5 14Z"/></>,

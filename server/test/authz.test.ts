@@ -21,6 +21,9 @@ const { app, store } = instance;
 const client = request(app);
 test.after(async () => { await instance.close(); });
 const as = (token: string) => ({ 'X-Mandoub-Token': token, 'X-Mandoub-Client': 'rep' });
+// The office calls carry the admin client hint; a manager token sent as `rep` is refused on purpose,
+// which is a different check from the one this test is making.
+const asAdmin = (token: string) => ({ 'X-Mandoub-Token': token, 'X-Mandoub-Client': 'admin' });
 
 let adminToken = '';
 let repToken = '';
@@ -96,6 +99,30 @@ function adminOnlyRoutes(): Array<[string, string, object?]> {
     ['PATCH', `/api/daily-reports/${otherDailyId}`, { status: 'reviewed' }],
   ];
 }
+
+test('an engineer is refused the buying side, and the refusal is real', async () => {
+  // Listed in the route contract above; checked here against the running app because a list is not
+  // a proof — this is the one that would catch an admin route accidentally mounted on `auth` only.
+  const warehouseId = (await client.post('/api/warehouse/warehouses').set(asAdmin(adminToken)).send({ name: `مخزن صلاحيات ${Date.now()}` })).body.warehouse.id;
+  const productId = (await client.post('/api/warehouse/products').set(asAdmin(adminToken)).send({ name: `صنف صلاحيات ${Date.now()}`, category: 'other', unit: 'كيس' })).body.product.id;
+  await client.post('/api/warehouse/movements').set(asAdmin(adminToken)).send({ id: crypto.randomUUID(), kind: 'opening', productId, toWarehouseId: warehouseId, qty: 5 });
+  const purchase = { id: crypto.randomUUID(), warehouseId, productId, supplier: 'مورد', unitCost: 10, qty: 1 };
+  // Asked one at a time: a supertest request does not start until it is awaited, so building the
+  // whole list up front would dispatch them all after the test had already moved on.
+  const attempts: Array<[string, () => Promise<{ status: number }>]> = [
+    ['GET purchases', () => client.get('/api/stock/purchases').set(as(repToken))],
+    ['GET suppliers', () => client.get('/api/stock/suppliers').set(as(repToken))],
+    ['GET profit', () => client.get('/api/sales/profit?from=2026-01-01&to=2026-01-02').set(as(repToken))],
+    ['POST purchases', () => client.post('/api/stock/purchases').set(as(repToken)).send(purchase)],
+    ['POST cancel', () => client.post(`/api/stock/purchases/${purchase.id}/cancel`).set(as(repToken)).send({ reason: 'محاولة' })],
+  ];
+  for (const [label, call] of attempts) {
+    const response = await call();
+    assert.ok([401, 403].includes(response.status), `${label} was allowed for an engineer: ${response.status}`);
+  }
+  // And the manager can, so the refusal above is about the role and not a broken route.
+  assert.equal((await client.post('/api/stock/purchases').set(asAdmin(adminToken)).send(purchase)).status, 201);
+});
 
 test('an engineer is refused by every manager route', async () => {
   const refused: string[] = [];
@@ -249,6 +276,11 @@ test('every route is either in the contract or declared public', async () => {
     'DELETE /api/visits/:id', 'PATCH /api/price-tiers/:id', 'POST /api/price-tiers',
     'DELETE /api/price-tiers/:id', 'POST /api/security/mock-location',
     'GET /api/sales/options/:list',
+    // The buying side. A field engineer may see his own customers and his own route; what the
+    // company pays for the goods it sells him is not part of his job, and a leaked cost is a leaked
+    // margin. The profit report is the same decision: it is the office's number, not the field's.
+    'GET /api/stock/purchases', 'POST /api/stock/purchases', 'POST /api/stock/purchases/:id/cancel',
+    'GET /api/stock/suppliers', 'GET /api/sales/profit',
   ]);
   const engineerRoutes = new Set([
     'GET /api/health',            // liveness probes and the bootstrap screen
