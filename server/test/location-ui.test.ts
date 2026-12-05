@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { movementStatus, STALE_FIX_MS } from '../../dashboard/src/locationStatus.js';
 import type { Rep } from '../../dashboard/src/types.js';
-import { sendLocationChunks } from '../../mobile/src/locationQueue.js';
-import type { GeoPoint } from '../../mobile/src/types.js';
+import { replayLocationOutbox, sendLocationChunks } from '../../mobile/src/locationQueue.js';
+import type { GeoPoint, OutboxItem } from '../../mobile/src/types.js';
 
 test('movement does not report a stale, weak or unavailable fix as moving or stopped', () => {
   const now = Date.now();
@@ -43,4 +43,35 @@ test('a local deletion failure is not mistaken for a server rejection',async()=>
  const removed:string[]=[],rejected:string[]=[];
  await assert.rejects(sendLocationChunks([{id:'one'} as GeoPoint,{id:'two'} as GeoPoint],async()=>{},async id=>{removed.push(id);throw {status:422};},async id=>{rejected.push(id); }));
  assert.deepEqual(removed,['one']);assert.deepEqual(rejected,[]);
+});
+
+test('one refused point costs one point, not the batch',async()=>{
+ const removed:string[]=[],rejected:string[]=[],sentBatches:number[]=[];
+ const queue=[
+  {id:'ok1'},{id:'ok2'},{id:'bad'},{id:'ok3'},
+ ] as GeoPoint[];
+ // Mirrors the server's new per-point verdict: three stored, one refused by name.
+ const delivered=await sendLocationChunks(queue,async points=>{
+  sentBatches.push(points.length);
+  return points.filter(p=>p.id==='bad').map(p=>p.id);
+ },async id=>{removed.push(id);},async id=>{rejected.push(id);});
+ assert.equal(delivered,3,'three points reached the server');
+ assert.deepEqual(rejected,['bad'],'only the refused point is marked');
+ assert.deepEqual(removed,['ok1','ok2','ok3'],'the good points left the queue');
+ assert.deepEqual(sentBatches,[4],'one request, no bisect');
+});
+
+test('an unaccounted reply leaves the queue untouched for the next retry',async()=>{
+ // The server must name every point: stored, duplicate, or refused. A reply that adds up to fewer
+ // points than were sent cannot be trusted, so nothing is removed and nothing is marked rejected —
+ // an unaccounted reply is not evidence that any one point was bad. The fixes stay queued.
+ const items=[{key:'a',kind:'location',payload:JSON.stringify({id:'a'})},
+  {key:'b',kind:'location',payload:JSON.stringify({id:'b'})}] as OutboxItem[];
+ const removed:string[]=[],rejected:string[]=[];
+ const sent=await replayLocationOutbox(items,
+  {remove:async id=>{removed.push(id);},bump:async()=>{},reject:async id=>{rejected.push(id);}},
+  async()=>({accepted:1,duplicates:0,refused:[]}));
+ assert.equal(sent,0);
+ assert.deepEqual(removed,[]);
+ assert.deepEqual(rejected,[]);
 });

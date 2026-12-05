@@ -1241,6 +1241,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!parsed.success) { res.status(400).json({ error: 'بيانات الموقع غير صالحة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
     const now = Date.now(), cutoff = now - config.retentionDays * 86400000;
     let accepted = 0, duplicates = 0;
+    let refused: Array<{ id: string; code: string }> = [];
     const historicalFixes: number[] = [];
     let skewMinutes = 0;
     try { store.transaction(() => {
@@ -1271,20 +1272,33 @@ export function createApp(overrides: Partial<Config> = {}) {
         if (!clockSkew || recordedAt <= now) return recordedAt;
         return Math.max(Number(shift.started_at), Math.min(now, recordedAt - clockSkew));
       };
-      for (const point of fresh) {
-        if (!shiftCache.has(point.shiftId)) shiftCache.set(point.shiftId, store.get('SELECT * FROM shifts WHERE id=? AND user_id=?', point.shiftId, res.locals.user.id));
-        const shift = shiftCache.get(point.shiftId);
-        const recordedAt = shift ? stamped(point.recordedAt, shift) : point.recordedAt;
-        if (!shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
-          || (recordedAt === point.recordedAt && recordedAt < Number(shift.started_at))) throw Error('LOCATION_OUTSIDE_SHIFT');
-      }
+      /*
+       * A point that cannot belong to a shift is rejected **alone**, not with its batch.
+       *
+       * This used to `throw` on the first bad point, before anything was written, and the whole
+       * batch — up to eighty fixes taken over a day of driving — was refused. The phone does recover:
+       * it bisects on 4xx and finds the offender. But that costs up to 2n-1 round trips for n points
+       * in the batch, on a connection that is already the reason the fixes were queued, so a bad
+       * point at the wrong moment could lose a day of tracking. The single point is the mistake; the
+       * other seventy-nine are evidence.
+       *
+       * What is written: every point that is inside its shift and not already stored. What is
+       * reported back: how many were accepted, how many were already there, and which were refused
+       * and why — so the phone can mark exactly those for review instead of retrying the batch.
+       */
+      refused = [];
       for (const p of parsed.data.points) {
         const existing = existingFor(p.id);
         if (existing) {
           if (!matches(p, existing)) throw Error('LOCATION_ID_CONFLICT');
           duplicates++; continue;
         }
-        const recordedAt = stamped(p.recordedAt, shiftCache.get(p.shiftId) as Record<string, any>);
+        if (!shiftCache.has(p.shiftId)) shiftCache.set(p.shiftId, store.get('SELECT * FROM shifts WHERE id=? AND user_id=?', p.shiftId, res.locals.user.id));
+        const shift = shiftCache.get(p.shiftId);
+        const recordedAt = shift ? stamped(p.recordedAt, shift) : p.recordedAt;
+        const outside = !shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
+          || (recordedAt === p.recordedAt && recordedAt < Number(shift.started_at));
+        if (outside) { refused.push({ id: p.id, code: 'LOCATION_OUTSIDE_SHIFT' }); continue; }
         store.run(`INSERT INTO locations(point_id,user_id,shift_id,lat,lng,accuracy,speed,heading,battery,recorded_at,received_at,source)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, p.id, res.locals.user.id, p.shiftId, p.lat, p.lng, p.accuracy, p.speed, p.heading, p.battery, recordedAt, now, 'gps');
         store.run('INSERT INTO location_requests_v1(user_id,point_id,request_hash) VALUES(?,?,?)',res.locals.user.id,p.id,hash(p));
@@ -1295,7 +1309,6 @@ export function createApp(overrides: Partial<Config> = {}) {
     }); } catch (error) {
       if ((error as Error).message === 'LOCATION_ID_CONFLICT') { res.status(422).json({error:'معرّف نقطة الموقع مستخدم لبيانات مختلفة أو قديمة لا يمكن تأكيدها. النقطة محفوظة على الهاتف؛ راجع المكتب.',code:'LOCATION_ID_CONFLICT'}); return; }
       if ((error as Error).message === 'CLOCK_SKEW') { res.status(422).json({error:'ساعة الهاتف متقدمة كثيرًا عن السيرفر. فعّل «الوقت التلقائي» في إعدادات الهاتف ثم أعد المحاولة.',code:'CLOCK_SKEW',skewMinutes}); return; }
-      if ((error as Error).message === 'LOCATION_OUTSIDE_SHIFT') { res.status(422).json({error:'نقطة خارج وردية مصرح بها أو خارج مدة الاحتفاظ. لن يتم قبول الدفعة.'}); return; }
       throw error;
     }
     // Recent fixes cannot belong to a completed cached day, so they only refresh the live view.
@@ -1304,7 +1317,12 @@ export function createApp(overrides: Partial<Config> = {}) {
     for (const recordedAt of historicalFixes) invalidateDistanceDay(res.locals.user.id, recordedAt);
     if (historicalFixes.length) invalidateKpis();
     broadcast();
-    res.json({ accepted, duplicates });
+    // `refused` is only sent when something was refused. A phone that predates it does the old
+    // arithmetic `accepted + duplicates === points.length`; on a batch with a refusal that no longer
+    // holds, so such a phone distrusts the reply and bisects — correct, but slow. A phone that
+    // understands `refused` accounts for it and marks exactly those rows. The mobile queue was
+    // updated in the same change as this handler for that reason; do not ship one without the other.
+    res.json(refused.length ? { accepted, duplicates, refused } : { accepted, duplicates });
   });
   // ---- Field visits: check in / check out around a customer with GPS proof ----
   /* ----------------------------------------------------------------------------- العملاء: قائمة الشركة

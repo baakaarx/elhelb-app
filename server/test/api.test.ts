@@ -256,21 +256,33 @@ test('replaying the same point is idempotent, not duplicated', async () => {
   assert.equal(second.body.duplicates, 1);
 });
 
-test('a point for a shift that is not the caller\'s is rejected atomically', async () => {
+test('a point for a shift that is not the caller\'s is refused without taking the batch with it', async () => {
+  // This used to assert a 422 for the whole request. That atomicity was the bug: one wrong shift id
+  // refused every honest fix beside it, and the phone had to bisect to find out which. The guarantee
+  // that matters is kept — the foreign shift's point is never written, and it is named as refused —
+  // while the point that does belong to the caller is stored.
+  const mine = pointId(), foreign = pointId();
   const res = await rep.post('/api/locations').set(auth(repToken)).send({
     points: [
-      { id: pointId(), shiftId, lat: 31.2, lng: 29.9, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() },
-      { id: pointId(), shiftId: crypto.randomUUID(), lat: 31.3, lng: 29.8, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() },
+      { id: mine, shiftId, lat: 31.2, lng: 29.9, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() },
+      { id: foreign, shiftId: crypto.randomUUID(), lat: 31.3, lng: 29.8, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() },
     ],
   });
-  assert.equal(res.status, 422);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.accepted, 1);
+  assert.deepEqual(res.body.refused, [{ id: foreign, code: 'LOCATION_OUTSIDE_SHIFT' }]);
 });
 
-test('a point older than the retention window is rejected', async () => {
+test('a point older than the retention window is refused alone', async () => {
+  // Same contract change as above, and the same guarantee: a fix beyond retention is still never
+  // stored. It is now reported by name instead of failing the whole batch around it.
+  const stale = pointId();
   const res = await rep.post('/api/locations').set(auth(repToken)).send({
-    points: [{ id: pointId(), shiftId, lat: 31.2, lng: 29.9, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() - 40 * 86400000 }],
+    points: [{ id: stale, shiftId, lat: 31.2, lng: 29.9, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() - 40 * 86400000 }],
   });
-  assert.equal(res.status, 422);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.accepted, 0);
+  assert.deepEqual(res.body.refused, [{ id: stale, code: 'LOCATION_OUTSIDE_SHIFT' }]);
 });
 
 test('invalid coordinates are rejected with an Arabic validation error', async () => {

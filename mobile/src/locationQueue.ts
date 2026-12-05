@@ -5,7 +5,7 @@ import type { Outbox } from './queue';
 export async function replayLocationOutbox(
   items: OutboxItem[],
   queue: Pick<Outbox, 'remove' | 'reject' | 'bump'>,
-  send: (points: GeoPoint[]) => Promise<{ accepted: number; duplicates: number }>,
+  send: (points: GeoPoint[]) => Promise<{ accepted: number; duplicates: number; refused?: Array<{ id: string; code: string }> }>,
 ): Promise<number> {
   const locations: GeoPoint[] = [];
   for (const item of items) {
@@ -19,9 +19,24 @@ export async function replayLocationOutbox(
   return sendLocationChunks(locations, async points => {
     const result = await send(points);
     if (!result || !Number.isInteger(result.accepted) || !Number.isInteger(result.duplicates)
-        || result.accepted < 0 || result.duplicates < 0 || result.accepted + result.duplicates !== points.length) {
+        || result.accepted < 0 || result.duplicates < 0) {
       throw new Error('تعذر التأكد من وصول نقاط الموقع للسيرفر.');
     }
+    /*
+     * The server refuses a single point instead of the batch, and names it. `accepted + duplicates`
+     * used to have to equal the batch, and anything else meant «the reply cannot be trusted, retry».
+     * The named refusals are a third category: they are accounted for, and they are returned as
+     * `rejected` so `sendLocationChunks` marks exactly those rows — not the whole batch, and not by
+     * bisecting, which cost up to 2n-1 round trips over the connection that was already failing.
+     */
+    const refused = Array.isArray(result.refused) ? result.refused : [];
+    if (result.accepted + result.duplicates + refused.length !== points.length) {
+      // Thrown without a 4xx status on purpose: the caller treats it as «could not confirm», so the
+      // points stay in the outbox untouched — not removed, not marked rejected — and the next replay
+      // retries them. An unaccounted reply is not evidence that any single point was bad.
+      throw new Error('تعذر التأكد من وصول نقاط الموقع للسيرفر.');
+    }
+    return refused.map(item => item.id);
   }, id => queue.remove(id), async id => { await queue.bump(id); await queue.reject(id); });
 }
 
@@ -30,15 +45,18 @@ export async function replayLocationOutbox(
  * for review/manual retry; it must not block newer fixes or be mistaken for a delivered point.
  */
 export async function sendLocationChunks(
+  // `send` may name the points the server refused — a third outcome besides «accepted» and
+  // «could not be delivered». Naming them is what stops one bad fix from costing the whole batch.
   locations: GeoPoint[],
-  send: (points: GeoPoint[]) => Promise<unknown>,
+  send: (points: GeoPoint[]) => Promise<string[] | void>,
   remove: (id: string) => Promise<void>,
   reject: (id: string) => Promise<void>,
 ): Promise<number> {
   let sent = 0;
   async function sendChunk(chunk: GeoPoint[]): Promise<boolean> {
+    let refused: string[] | void;
     try {
-      await send(chunk);
+      refused = await send(chunk);
     } catch (error) {
       const status = (error as { status?: number }).status ?? 0;
       // A clock problem can affect the whole batch; preserve it for automatic retry after fixing
@@ -49,10 +67,18 @@ export async function sendLocationChunks(
       const middle = Math.floor(chunk.length / 2);
       return await sendChunk(chunk.slice(0, middle)) && await sendChunk(chunk.slice(middle));
     }
-    // A local deletion failure is not an API rejection. Leave remaining IDs for an idempotent
-    // retry instead of splitting the batch or marking already-accepted fixes as invalid.
-    for (const point of chunk) await remove(point.id);
-    sent += chunk.length;
+    /*
+     * Bookkeeping runs outside the try above, on purpose. A failure to delete or reject a row is a
+     * local storage problem, not a server verdict: if it were caught there it would be read as a
+     * 4xx batch rejection and would trigger a bisect (up to 2n-1 round trips) over points the server
+     * had already stored. It propagates instead, so the caller retries the queue idempotently.
+     */
+    const refusedIds = new Set(Array.isArray(refused) ? refused : []);
+    for (const point of chunk) {
+      if (refusedIds.has(point.id)) { await reject(point.id); continue; }
+      await remove(point.id);
+    }
+    sent += chunk.length - refusedIds.size;
     return true;
   }
   for (let i = 0; i < locations.length; i += 80) {
