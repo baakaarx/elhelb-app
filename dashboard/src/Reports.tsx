@@ -48,7 +48,7 @@ export default function Reports({ reps, onReviewed, onInvoice, version = 0, orde
       <button role="tab" aria-selected={tab === 'visits'} className={tab === 'visits' ? 'tab active' : 'tab'} onClick={() => setTab('visits')}>الزيارات ({loaded ? formatNumber(total) : '—'})</button>
       <button role="tab" aria-selected={tab === 'orders'} className={tab === 'orders' ? 'tab active' : 'tab'} onClick={() => setTab('orders')}>الطلبيات{sentOrders > 0 ? ` (${formatNumber(sentOrders)} مستنية)` : ''}</button>
     </div>
-    {tab === 'orders' ? <Orders timezone={timezone} version={ordersVersion} onInvoice={onInvoice} /> : <>
+    {tab === 'orders' ? <Orders timezone={timezone} version={ordersVersion} onInvoice={onInvoice} onCancelled={()=>onReviewed()} /> : <>
       <div className="filters">
         <label className="field inline"><span>الحالة</span><select value={visitStatus} onChange={e => { setOffset(0); setVisitStatus(e.target.value as typeof visitStatus); }}><option value="all">الكل</option><option value="open">مفتوحة</option><option value="closed">منتهية</option></select></label>
         <label className="field inline"><span>المهندس</span><select value={repId} onChange={e => { setOffset(0); setRepId(e.target.value); }}><option value="all">كل الفريق</option>{reps.map(rep => <option key={rep.id} value={rep.id}>{rep.name}</option>)}</select></label>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, api } from './api';
+import { ApiError, api, post } from './api';
 import { dateTimeText } from './dates';
 import { recommendationQty } from './quantity';
 import { formatNumber } from './session';
@@ -12,7 +12,7 @@ interface OrderRow {
 type Filter='sent'|'all';
 
 /** Recommendations are read-only: only sales invoices may contain prices. */
-export default function Orders({timezone,version,onInvoice}:{timezone?:string;version:number;onInvoice:(orderId:string)=>void}) {
+export default function Orders({timezone,version,onInvoice,onCancelled}:{timezone?:string;version:number;onInvoice:(orderId:string)=>void;onCancelled?:(orderId:string)=>void}) {
   const [filter,setFilter]=useState<Filter>('sent'),[offset,setOffset]=useState(0);
   const [searchInput,setSearchInput]=useState(''),[search,setSearch]=useState('');
   const [collapsed,setCollapsed]=useState(false),[showAll,setShowAll]=useState(false);
@@ -28,6 +28,25 @@ export default function Orders({timezone,version,onInvoice}:{timezone?:string;ve
     finally{if(request===requestId.current&&currentKey.current===key)setLoading(false);}
   },[filter,offset,search]);
   useEffect(()=>{void load();return()=>{requestId.current++;};},[load,version]);
+  /**
+   * Take a waiting order out of the queue.
+   *
+   * The queue only emptied by invoicing, so an order the customer cancelled stayed in it — and in
+   * the «مستنية فاتورة» tab count and the daily alert — forever. The reason is asked for because
+   * the server keeps it beside the manager who signed it: «العميل غيّر رأيه» and «اتبعتت لعميل
+   * غلط» are the two things a later audit needs to tell apart.
+   */
+  const [cancelBusy,setCancelBusy]=useState('');
+  async function cancel(order:OrderRow) {
+    const reason=window.prompt(`سبب إلغاء طلبية ${order.customerName}؟\n\nالطلبية مش هتتسجل لها فاتورة، وهتفضل في السجل باسم اللي ألغاها.`,'');
+    if(reason===null)return;
+    const text=reason.trim();
+    if(text.length<5){setError('سبب الإلغاء لازم ٥ أحرف على الأقل — الطلبية مكانتش هتتسجل.');return;}
+    setCancelBusy(order.id);setError('');
+    try{await post(`/api/orders/${encodeURIComponent(order.id)}/cancel`,{reason:text});onCancelled?.(order.id);}
+    catch(e){setError(e instanceof ApiError&&e.message?e.message:'تعذر إلغاء الطلبية.');}
+    finally{setCancelBusy('');void load();}
+  }
   return <section className="panel orders-panel">
     <h2 className="panel-title">الطلبيات</h2>
     <p className="muted small">توصيات المهندسين بالأصناف والكميات فقط. فريق المبيعات يحدد الأسعار عند تسجيل الفاتورة.</p>
@@ -41,7 +60,8 @@ export default function Orders({timezone,version,onInvoice}:{timezone?:string;ve
         <p className="muted small">المهندس: {order.repName} · {order.sentAt?dateTimeText(order.sentAt,timezone):'—'}{order.recordedOffline?' · اتبعتت بعد رجوع الشبكة':''}</p>
         {order.recommendation?<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}><strong>ترشيح المهندس:</strong> {order.recommendation}</p>:<ul>{order.lines.map(line=><li key={line.productId}><strong>{line.productName}</strong> · ترشيح {recommendationQty(line.qty)} {line.unit} {line.unitSize}{line.notes?` · ${line.notes}`:''}</li>)}</ul>}
         {order.notes&&<p className="muted small">ملاحظة المهندس: {order.notes}</p>}
-        {!order.sold&&<button type="button" className="btn primary sm" disabled={!order.customerActive} onClick={()=>onInvoice(order.id)}>تسجيل فاتورة للطلبية</button>}
+        {!order.sold&&<div className="confirm-pair"><button type="button" className="btn primary sm" disabled={!order.customerActive} onClick={()=>onInvoice(order.id)}>تسجيل فاتورة للطلبية</button>
+          <button type="button" className="btn ghost sm" disabled={!!cancelBusy} onClick={()=>void cancel(order)}>{cancelBusy===order.id?'جارٍ الإلغاء…':'إلغاء الطلبية'}</button></div>}
       </article>)}
     </div>{orders.length>10&&<button type="button" className="btn ghost sm list-more" onClick={()=>setShowAll(v=>!v)}>{showAll?'عرض أقل':'عرض كل طلبات الصفحة'}</button>}</div>}
     {ready&&(offset>0||result.hasMore)&&<div className="confirm-pair" aria-label="صفحات الطلبيات"><button className="btn ghost sm" disabled={loading||offset===0} onClick={()=>{setLoading(true);setOffset(Math.max(0,offset-pageSize));}}>السابق</button><span className="muted small">صفحة {formatNumber(Math.floor(offset/pageSize)+1)}</span><button className="btn ghost sm" disabled={loading||!result.hasMore} onClick={()=>{setLoading(true);setOffset(offset+pageSize);}}>التالي</button></div>}
