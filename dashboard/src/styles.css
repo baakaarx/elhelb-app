@@ -451,6 +451,11 @@ dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .kpi-table th, .kpi-table td { padding: 9px 8px; text-align: right; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .kpi-table thead th { background: var(--sky-100); color: var(--navy-800); font-weight: 700; white-space: nowrap; }
 .kpi-table tbody tr:hover { background: #f7fafc; }
+/* A voided delivery stays on the list as part of the record, struck through so it never reads as
+   live spending. Colour alone would vanish in a photocopy; the line-through carries the meaning. */
+.kpi-table tbody tr.purchase-cancelled { color: #8b95a1; }
+.kpi-table tbody tr.purchase-cancelled td { text-decoration: line-through; }
+.kpi-table tbody tr.purchase-cancelled td:last-child { text-decoration: none; }
 .kpi-table tfoot td { font-weight: 700; background: #f2f6fa; border-top: 2px solid var(--line); }
 .kpi-table td .dot { display: inline-block; margin-inline-end: 6px; }
 /* ---------- The customer book: the row does the work ----------
