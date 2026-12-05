@@ -65,6 +65,20 @@ export class Store {
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       PRAGMA busy_timeout = 5000;
+      /*
+       * FULL, stated rather than inherited.
+       *
+       * WAL's usual companion is NORMAL, which skips the fsync at each commit: a power cut can then
+       * lose the last transactions even though the file is not corrupt. This server records receipts
+       * and inventory movements — a committed receipt that vanishes after a power cut is money the
+       * office believes it holds. The cost is one fsync per commit on a box recording a few hundred
+       * operations a day.
+       *
+       * node:sqlite currently reports FULL here by default, which is why nothing looked wrong; an
+       * inherited default is not a decision, and it can change between versions. Stating it makes the
+       * choice reviewable and keeps it true.
+       */
+      PRAGMA synchronous = FULL;
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
         password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','rep')),
