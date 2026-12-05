@@ -350,7 +350,7 @@ export default function Purchases({ timezone }: { timezone?: string }) {
         {profitError && <p className="error" role="alert">{profitError}</p>}
         {profit && (
           <>
-            <div className="work-form">
+            <div className="work-form profit-summary">
               <div><span className="muted small">البيع</span><p><strong>{money(profit.revenue)}</strong></p></div>
               <div><span className="muted small">تكلفة البضاعة المتباعة</span><p><strong>{money(profit.cost)}</strong></p></div>
               <div><span className="muted small">الربح الإجمالي</span><p><strong>{money(profit.grossProfit)}</strong></p></div>
