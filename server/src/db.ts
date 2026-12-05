@@ -301,6 +301,18 @@ export class Store {
       CREATE TABLE IF NOT EXISTS cancelled_purchases_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+      -- An order that was sent and then did not become a sale: the customer changed his mind before
+      -- the office wrote the invoice, or the engineer sent it to the wrong customer. The status
+      -- CHECK cannot learn a new value without rebuilding the table, so the cancellation lives
+      -- beside the order exactly as a cancelled purchase does — one row, and the order is out of
+      -- the queue from then on. The reason is kept with the actor: a promise going away is a
+      -- decision somebody signs, not a row that disappears.
+      CREATE TABLE IF NOT EXISTS cancelled_orders_v1 (
+        order_id TEXT PRIMARY KEY REFERENCES orders(id) ON DELETE CASCADE,
+        actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+        reason TEXT NOT NULL CHECK(length(trim(reason)) >= 5),
+        created_at INTEGER NOT NULL
+      );
       -- «دفعات الموردين»: buying on credit is the normal case, and until this table existed the only
       -- way to record a later payment was a receipt with no purchase behind it — which reduces the
       -- customer's debt, not the supplier's. The amount is kept whole; what a supplier is owed is

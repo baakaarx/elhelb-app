@@ -277,6 +277,8 @@ test('every route is either in the contract or declared public', async () => {
     'POST /api/customers', 'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
     'POST /api/customers/:id/assign', 'POST /api/products', 'PATCH /api/products/:id',
     'PUT /api/products/:id/prices', 'DELETE /api/products/:id', 'POST /api/orders/:id/price',
+    // Cancelling a sent order is the office's call: the engineer already withdrew it by not sending it.
+    'POST /api/orders/:id/cancel',
     'DELETE /api/visits/:id', 'PATCH /api/price-tiers/:id', 'POST /api/price-tiers',
     'DELETE /api/price-tiers/:id', 'POST /api/security/mock-location',
     'GET /api/sales/options/:list',

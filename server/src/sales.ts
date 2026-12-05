@@ -189,7 +189,8 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
   const fail = (code:string) => {
     const errors:Record<string,string> = {
       CUSTOMER:'اختار عميل شغال من القائمة.', WAREHOUSE:'اختار مخزن صحيح.', ORDER:'الطلبية مش مرسلة للمكتب أو تخص عميل تاني.', ORDER_LINES:'اختار أصناف من الطلبية واكتب الكمية الفعلية وسعر المكتب.',
-      ORDER_SOLD:'الطلبية دي اتسجّلت لها فاتورة قبل كده.', REP:'المهندس المختار غير موجود أو موقوف.', ORDER_TOTAL:'الطلبية القديمة فيها اختلاف في الإجمالي. افتحها من شاشة الفاتورة وراجع الكميات والأسعار.', PRODUCT:'الصنف غير موجود أو موقوف.',
+      ORDER_SOLD:'الطلبية دي اتسجّلت لها فاتورة قبل كده.',
+      ORDER_CANCELLED:'الطلبية دي اتلغت في المكتب. لو العميل رجع في كلامه تاني، اعمل طلبية جديدة — مش فاتورة على طلبية ملغية.', REP:'المهندس المختار غير موجود أو موقوف.', ORDER_TOTAL:'الطلبية القديمة فيها اختلاف في الإجمالي. افتحها من شاشة الفاتورة وراجع الكميات والأسعار.', PRODUCT:'الصنف غير موجود أو موقوف.',
       DUPLICATE_PRODUCT:'اختار كل صنف مرة واحدة.', PRECISION:'الكمية تقبل ٣ أرقام عشرية والسعر رقمين عشريين.',
       PRODUCT_CHANGED:'بيانات الصنف اتغيرت. الفاتورة لم تُسجّل؛ حدّث البيانات وراجعها قبل البيع.',
       ORDER_PRODUCT_CHANGED:'وحدة أو عبوة صنف في الطلبية تختلف عن الصنف الحالي في المخزن. الفاتورة لم تُسجّل؛ راجع المكتب قبل البيع.',
@@ -787,6 +788,11 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
           const order=store.get("SELECT o.id,o.status,o.customer_id,o.total,o.user_id,o.recommendation,COALESCE(u.name,o.rep_name_snapshot) AS rep_name FROM orders o LEFT JOIN users u ON u.id=o.user_id WHERE o.id=? AND o.status IN ('sent','priced')",data.orderId);
           if(!order || order.customer_id!==data.customerId) throw Error('ORDER');
           if(store.get('SELECT id FROM office_sales_v1 WHERE order_id=?',data.orderId)) throw Error('ORDER_SOLD');
+          // A cancelled order was taken out of the office's queue on purpose: the customer changed his
+          // mind, or it was sent to the wrong customer. Invoicing it anyway would resurrect a document
+          // the office already closed, and the cancellation route's own refusal (ORDER_INVOICED) only
+          // guards the other direction.
+          if(store.get('SELECT order_id FROM cancelled_orders_v1 WHERE order_id=?',data.orderId)) throw Error('ORDER_CANCELLED');
           saleRep={id:order.user_id === null ? null : String(order.user_id),name:String(order.rep_name)};
           const recommended=store.all('SELECT product_id AS productId,qty,price,product_name AS name,unit,unit_size AS unitSize FROM order_lines WHERE order_id=? ORDER BY position',data.orderId);
           if (order.status === 'sent' && String(order.recommendation).trim() && recommended.length === 0) {
@@ -872,7 +878,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
         if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=? AND user_id IS NOT NULL',now,data.orderId);
         store.audit(actor.id,'sales.confirm',{saleId:data.id,customerId:data.customerId,orderId:data.orderId??null});
       });
-    } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الفاتورة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء فاتورة أخرى.',code:'REQUEST_CANCELLED'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_LINES','ORDER_SOLD','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','LOT_SHORT','LOT_EXPIRED','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }
+    } catch(e) { const code=(e as Error).message; if(code==='REQUEST_CONFLICT'){res.status(409).json({error:'رقم العملية مستخدم لبيانات مختلفة.',code:'REQUEST_CONFLICT'});return;} if(code==='REQUEST_CANCELLED'){res.status(409).json({error:'الفاتورة دي اتوقفت قبل التسجيل؛ راجع المكتب قبل إنشاء فاتورة أخرى.',code:'REQUEST_CANCELLED'});return;} if (['CUSTOMER','WAREHOUSE','ORDER','ORDER_LINES','ORDER_SOLD','ORDER_CANCELLED','ORDER_TOTAL','ORDER_PRODUCT_CHANGED','PRODUCT_CHANGED','REP','PRODUCT','DUPLICATE_PRODUCT','PRECISION','NO_OPENING','SHORT','LOT_SHORT','LOT_EXPIRED','PAID','BIG'].includes(code)) {res.status(409).json({error:fail(code),code});return;} throw e; }
     if(replay){res.json({ok:true,duplicate:true,requestId:data.id});return;}
     if(data.orderId){try{onOrderSold(data.orderId);}catch(e){console.error('[sales] order notification failed',e);}}
     res.status(201).json({ok:true,duplicate:false,requestId:data.id});

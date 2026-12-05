@@ -597,7 +597,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     // receipts is excluded explicitly — it is inactive, but so is a real engineer on leave.
     const reps = store.all("SELECT * FROM users WHERE role='rep' AND id<>? ORDER BY created_at, name", DELETED_REP_ID).map(repSnapshot);
     // The orders tab's badge: what the field sent and the office has not opened yet.
-    const sentOrders = (store.get("SELECT COUNT(*) AS c FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)")?.c as number) || 0;
+    const sentOrders = (store.get("SELECT COUNT(*) AS c FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AND NOT EXISTS(SELECT 1 FROM cancelled_orders_v1 c WHERE c.order_id=o.id)")?.c as number) || 0;
     const latestNotice = store.get("SELECT id,metadata FROM audit_log WHERE action='order.notification' ORDER BY id DESC LIMIT 1");
     const latestOrderNoticeId = Number(latestNotice?.id || 0);
     let latestOrderNoticeOrderId:string|null=null;
@@ -1163,7 +1163,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       visits: count('SELECT COUNT(*) AS c FROM visits WHERE user_id=?', user.id),
       openVisits: count("SELECT COUNT(*) AS c FROM visits WHERE user_id=? AND status='open'", user.id),
       orders: count('SELECT COUNT(*) AS c FROM orders WHERE user_id=?', user.id),
-      pendingOrders: count("SELECT COUNT(*) AS c FROM orders o WHERE o.user_id=? AND o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)", user.id),
+      pendingOrders: count("SELECT COUNT(*) AS c FROM orders o WHERE o.user_id=? AND o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AND NOT EXISTS(SELECT 1 FROM cancelled_orders_v1 c WHERE c.order_id=o.id)", user.id),
       reports: count('SELECT COUNT(*) AS c FROM reports WHERE user_id=?', user.id),
       dailyReports: count('SELECT COUNT(*) AS c FROM daily_reports WHERE user_id=?', user.id),
       idleReports: count('SELECT COUNT(*) AS c FROM idle_reports WHERE user_id=?', user.id),
@@ -2751,7 +2751,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (status && !['draft', 'sent', 'priced'].includes(status)) { res.status(400).json({ error: 'حالة الطلبية غير صحيحة.' }); return; }
     if (isAdmin && status==='sent') {
       where.push("o.status IN ('sent','priced')");
-      where.push('NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)');
+      where.push('NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AND NOT EXISTS(SELECT 1 FROM cancelled_orders_v1 c WHERE c.order_id=o.id)');
     } else if (status) { where.push('o.status=?'); params.push(status); }
     if (isAdmin && typeof req.query.repId === 'string' && req.query.repId) { where.push('o.user_id=?'); params.push(String(req.query.repId)); }
     if (req.query.q !== undefined && typeof req.query.q !== 'string') { res.status(400).json({error:'راجع عبارة البحث.'}); return; }
@@ -2782,6 +2782,51 @@ export function createApp(overrides: Partial<Config> = {}) {
   // Previously recorded prices remain untouched for audit and old pending sale retries.
   app.post('/api/orders/:id/price', adminOnly, (_req, res) => {
     res.status(410).json({error:'تسعير الطلبية متوقف. فريق المبيعات يكتب السعر عند تسجيل الفاتورة.',code:'ORDER_PRICING_DISABLED'});
+  });
+
+  /**
+   * Take a sent order out of the queue without writing an invoice for it.
+   *
+   * The office queue is «sent or priced with no invoice yet», and that set used to only ever shrink
+   * by invoicing. An order the customer cancelled before the office wrote it up — or one sent to
+   * the wrong customer — sat in the queue, in the «الطلبيات (N مستنية)» tab, and in the daily alert
+   * «طلبيات مستنية فاتورة» for the rest of the installation's life. The count is how the office
+   * decides what still needs a phone call, so a queue that only grows is a queue nobody reads.
+   *
+   * The row stays. The order was an agreement somebody made, and the cancellation is a decision
+   * somebody signs: `cancelled_orders_v1` keeps the reason and the actor beside it, and every
+   * queue query excludes it from then on. Deleting the row instead would erase the answer to
+   * «مين وافق على الطلبية دي؟» — which is exactly the question that gets asked later.
+   *
+   * Refused once an invoice exists: then the sale is the record, and the invoice's own correction
+   * routes are what undo it. Managers cancel orders in the queue; the engineer may withdraw his own
+   * order only while it is still a draft (that is `DELETE`-shaped, and draft orders never reach the
+   * office), so this route is the office's.
+   */
+  app.post('/api/orders/:id/cancel', adminOnly, (req, res) => {
+    const parsed = z.object({ reason: z.string().trim().min(5).max(500) }).strict().safeParse(req.body ?? {});
+    if (!parsed.success) { res.status(400).json({ error: 'اكتب سبب إلغاء الطلبية (٥ أحرف على الأقل).', code: 'CANCEL_REASON' }); return; }
+    const order = store.get('SELECT id, user_id AS userId, customer_id AS customerId, status FROM orders WHERE id=?', String(req.params.id)) as { id: string; userId: string | null; customerId: string; status: string } | undefined;
+    if (!order) { res.status(404).json({ error: 'الطلبية غير موجودة.' }); return; }
+    if (order.status === 'draft') { res.status(409).json({ error: 'الطلبية لسه مسودة على هاتف المهندس — مش في قائمة المكتب.', code: 'ORDER_DRAFT' }); return; }
+    if (store.get('SELECT id FROM office_sales_v1 WHERE order_id=?', order.id)) {
+      res.status(409).json({ error: 'الطلبية دي اتسجّلت لها فاتورة. الفاتورة هي المستند دلوقتي — اعمل مرتجع بيع من شاشة التصحيح.', code: 'ORDER_INVOICED' }); return;
+    }
+    const outcome: { value: 'ok' | 'already' } = { value: 'ok' };
+    store.transaction(() => {
+      // Recheck under the write lock: an invoice may have been written between the read and here.
+      if (store.get('SELECT 1 FROM cancelled_orders_v1 WHERE order_id=?', order.id)) { outcome.value = 'already'; return; }
+      if (store.get('SELECT id FROM office_sales_v1 WHERE order_id=?', order.id)) throw Object.assign(new Error('الطلبية دي اتسجّلت لها فاتورة.'), { orderCancel: true, statusCode: 409 });
+      // Freeze the order so nothing re-reads it as still waiting: the queue queries all exclude a
+      // cancelled row, and `updated_at` is what an office screen sorts by.
+      store.run('INSERT INTO cancelled_orders_v1(order_id,actor_id,reason,created_at) VALUES(?,?,?,?)',
+        order.id, res.locals.user.id, parsed.data.reason, Date.now());
+      store.run('UPDATE orders SET updated_at=? WHERE id=?', Date.now(), order.id);
+      store.audit(res.locals.user.id, 'order.cancel', { orderId: order.id, customerId: order.customerId, repId: order.userId, reason: parsed.data.reason });
+    });
+    if (outcome.value === 'already') { res.json({ ok: true, duplicate: true, orderId: order.id }); return; }
+    invalidateKpis(); broadcast();
+    res.json({ ok: true, duplicate: false, orderId: order.id });
   });
 
   /**
@@ -3071,7 +3116,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     });
     // An order that waits is an agreement nobody wrote up: warn level, because a day of these is a
     // week of invoices the accounting team will chase by phone.
-    const orderQueue = store.get("SELECT COUNT(*) AS c, MIN(o.sent_at) AS oldest FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)") as { c: number; oldest: number | null } | undefined;
+    const orderQueue = store.get("SELECT COUNT(*) AS c, MIN(o.sent_at) AS oldest FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AND NOT EXISTS(SELECT 1 FROM cancelled_orders_v1 c WHERE c.order_id=o.id)") as { c: number; oldest: number | null } | undefined;
     if (Number(orderQueue?.c || 0) > 0) {
       alerts.push({ id: 'orders:queue', level: 'warn', code: 'orders_awaiting_pricing',
         title: 'طلبيات مستنية فاتورة', detail: `${Number(orderQueue!.c)} طلبية اتبعتت من الميدان ولسه ما اتسجلتش لها فاتورة.`, at: Number(orderQueue!.oldest ?? now) });
