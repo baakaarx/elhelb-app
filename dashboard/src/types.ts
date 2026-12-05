@@ -131,6 +131,15 @@ export interface Rep extends User {
    * the network is not the story), `gone` means nothing arrived at all, `ok` means he is reporting.
    */
   gap?: { kind: 'ok' | 'gps_blocked' | 'gone'; silenceMinutes: number | null; battery: number | null };
+  /**
+   * What this phone is still holding that has not reached the office: field work waiting to be
+   * retried, and work the server refused and will not retry on its own.
+   *
+   * `null` means the phone does not report it — an older build, or one that has not polled since the
+   * update — and must be shown as unknown, never as zero. «Nothing pending» and «we cannot tell» are
+   * different sentences and only one of them is safe to print.
+   */
+  outbox?: { pending: number; rejected: number; reportedAt: number } | null;
 }
 export interface Overview {
   reps: Rep[];

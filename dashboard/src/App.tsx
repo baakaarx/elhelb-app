@@ -461,6 +461,20 @@ export default function App() {
                           if (percent === null) return null;
                           return <span className="pill warn" title={`آخر قراءة من ${ago(latestBattery(rep)?.recordedAt ?? null, clock)}`}>بطارية {formatNumber(percent)}٪</span>;
                         })()}
+                        {/* Work the phone is holding that never reached the office. Shown only when
+                            the phone reports it at all: a build that does not is «unknown», and an
+                            unknown is not an all-clear. A rejection is the louder of the two, because
+                            it will not retry on its own. */}
+                        {rep.outbox && rep.outbox.rejected > 0 && (
+                          <span className="pill warn" title={`${formatNumber(rep.outbox.rejected)} عنصر رفضه السيرفر ومحتاج مراجعة على الهاتف`}>
+                            مرفوض على الهاتف {formatNumber(rep.outbox.rejected)}
+                          </span>
+                        )}
+                        {rep.outbox && rep.outbox.rejected === 0 && rep.outbox.pending > 0 && (
+                          <span className="pill" title={`${formatNumber(rep.outbox.pending)} عنصر في انتظار المزامنة`}>
+                            معلّق {formatNumber(rep.outbox.pending)}
+                          </span>
+                        )}
                         <span className={rep.online ? 'status ok' : 'status'} title={rep.online ? 'متصل' : 'غير متصل'} />
                         <small className="mono">{formatNumber(rep.distanceMeters / 1000)} كم</small>
                       </button>
@@ -477,6 +491,11 @@ export default function App() {
                       <div><dt>آخر موقع</dt><dd>{ago(selected.location?.recordedAt ?? null, clock)}</dd></div>
                       <div><dt>دقة الموقع</dt><dd>{selected.location?.accuracy ? `${formatNumber(selected.location.accuracy)} م` : '—'}</dd></div>
                       <div><dt>البطارية</dt><dd>{batteryText(selected, clock)}</dd></div>
+                      {/* «—» and «٠» are different answers: the first means this phone never said,
+                          the second means it said it has nothing waiting. */}
+                      <div><dt>بيانات على الهاتف</dt><dd>{selected.outbox
+                        ? `${formatNumber(selected.outbox.rejected)} مرفوض · ${formatNumber(selected.outbox.pending)} معلّق · آخر تقرير ${ago(selected.outbox.reportedAt, clock)}`
+                        : '— (الهاتف ما بلّغش)'}</dd></div>
                       {/* Measured from the trail, not from the phone's speed sensor: this is what
                           "كان واقف من الصبح" means when someone has to answer for it. */}
                       <div><dt>وقوف متواصل</dt><dd>{(selected.stationaryMinutes ?? 0) >= 5 ? `${formatNumber(selected.stationaryMinutes!)} دقيقة في نفس المنطقة` : '—'}</dd></div>
