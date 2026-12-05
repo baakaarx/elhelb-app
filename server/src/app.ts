@@ -1258,7 +1258,17 @@ export function createApp(overrides: Partial<Config> = {}) {
         store.run(`INSERT INTO locations(point_id,user_id,shift_id,lat,lng,accuracy,speed,heading,battery,recorded_at,received_at,source)
           VALUES (?,?,?,?,?,?,NULL,NULL,NULL,?,?,'gps')`, randomUUID(), res.locals.user.id, id, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, now, now);
         store.run('UPDATE users SET last_seen=? WHERE id=?', now, res.locals.user.id);
-        store.audit(res.locals.user.id, 'shift.start', { consentVersion: CONSENT_VERSION, deviceId: parsed.data.deviceId, lat: parsed.data.location.lat, lng: parsed.data.location.lng });
+        /*
+         * No coordinates and no device id in the trail.
+         *
+         * This row used to carry `lat`, `lng` and `deviceId`, and the audit log has no retention
+         * cutoff — so a full history of where each engineer started every shift, and which handset
+         * he used, was kept forever and outlived the deletion of his account. The shift itself
+         * already records the device, and the location table already records the fix under the
+         * retention window; the trail only has to say that the shift started and under which
+         * consent. Anything that has to age out belongs in a table that ages out.
+         */
+        store.audit(res.locals.user.id, 'shift.start', { consentVersion: CONSENT_VERSION });
         shift = store.get('SELECT * FROM shifts WHERE id=?', id);
       });
     }
@@ -1298,7 +1308,9 @@ export function createApp(overrides: Partial<Config> = {}) {
         }
         store.run('INSERT INTO idle_reports(id,user_id,shift_id,lat,lng,accuracy,reason,duration_minutes,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
           id, res.locals.user.id, shift?.id ?? null, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, parsed.data.reason, idleMinutes, parsed.data.deviceId, now);
-        store.audit(res.locals.user.id, 'shift.idle_report', { reason: parsed.data.reason, idleMinutes, deviceId: parsed.data.deviceId });
+        // The reason is free text a person typed, and it is already stored in `idle_reports`, which
+        // the retention sweep deletes. Copying it here put it beyond that window forever.
+        store.audit(res.locals.user.id, 'shift.idle_report', { idleMinutes });
       }); } catch (error) {
         if ((error as { idleGate?: boolean })?.idleGate) { const e = error as { statusCode: number; message: string; code: string }; res.status(e.statusCode).json({ error: e.message, code: e.code }); return; }
         throw error;
@@ -1315,7 +1327,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     }
     store.run('INSERT INTO idle_reports(id,user_id,shift_id,lat,lng,accuracy,reason,duration_minutes,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
       id, res.locals.user.id, shift?.id ?? null, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, parsed.data.reason, idleMinutes, parsed.data.deviceId, now);
-    store.audit(res.locals.user.id, 'shift.idle_report', { reason: parsed.data.reason, idleMinutes, deviceId: parsed.data.deviceId });
+    store.audit(res.locals.user.id, 'shift.idle_report', { idleMinutes });
     res.status(201).json({ id, idleMinutes, duplicate });
   });
   app.post('/api/shifts/stop', repOnly, (req, res) => {

@@ -27,6 +27,11 @@ export const AUTO_CLOSED_OUTCOME = 'أُغلقت تلقائيًا: انتهت ا
  */
 export const DELETED_REP_ID = '00000000-0000-4000-8000-000000000000';
 /**
+ * Audit actions whose metadata used to carry personal data — coordinates, a handset id, or a reason
+ * a person typed — and which therefore must not outlive the retention window. See `sweep`.
+ */
+const AUDIT_PERSONAL_METADATA_ACTIONS = ['shift.start', 'shift.idle_report'];
+/**
  * The hourly sweep, and the reason it may fail.
  *
  * cleanup runs unattended at three in the morning inside a timer: a full disk, a lock held past
@@ -322,6 +327,12 @@ export class Store {
         created_at INTEGER NOT NULL,
         PRIMARY KEY (sale_id, lot_id)
       );
+      -- How much of a lot has been sold is a SUM over this table filtered by lot_id, once per lot
+      -- on the screen and once per row of every report. The primary key starts with sale_id, so it
+      -- cannot serve a lookup by lot: every sale scanned the whole history of takes, inside the
+      -- transaction holding the write lock. It does not hurt at a few hundred rows and it stops
+      -- being usable at a few hundred thousand, which is where a business is after two seasons.
+      CREATE INDEX IF NOT EXISTS stock_lot_takes_v1_lot ON stock_lot_takes_v1(lot_id);
       -- A stocktake is counted on paper, then confirmed: one row holds what the book said and what
       -- the counter found, so the reason for a correction is readable months later. The stock change
       -- itself is an ordinary inventory movement, which is what the warehouse history already shows.
@@ -366,6 +377,9 @@ export class Store {
         request_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS office_sales_v1_customer_time ON office_sales_v1(customer_id,created_at);
+      -- The period reports («مبيعات الفترة») filter and sort by time without naming a customer. The
+      -- index above starts with customer_id, so it cannot serve them and they read every sale ever.
+      CREATE INDEX IF NOT EXISTS office_sales_v1_time ON office_sales_v1(created_at);
       -- An invoice fenced after rejection must not be created by a delayed request.
       CREATE TABLE IF NOT EXISTS cancelled_sales_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -1328,8 +1342,22 @@ export class Store {
     // them for about an hour), so its fingerprint has no further use. Without this the table grows
     // by one row per sign-in forever.
     this.run('DELETE FROM oauth_consumed_tokens_v1 WHERE issued_at < ?', Date.now() - 2 * 86400000);
-    // Audit history has no automatic retention cutoff. It can contain sensitive metadata;
-    // the operator must protect it and provision storage independently of RETENTION_DAYS.
+    /*
+     * Audit history mostly outlives the retention window on purpose: it is the record of who changed
+     * what, and the office needs it long after the operational rows are gone. But two kinds of row
+     * copied personal data into it — `shift.start` carried the engineer's coordinates and handset,
+     * and `shift.idle_report` carried the free-text reason he typed — and neither had any cutoff, so
+     * that data was kept forever and survived the deletion of the account. Those two actions are
+     * operational, not financial: the shift and the justification are already recorded in tables the
+     * sweep empties, and the trail only needs to remember that the event happened.
+     *
+     * Rows written before this change are cleared here rather than deleted: the fact that the shift
+     * started, and when, is still evidence, and deleting the row would lose that too. The metadata is
+     * emptied, which is what makes the old data stop existing.
+     */
+    for (const action of AUDIT_PERSONAL_METADATA_ACTIONS) {
+      this.run(`UPDATE audit_log SET metadata='{}' WHERE action=? AND metadata<>'{}' AND created_at < ?`, action, cutoff);
+    }
     this.run('DELETE FROM mock_location_events WHERE created_at < ?', cutoff);
     this.run('DELETE FROM shifts WHERE ended_at IS NOT NULL AND ended_at < ? AND NOT EXISTS (SELECT 1 FROM locations WHERE locations.shift_id = shifts.id)', cutoff);
     this.run('DELETE FROM reports WHERE created_at < ?', cutoff);

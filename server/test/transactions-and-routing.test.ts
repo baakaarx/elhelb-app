@@ -207,3 +207,32 @@ test('the tables that only grow are never read in full', async () => {
     assert.match(lots, /SEARCH stock_lots_v1 USING (COVERING )?INDEX/, lots);
   } finally { cleanup(); }
 });
+
+test('counting what is left of a lot does not scan every take ever recorded', () => {
+  // `stockLotTakes` is summed per lot: the lots screen does it for each row, and every sales report
+  // repeats it. The primary key is (sale_id, lot_id), so a lookup by lot had no index and each call
+  // read the whole table — inside the transaction that holds the write lock, which is what makes it
+  // matter more than a slow screen: it delays every other sale in the shop.
+  const { store, cleanup } = tempStore();
+  try {
+    const plan = store.all(
+      'EXPLAIN QUERY PLAN SELECT SUM(t.milli_qty) FROM stock_lot_takes_v1 t WHERE t.lot_id=?', 'lot-1') as Array<{ detail: string }>;
+    const detail = plan.map(row => row.detail).join(' | ');
+    // The table is aliased `t` in this query, so the plan names the alias, not the table.
+    assert.ok(!/\bSCAN\b/i.test(detail), `a per-lot sum must not read the whole table: ${detail}`);
+    assert.match(detail, /SEARCH \S+ USING INDEX stock_lot_takes_v1_lot/i, `expected the lot index, got: ${detail}`);
+  } finally { cleanup(); }
+});
+
+test('a sales report for a period does not read every sale ever made', () => {
+  // The period reports filter on created_at without naming a customer, and the only index that
+  // existed started with customer_id — so it could not be used and the report scanned the table.
+  const { store, cleanup } = tempStore();
+  try {
+    const plan = store.all(
+      'EXPLAIN QUERY PLAN SELECT COUNT(*) FROM office_sales_v1 WHERE created_at>=? AND created_at<?', 1, 2) as Array<{ detail: string }>;
+    const detail = plan.map(row => row.detail).join(' | ');
+    assert.ok(!/SCAN office_sales_v1/i.test(detail), `a period report must not read every sale: ${detail}`);
+    assert.match(detail, /SEARCH office_sales_v1 USING/i, `expected an index lookup, got: ${detail}`);
+  } finally { cleanup(); }
+});
