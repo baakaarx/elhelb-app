@@ -115,6 +115,8 @@ test('an engineer is refused the buying side, and the refusal is real', async ()
     ['GET profit', () => client.get('/api/sales/profit?from=2026-01-01&to=2026-01-02').set(as(repToken))],
     ['POST purchases', () => client.post('/api/stock/purchases').set(as(repToken)).send(purchase)],
     ['POST cancel', () => client.post(`/api/stock/purchases/${purchase.id}/cancel`).set(as(repToken)).send({ reason: 'محاولة' })],
+    ['GET supplier payments', () => client.get('/api/stock/supplier-payments').set(as(repToken))],
+    ['POST supplier payment', () => client.post('/api/stock/supplier-payments').set(as(repToken)).send({ id: crypto.randomUUID(), supplier: 'مورد', amount: 1 })],
   ];
   for (const [label, call] of attempts) {
     const response = await call();
@@ -281,6 +283,7 @@ test('every route is either in the contract or declared public', async () => {
     // margin. The profit report is the same decision: it is the office's number, not the field's.
     'GET /api/stock/purchases', 'POST /api/stock/purchases', 'POST /api/stock/purchases/:id/cancel',
     'GET /api/stock/suppliers', 'GET /api/sales/profit',
+    'POST /api/stock/supplier-payments', 'GET /api/stock/supplier-payments',
   ]);
   const engineerRoutes = new Set([
     'GET /api/health',            // liveness probes and the bootstrap screen

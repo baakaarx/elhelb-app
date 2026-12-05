@@ -301,6 +301,23 @@ export class Store {
       CREATE TABLE IF NOT EXISTS cancelled_purchases_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
       );
+      -- «دفعات الموردين»: buying on credit is the normal case, and until this table existed the only
+      -- way to record a later payment was a receipt with no purchase behind it — which reduces the
+      -- customer's debt, not the supplier's. The amount is kept whole; what a supplier is owed is
+      -- their purchases minus these payments, computed at read time from both tables so the two can
+      -- never disagree.
+      CREATE TABLE IF NOT EXISTS supplier_payments_v1 (
+        id TEXT PRIMARY KEY,
+        supplier TEXT NOT NULL,
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0),
+        method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque')),
+        note TEXT NOT NULL DEFAULT '',
+        request_json TEXT NOT NULL DEFAULT '',
+        actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS supplier_payments_v1_supplier ON supplier_payments_v1(supplier, created_at);
       -- What each invoice line actually cost, fixed at confirmation.
       --
       -- The margin of a sale must not move later because stock was bought again at another price.

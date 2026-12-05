@@ -115,19 +115,29 @@ export function createPurchasesRouter(store: Store) {
     });
   });
 
-  /** What one supplier is owed: purchases minus what was paid on them. */
+  /** What one supplier is owed: purchases minus everything paid against them, receipt or later. */
   router.get('/suppliers', (_req, res) => {
     if (!isAdmin(res)) { res.status(403).json({ error: 'المشتريات للمكتب فقط.' }); return; }
     // Both terms are in piasters here: the line value is cost times quantity, and the quantity is
     // stored in thousandths of a unit, so the thousandths come back out in the same division.
-    const rows = store.all(`SELECT supplier,
-        SUM(COALESCE(unit_cost_piasters,0) * milli_qty / 1000) AS totalPiasters,
-        SUM(paid_piasters) AS paidPiasters,
-        COUNT(*) AS receipts
-      FROM purchase_receipts_v1 GROUP BY supplier ORDER BY totalPiasters DESC`) as Array<Record<string, any>>;
+    /*
+     * Both sides of a supplier's account, from the two tables that hold them.
+     *
+     * The paid amount is «paid at the counter on the receipt» plus «paid later», because a shop buys
+     * on credit and settles at the end of the month. Summing only the first would leave a supplier
+     * who has been paid in full still showing a balance — the exact number an owner acts on.
+     */
+    const rows = store.all(`SELECT p.supplier AS supplier,
+        SUM(COALESCE(p.unit_cost_piasters,0) * p.milli_qty / 1000) AS totalPiasters,
+        SUM(p.paid_piasters) AS paidPiasters,
+        (SELECT COALESCE(SUM(sp.amount_piasters),0) FROM supplier_payments_v1 sp WHERE sp.supplier=p.supplier) AS laterPiasters,
+        COUNT(*) AS receipts,
+        (SELECT MAX(sp.created_at) FROM supplier_payments_v1 sp WHERE sp.supplier=p.supplier) AS lastPaidAt
+      FROM purchase_receipts_v1 p GROUP BY p.supplier ORDER BY totalPiasters DESC`) as Array<Record<string, any>>;
     res.json({
       suppliers: rows.map(row => {
-        const total = Math.round(Number(row.totalPiasters)), paid = Number(row.paidPiasters);
+        const total = Math.round(Number(row.totalPiasters));
+        const paid = Number(row.paidPiasters) + Number(row.laterPiasters);
         return {
           supplier: String(row.supplier),
           total: total / 100,
@@ -137,9 +147,89 @@ export function createPurchasesRouter(store: Store) {
           // hand-entered row that does not balance must be visible, not hidden behind a zero.
           owed: (total - paid) / 100,
           receipts: Number(row.receipts),
+          lastPaidAt: row.lastPaidAt === null ? null : Number(row.lastPaidAt),
         };
       }),
     });
+  });
+
+  /**
+   * A payment to a supplier, against the whole account rather than one receipt.
+   *
+   * Shops settle a month's deliveries with one cheque. Forcing the payment onto a named receipt
+   * would make the office invent an allocation that does not exist, and getting it wrong would leave
+   * one invoice looking unpaid and another overpaid. The balance is computed, never stored, so the
+   * two cannot drift apart.
+   *
+   * It is refused when it exceeds what is owed: paying more than the account says is a typo, and a
+   * negative balance would quietly reduce the next supplier's debt in a total.
+   */
+  router.post('/supplier-payments', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'دفعات الموردين للمكتب فقط.' }); return; }
+    const parsed = z.object({
+      id,
+      supplier,
+      amount: money,
+      method: z.enum(['cash', 'transfer', 'cheque']).nullish(),
+      note: z.string().trim().max(500).default(''),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'راجع دفعة المورد: المورد والمبلغ.', code: 'PAYMENT_INVALID' }); return; }
+    const data = parsed.data;
+    const amount = piasters(data.amount);
+    if (amount === null || amount < 1) { res.status(400).json({ error: 'المبلغ لازم يكون أكبر من صفر، بقرشين بعد العلامة العشرية.', code: 'AMOUNT_INVALID' }); return; }
+    const actor = res.locals.user;
+    const request = JSON.stringify(data);
+    let outcome = 'ok' as 'ok' | 'replay' | 'conflict' | 'unknown_supplier' | 'overpaid';
+    let owed = 0;
+    try {
+      store.transaction(() => {
+        const previous = store.get('SELECT actor_id, request_json FROM supplier_payments_v1 WHERE id=?', data.id);
+        if (previous) {
+          outcome = String(previous.actor_id) === actor.id && String(previous.request_json ?? '') === request ? 'replay' : 'conflict';
+          return;
+        }
+        const balance = store.get(`SELECT
+            COALESCE((SELECT SUM(unit_cost_piasters * milli_qty / 1000) FROM purchase_receipts_v1 WHERE supplier=?),0)
+            - COALESCE((SELECT SUM(paid_piasters) FROM purchase_receipts_v1 WHERE supplier=?),0)
+            - COALESCE((SELECT SUM(amount_piasters) FROM supplier_payments_v1 WHERE supplier=?),0) AS owed`,
+          data.supplier, data.supplier, data.supplier) as Record<string, any> | undefined;
+        const current = Math.round(Number(balance?.owed ?? 0));
+        owed = current;
+        // A supplier with no purchases is not a supplier this system knows; paying them here would
+        // create a negative balance under a name nobody can reconcile.
+        if (!store.get('SELECT 1 FROM purchase_receipts_v1 WHERE supplier=? LIMIT 1', data.supplier)) { outcome = 'unknown_supplier'; return; }
+        if (amount > current) { outcome = 'overpaid'; return; }
+        store.run(`INSERT INTO supplier_payments_v1(id,supplier,amount_piasters,method,note,request_json,actor_id,actor_name,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?)`,
+          data.id, data.supplier, amount, data.method ?? null, data.note, request, actor.id, actor.name, Date.now());
+        store.audit(actor.id, 'warehouse.supplier_payment', { paymentId: data.id, supplier: data.supplier, amount: data.amount });
+        owed = current - amount;
+      });
+    } catch (error) {
+      const message = (error as Error).message;
+      if (message.includes('SQLITE_CONSTRAINT')) { res.status(400).json({ error: 'بيانات الدفعة غير صحيحة.', code: 'PAYMENT_INVALID' }); return; }
+      throw error;
+    }
+    if (outcome === 'conflict') { res.status(409).json({ error: 'معرّف الدفعة مستخدم لعملية مختلفة.', code: 'REQUEST_CONFLICT' }); return; }
+    if (outcome === 'unknown_supplier') { res.status(400).json({ error: 'المورد ده مالوش مشتريات مسجلة.', code: 'UNKNOWN_SUPPLIER' }); return; }
+    if (outcome === 'overpaid') {
+      res.status(409).json({ error: `المبلغ أكبر من المتبقي للمورد (${(owed / 100).toLocaleString('ar-EG')} ج.م).`, code: 'OVERPAID' });
+      return;
+    }
+    res.status(outcome === 'replay' ? 200 : 201).json({ ok: true, duplicate: outcome === 'replay', requestId: data.id, owed: owed / 100 });
+  });
+
+  /** The payment history, newest first, so an owner can reconcile a statement. */
+  router.get('/supplier-payments', (req, res) => {
+    if (!isAdmin(res)) { res.status(403).json({ error: 'دفعات الموردين للمكتب فقط.' }); return; }
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit) || 100));
+    const rows = store.all(`SELECT id, supplier, amount_piasters AS amount, method, note, actor_name AS actorName, created_at AS createdAt
+      FROM supplier_payments_v1 ORDER BY created_at DESC, rowid DESC LIMIT ?`, limit) as Array<Record<string, any>>;
+    res.json({ payments: rows.map(row => ({
+      id: String(row.id), supplier: String(row.supplier), amount: Number(row.amount) / 100,
+      method: row.method === null ? null : String(row.method), note: String(row.note ?? ''),
+      actorName: String(row.actorName), createdAt: Number(row.createdAt),
+    })) });
   });
 
   router.post('/purchases', (req, res) => {

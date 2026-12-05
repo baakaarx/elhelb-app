@@ -174,3 +174,42 @@ test('a field engineer cannot read or write purchases', async () => {
   const asRep = await client.post('/api/stock/purchases').set(rep).send({ id: randomUUID(), warehouseId: warehouse, productId: product, supplier: 'مورد', unitCost: 1, qty: 1 });
   assert.equal(asRep.status, 403);
 });
+
+test('a supplier can be paid later, and the balance follows both kinds of payment', async () => {
+  const before = (await client.get('/api/stock/suppliers').set(office)).body.suppliers.find((x: any) => x.supplier === 'شركة السماد');
+  const payment = await client.post('/api/stock/supplier-payments').set(office)
+    .send({ id: randomUUID(), supplier: 'شركة السماد', amount: before.owed - 100, method: 'transfer' });
+  assert.equal(payment.status, 201, JSON.stringify(payment.body));
+  assert.equal(payment.body.owed, 100, 'the balance is the old one minus the payment');
+  const after = (await client.get('/api/stock/suppliers').set(office)).body.suppliers.find((x: any) => x.supplier === 'شركة السماد');
+  assert.equal(after.owed, 100, 'the list reports what is actually left');
+  assert.ok(after.lastPaidAt > 0, 'and when the last payment was made');
+  const history = (await client.get('/api/stock/supplier-payments').set(office)).body.payments;
+  assert.equal(history[0].amount, before.owed - 100);
+  assert.equal(history[0].method, 'transfer');
+});
+
+test('paying a supplier more than is owed is refused, so a balance cannot go negative', async () => {
+  const before = (await client.get('/api/stock/suppliers').set(office)).body.suppliers.find((x: any) => x.supplier === 'شركة السماد');
+  const response = await client.post('/api/stock/supplier-payments').set(office)
+    .send({ id: randomUUID(), supplier: 'شركة السماد', amount: before.owed + 1 });
+  assert.equal(response.status, 409);
+  assert.equal(response.body.code, 'OVERPAID');
+});
+
+test('a supplier nobody ever bought from is not a supplier', async () => {
+  const response = await client.post('/api/stock/supplier-payments').set(office)
+    .send({ id: randomUUID(), supplier: 'مورد وهمي', amount: 10 });
+  assert.equal(response.status, 400);
+  assert.equal(response.body.code, 'UNKNOWN_SUPPLIER');
+});
+
+test('replaying a supplier payment does not pay twice', async () => {
+  const before = (await client.get('/api/stock/suppliers').set(office)).body.suppliers.find((x: any) => x.supplier === 'شركة السماد');
+  const body = { id: randomUUID(), supplier: 'شركة السماد', amount: before.owed };
+  assert.equal((await client.post('/api/stock/supplier-payments').set(office).send(body)).status, 201);
+  const again = await client.post('/api/stock/supplier-payments').set(office).send(body);
+  assert.equal(again.status, 200);
+  assert.equal(again.body.duplicate, true);
+  assert.equal(again.body.owed, 0, 'the second request moved nothing');
+});

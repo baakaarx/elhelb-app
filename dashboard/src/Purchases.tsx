@@ -23,7 +23,7 @@ type Purchase = {
   note: string; createdAt: number; warehouseId: string; warehouseName: string; productId: string; productName: string;
   unit: string; unitSize: string; actorName: string;
 };
-type Supplier = { supplier: string; total: number; paid: number; owed: number; receipts: number };
+type Supplier = { supplier: string; total: number; paid: number; owed: number; receipts: number; lastPaidAt: number | null };
 type ProfitRow = {
   productId: string; productName: string; unit: string; unitSize: string; qty: number; revenue: number;
   cost: number | null; grossProfit: number; unpricedRevenue: number;
@@ -58,12 +58,17 @@ export default function Purchases({ timezone }: { timezone?: string }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [profit, setProfit] = useState<Profit | null>(null);
+  const [paySupplier, setPaySupplier] = useState('');
+  const [payAmount, setPayAmount] = useState('');
+  const [payMethod, setPayMethod] = useState<'cash' | 'transfer' | 'cheque'>('cash');
+  const [payNote, setPayNote] = useState('');
   const [from, setFrom] = useState(monthStart());
   const [to, setTo] = useState(today());
   const [profitError, setProfitError] = useState('');
   // The request id of the purchase being saved. Held across a failed send so a retry after a lost
   // response is the *same* purchase, not a second one — the rule the whole system lives by.
   const requestId = useRef('');
+  const paymentId = useRef('');
 
   const loadWarehouses = useCallback(async () => {
     const result = await api<{ warehouses: Warehouse[] }>('/api/warehouse/warehouses');
@@ -132,6 +137,34 @@ export default function Purchases({ timezone }: { timezone?: string }) {
         const refreshed = await api<{ stock: Stock[] }>(`/api/warehouse/stock?warehouseId=${encodeURIComponent(warehouseId)}`);
         setStock(refreshed.stock.filter(item => item.qty !== null));
       }
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  /**
+   * Paying a supplier later, against the whole account.
+   *
+   * A month of deliveries is settled with one cheque; the balance is computed by the server from the
+   * purchases and every payment, so this screen never has to decide which invoice a payment belongs
+   * to — and cannot get that allocation wrong.
+   */
+  async function paySupplierNow(event: React.FormEvent) {
+    event.preventDefault();
+    setError(''); setMessage('');
+    const amount = parseNumber(payAmount);
+    const row = suppliers.find(x => x.supplier === paySupplier);
+    if (!row || !Number.isFinite(amount) || amount <= 0) { setError('اختار المورد واكتب مبلغًا صحيحًا.'); return; }
+    if (amount > row.owed) { setError(`المبلغ أكبر من المتبقي (${money(row.owed)}).`); return; }
+    setBusy(true);
+    paymentId.current ||= crypto.randomUUID();
+    try {
+      const result = await post<{ ok: boolean; duplicate: boolean; owed: number }>('/api/stock/supplier-payments', {
+        id: paymentId.current, supplier: paySupplier, amount, method: payMethod, note: payNote.trim(),
+      });
+      paymentId.current = '';
+      setPayAmount(''); setPayNote('');
+      setMessage(result.duplicate ? 'الدفعة دي كانت اتسجلت بالفعل.' : `اتسجلت الدفعة. المتبقي للمورد ${money(result.owed)}.`);
+      await loadList();
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
@@ -210,7 +243,7 @@ export default function Purchases({ timezone }: { timezone?: string }) {
         {suppliers.length === 0 ? <p className="muted">مفيش مشتريات مسجلة لسه.</p> : (
           <div className="kpi-table-wrap">
             <table className="kpi-table">
-              <thead><tr><th>المورد</th><th>إجمالي المشتريات</th><th>المدفوع</th><th>المتبقي عليه</th><th>عدد الفواتير</th></tr></thead>
+              <thead><tr><th>المورد</th><th>إجمالي المشتريات</th><th>المدفوع</th><th>المتبقي عليه</th><th>عدد الفواتير</th><th>آخر دفعة</th></tr></thead>
               <tbody>{suppliers.map(row => (
                 <tr key={row.supplier}>
                   <td>{row.supplier}</td>
@@ -218,12 +251,40 @@ export default function Purchases({ timezone }: { timezone?: string }) {
                   <td>{money(row.paid)}</td>
                   <td>{row.owed > 0 ? money(row.owed) : row.owed === 0 ? 'مسدد' : `دفعة زيادة ${money(-row.owed)}`}</td>
                   <td>{row.receipts}</td>
+                  <td>{row.lastPaidAt ? dateTimeText(row.lastPaidAt, timezone) : <span className="muted">—</span>}</td>
                 </tr>
               ))}</tbody>
             </table>
           </div>
         )}
-        <p className="muted small">المتبقي = قيمة المشتريات ناقص اللي اتدفع عليها. الأرقام دي عن اللي اشتريته، مش عن كل تاريخ المورد معاك.</p>
+        <p className="muted small">المتبقي = قيمة المشتريات ناقص اللي اتدفع عليها في الفاتورة أو بعدها. الأرقام دي عن اللي اشتريته، مش عن كل تاريخ المورد معاك.</p>
+        {suppliers.length > 0 && (
+          <form className="work-form" onSubmit={paySupplierNow} style={{ marginTop: 12 }}>
+            <label className="field"><span>المورد</span>
+              <select value={paySupplier} onChange={e => { setPaySupplier(e.target.value); setPayAmount(''); }}>
+                <option value="">اختار المورد</option>
+                {suppliers.filter(x => x.owed > 0).map(x => (
+                  <option key={x.supplier} value={x.supplier}>{x.supplier} · متبقي {money(x.owed)}</option>
+                ))}
+              </select>
+            </label>
+            <label className="field"><span>المبلغ (ج.م)</span>
+              <input value={payAmount} onChange={e => setPayAmount(e.target.value)} inputMode="decimal" placeholder="المبلغ المدفوع" />
+            </label>
+            <label className="field"><span>طريقة الدفع</span>
+              <select value={payMethod} onChange={e => setPayMethod(e.target.value as typeof payMethod)}>
+                <option value="cash">نقدي</option>
+                <option value="transfer">تحويل</option>
+                <option value="cheque">شيك</option>
+              </select>
+            </label>
+            <label className="field"><span>ملاحظة</span>
+              <input value={payNote} onChange={e => setPayNote(e.target.value)} maxLength={500} placeholder="اختياري" />
+            </label>
+            <button className="btn primary" disabled={busy || !paySupplier || !payAmount}>تسجيل دفعة للمورد</button>
+          </form>
+        )}
+        {suppliers.some(x => x.owed > 0) && <p className="muted small">الدفعة بتتسجل على حساب المورد كله، مش على فاتورة بعينها — الباقي بيتحسب من المشتريات ناقص كل الدفعات.</p>}
       </div>
 
       <div className="panel">
