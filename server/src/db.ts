@@ -764,6 +764,15 @@ export class Store {
         UNIQUE(shift_id)
       );
       CREATE INDEX IF NOT EXISTS mock_location_events_time ON mock_location_events(created_at);
+      -- How much field work a phone is holding that the office cannot see. Written by the presence
+      -- call the app already makes, read by the team card. Counts only: the payloads stay on the
+      -- device, where the person who owns them can review them.
+      CREATE TABLE IF NOT EXISTS outbox_status_v1 (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        pending INTEGER NOT NULL CHECK(pending >= 0),
+        rejected INTEGER NOT NULL CHECK(rejected >= 0),
+        reported_at INTEGER NOT NULL
+      );
     `);
     // The product no longer ships simulated engineers. Deleting the marker without deleting
     // the rows would have left fake people inside a live account, so the rows go first.

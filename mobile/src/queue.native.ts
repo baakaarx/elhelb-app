@@ -75,6 +75,7 @@ export async function createQueue(): Promise<Outbox> {
     async remove(key: string) { db.runSync('DELETE FROM outbox WHERE key=?', key); },
     async bump(key: string) { db.runSync('UPDATE outbox SET attempts=attempts+1 WHERE key=?', key); },
     async reject(key: string) { db.runSync('UPDATE outbox SET rejected=1 WHERE key=?', key); },
+    async replacePayload(key: string, payload: unknown) { db.runSync('UPDATE outbox SET payload=? WHERE key=?', JSON.stringify(payload), key); },
     async unreject(key: string) { db.runSync('UPDATE outbox SET rejected=0 WHERE key=?', key); },
     async count(kind?: OutboxKind) {
       if (kind) return db.getFirstSync<{ c: number }>('SELECT COUNT(*) AS c FROM outbox WHERE kind=?', kind)?.c ?? 0;

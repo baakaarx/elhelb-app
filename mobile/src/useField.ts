@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift } from './api';
-import { sendOrderWithOutbox, sendVisitWithOutbox, sendCheckoutWithOutbox, flushOutbox, outboxOwnerStatus, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
+import { sendOrderWithOutbox, sendVisitWithOutbox, sendCheckoutWithOutbox, flushOutbox, outboxOwnerStatus, outboxCounts, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
 import { hasBackgroundPermission, hasForegroundPermission, isBackgroundTracking, requestPermissions, startTracking, stopTracking, randomUUID } from './tracking';
 import { captureOnce, locationIssueMessage } from './location';
 import { confirmShiftState, requireOwnedShift } from './shiftReconciliation';
@@ -157,7 +157,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       && getSessionGeneration() === generation && refreshRequestRef.current === request;
     try {
       const [state, nextSummary, nextVisits] = await Promise.all([
-        shiftState(),
+        shiftState(await outboxCounts(user.id)),
         mySummary(),
         myVisits(),
       ]);

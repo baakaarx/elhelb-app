@@ -215,7 +215,16 @@ export async function logout(): Promise<void> {
     signal,
   }), 5_000).catch(() => undefined);
 }
-export const shiftState = () => get<ShiftResponse>('/api/me/shift?snapshot=0');
+/**
+ * The poll the app makes every fifteen seconds while it is open.
+ *
+ * The counts travel with it — `pending` and `rejected` items in the device outbox — because an
+ * order or a visit the server refused otherwise sits on the phone with nothing on the office side
+ * showing that it exists. See `recordOutbox` on the server; a build that sends nothing is read as
+ * «unknown», not as «all clear».
+ */
+export const shiftState = (outbox?: { pending: number; rejected: number }) => get<ShiftResponse>(
+  `/api/me/shift?snapshot=0${outbox ? `&pending=${outbox.pending}&rejected=${outbox.rejected}` : ''}`);
 export async function startShift(consentVersion: string, location: { lat: number; lng: number; accuracy: number | null }, deviceId: string, deviceName?: string) {
   return post<{ shift: Shift }>('/api/shifts/start', { consentVersion, location, deviceId, deviceName });
 }

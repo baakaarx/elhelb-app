@@ -92,6 +92,7 @@ export async function createQueue(): Promise<Outbox> {
     async remove(key: string) { await mutate(() => write(read().filter(item => item.key !== key))); },
     async bump(key: string) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, attempts: item.attempts + 1 } : item)))); },
     async reject(key: string) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, rejected: true } : item)))); },
+    async replacePayload(key: string, payload: unknown) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, payload: JSON.stringify(payload) } : item)))); },
     async unreject(key: string) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, rejected: false } : item)))); },
     async count(kind?: OutboxKind) { return kind ? read().filter(item => item.kind === kind).length : read().length; },
     async clear() { await mutate(() => { read(); write([]); }); },

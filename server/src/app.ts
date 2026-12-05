@@ -518,7 +518,52 @@ export function createApp(overrides: Partial<Config> = {}) {
         silenceMinutes: location ? Math.max(0, Math.round((Date.now() - Number(location.recorded_at)) / 60000)) : null,
         battery: battery?.percent ?? null,
       },
+      /*
+       * What this phone is still holding. `null` means «this build does not report it» — an old
+       * app, or a phone that has not called presence since the update — and is deliberately not
+       * `0`, which would read as «everything is delivered» on a phone that never said so.
+       */
+      outbox: outboxStatus(user.id),
     };
+  }
+  /*
+   * A phone can hold field work the office cannot see.
+   *
+   * An order or a check-in the server refused — or one still waiting to be retried — sits in the
+   * device outbox with a counter the office had no way to read. From the office everything looked
+   * delivered: the customer's balance matched, the visit was closed, nothing was pending. The
+   * engineer's phone disagreed, and nobody could tell until the month was reconciled.
+   *
+   * The phone reports the counts on a call it already makes every fifteen seconds while the app is
+   * open (`/api/me/shift`), and the office sees them on the team card. Only counts cross the wire —
+   * no payload, no customer name — and a phone that predates this field reports nothing, which the
+   * office reads as «unknown», never as «all clear».
+   */
+  const outboxReport = z.object({
+    pending: z.number().int().min(0).max(100000),
+    rejected: z.number().int().min(0).max(100000),
+  }).strict();
+  /**
+   * Reads the outbox counts from `?pending=` and `?rejected=`.
+   *
+   * Query parameters, not a body, because the call that carries them is a GET the app polls; a GET
+   * with a body is not something every proxy forwards. Returns false only when a count was sent and
+   * is not a small non-negative integer — a phone that sends neither is simply an old build.
+   */
+  function recordOutbox(userId: string, query: Record<string, unknown>): boolean {
+    const raw = query?.pending === undefined && query?.rejected === undefined
+      ? undefined : { pending: query.pending, rejected: query.rejected };
+    if (raw === undefined) return true;
+    const parsed = outboxReport.safeParse({ pending: Number(raw.pending), rejected: Number(raw.rejected ?? 0) });
+    if (!parsed.success) return false;
+    store.run('INSERT INTO outbox_status_v1(user_id, pending, rejected, reported_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET pending=excluded.pending, rejected=excluded.rejected, reported_at=excluded.reported_at',
+      userId, parsed.data.pending, parsed.data.rejected, Date.now());
+    return true;
+  }
+  function outboxStatus(userId: string) {
+    const row = store.get('SELECT pending, rejected, reported_at FROM outbox_status_v1 WHERE user_id=?', userId);
+    if (!row) return null;
+    return { pending: Number(row.pending), rejected: Number(row.rejected), reportedAt: Number(row.reported_at) };
   }
   function overview() {
     // `id<>?` and not `active=1`: the live map is built from this list, and an engineer who was
@@ -1203,6 +1248,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     // at most once per 20 s so a chatty client cannot turn every poll into a write.
     const seenAt = Date.now();
     if (seenAt - Number(res.locals.user.last_seen || 0) > 20000) store.run('UPDATE users SET last_seen=? WHERE id=?', seenAt, res.locals.user.id);
+    // What the phone is still holding rides the same poll: an old app sends no `outbox` and is left
+    // alone, and a malformed one is ignored rather than failing the poll the app depends on.
+    recordOutbox(res.locals.user.id, req.query as Record<string, unknown>);
     const shift = store.get('SELECT * FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', res.locals.user.id);
     // The engineer app polls this every fifteen seconds and only reads `shift`, so it asks for
     // `?snapshot=0`; the snapshot walks the whole day's fixes and is kept for API consumers.
@@ -1352,8 +1400,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (state.result === 'stopped') broadcast();
     res.json(shiftId ? { ok: true, shiftId, duplicate: state.result === 'duplicate' } : { ok: true });
   });
-  app.post('/api/presence', repOnly, (_req, res) => {
+  app.post('/api/presence', repOnly, (req, res) => {
     store.run('UPDATE users SET last_seen=? WHERE id=?', Date.now(), res.locals.user.id);
+    if (!recordOutbox(res.locals.user.id, req.query as Record<string, unknown>)) { res.status(400).json({ error: 'بيانات غير صالحة.' }); return; }
     broadcast();
     res.json({ ok: true });
   });

@@ -20,7 +20,7 @@ export interface OutboxReplayResult { sent: number; notice?: string }
 /** Replay the non-GPS actions while preserving the check-in → check-out dependency. */
 export async function replayOutboxActions(
   items: OutboxItem[],
-  queue: Pick<Outbox, 'remove' | 'bump' | 'reject' | 'unreject'>,
+  queue: Pick<Outbox, 'remove' | 'bump' | 'reject' | 'unreject' | 'replacePayload'>,
   send: OutboxSenders,
   options: { retryRejected?: boolean; backoff?: ReplayBackoff; owner?: string } = {},
 ): Promise<OutboxReplayResult> {
@@ -29,6 +29,16 @@ export async function replayOutboxActions(
   // Pre-populate before replay: device clock changes can put a dependent action before its
   // check-in in createdAt order. Only release the dependency after the check-in is confirmed.
   const checkInsToRetry = new Set<string>();
+  /*
+   * Check-ins the server refused with a 4xx. They are distinguished from check-ins still waiting
+   * for a retry because the two need opposite treatment: a waiting one must hold its dependent
+   * order back, and a refused one can never satisfy it, so holding the order back is a deadlock.
+   */
+  const refusedCheckIns = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== 'visit-checkin' || !item.rejected) continue;
+    try { const value = JSON.parse(item.payload); if (typeof value?.id === 'string') refusedCheckIns.add(value.id); } catch { /* unreadable rows stay blocked */ }
+  }
   for (const item of items) if (item.kind === 'visit-checkin') {
     try { const value = JSON.parse(item.payload); if (typeof value?.id === 'string' && value.id.trim()) checkInsToRetry.add(value.id); } catch { /* handled below */ }
   }
@@ -69,8 +79,29 @@ export async function replayOutboxActions(
     }
     if (item.kind === 'order') {
       const order = payload as QueuedOrder;
-      // An order linked to an offline visit must wait for the visit to reach the server first.
-      if (order.visitId && (unknownCheckIn || checkInsToRetry.has(order.visitId))) continue;
+      /*
+       * An order linked to an offline visit waits for that visit to reach the server — but only
+       * while the visit can still arrive.
+       *
+       * A check-in the server refused permanently (4xx — the customer was moved to another engineer,
+       * the shift was closed on the office's side) will never be accepted, so its id never leaves
+       * `checkInsToRetry`. The order behind it was then blocked on every pass, forever: the sale was
+       * stuck on a phone with nothing on screen saying so. An order is the document that carries
+       * money; it has to reach the office even when the visit it was recorded under cannot.
+       *
+       * So the link is dropped and the order is sent without it. `visitId` only tells the office
+       * which stop the sale belongs to; the customer, the lines and the amount are in the payload and
+       * are unaffected. The queue is rewritten, not just the in-memory copy, so a later pass does not
+       * resurrect the dependency.
+       */
+      if (order.visitId && (unknownCheckIn || checkInsToRetry.has(order.visitId))) {
+        const visitRefused = refusedCheckIns.has(order.visitId);
+        if (!visitRefused) continue;
+        const detached = { ...order, visitId: null };
+        await queue.replacePayload(item.key, detached);
+        payload = detached;
+        notice ||= 'زيارة اتقفلت عند المكتب قبل ما توصل، والطلبية المرتبطة بيها اتبعتت من غيرها. راجعها مع المكتب لو محتاج تربطها بزيارة تانية.';
+      }
     }
 
     if (!options.retryRejected && options.owner && options.backoff && !options.backoff.canAttempt(options.owner, item)) {
@@ -110,6 +141,9 @@ export async function replayOutboxActions(
       }
       if (status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429) {
         if (options.owner) options.backoff?.clear(options.owner, item);
+        // Recorded before the rejection is written, so an order later in this same pass already
+        // sees that its visit is not coming and can go out without it.
+        if (item.kind === 'visit-checkin') refusedCheckIns.add((payload as QueuedCheckIn).id);
         await queue.reject(item.key);
         const detail = error instanceof Error ? error.message : `HTTP ${status}`;
         notice ||= `السيرفر لم يقبل بيانات محفوظة: ${detail} — البيانات ما زالت على الهاتف. راجعها، ثم أعد المحاولة يدويًا.`;

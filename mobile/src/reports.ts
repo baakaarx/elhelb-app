@@ -84,6 +84,32 @@ export async function outboxOwnerStatus(userId: string | null): Promise<{ blocke
   return ownership.allowed ? { blockedByOwner: false } : { blockedByOwner: true, notice: ownership.notice };
 }
 
+/**
+ * What this phone is still holding, for the office to see.
+ *
+ * `rejected` counts rows the server refused permanently: they will not be retried on their own and
+ * somebody has to look at them. `pending` counts the rest. GPS points are excluded — there can be
+ * thousands of them and they are the normal state of a phone that has been out of coverage, so
+ * counting them would make every offline hour look like an incident.
+ */
+export async function outboxCounts(userId: string | null): Promise<{ pending: number; rejected: number }> {
+  try {
+    const queue = await outbox();
+    const snapshot = await queue.snapshot(await getOutboxOwner(), 0, true);
+    // Another account's rows are not this engineer's to report.
+    if (!outboxOwnership(snapshot.owner, userId, snapshot.count).allowed) return { pending: 0, rejected: 0 };
+    let pending = 0, rejected = 0;
+    for (const item of snapshot.items) {
+      if (item.kind === 'location') continue;
+      if (item.rejected) rejected += 1; else pending += 1;
+    }
+    return { pending, rejected };
+  } catch {
+    // Never let a storage problem break the poll the app depends on; the office reads «unknown».
+    return { pending: 0, rejected: 0 };
+  }
+}
+
 /** Local visits remain actionable until their start and result have reached the server. */
 export async function queuedVisitState(userId: string): Promise<{ starts: Array<VisitInput & {recordedAt:number}>; finished: string[] }> {
   const queue = await outbox();
