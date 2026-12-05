@@ -53,8 +53,21 @@ test('رد زيارات الحساب القديم لا يظهر في الحسا�
 
 test('انتهاء الجلسة الحالية فعلًا ما زال يعيد المهندس لشاشة الدخول',async({page})=>{
   await page.setViewportSize({width:420,height:850});await page.goto(`${E2E_API}/app/`);await login(page,E2E_REPS[0].email);
+  /*
+   * Reload, and do not click anything.
+   *
+   * The behaviour under test is the reaction to a 401, and the app produces that poll by itself on
+   * boot and on every refresh. The tab click this test used to make was never the subject: it was
+   * there to provoke a poll. It also made the test depend on the tab being mounted and stable at the
+   * moment of the click, which is precisely what the redirect takes away — Playwright then retried
+   * against a detached node for 45 seconds and failed a screen that had already done the right thing.
+   *
+   * After a reload the app boots, reads its token, polls, and gets the 401 from the armed route.
+   * Nothing is clicked while being torn down, so a red run here means the session handling is
+   * broken rather than that the test lost a race with it.
+   */
   await page.route('**/api/me/shift?*',route=>route.fulfill({status:401,contentType:'application/json',body:JSON.stringify({error:'انتهت الجلسة'})}));
-  await page.getByRole('tab',{name:'الزيارات'}).click();
-  await expect(page.getByPlaceholder('rep@company.com')).toBeVisible();
+  await page.reload();
+  await expect(page.getByPlaceholder('rep@company.com')).toBeVisible({timeout:30_000});
   expect(await page.evaluate(()=>localStorage.getItem('mandoub_token'))).toBeNull();
 });
