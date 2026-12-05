@@ -290,3 +290,76 @@ test('goods returned to a supplier reduce what is owed, instead of leaving the w
   assert.equal(after.owed, before.owed - credit, 'and it reduces the balance by exactly that');
   assert.equal((await client.get('/api/stock/suppliers').set(office)).body.suppliers[0].unpricedReturns, 0);
 });
+
+test('cancelling a purchase takes its cost back out of the average, in the scale the column uses', async () => {
+  /*
+   * The quiet version of «the goods came back but the price stayed»: the shelf loses the delivery
+   * and every later invoice is costed at a number that includes goods the office said never arrived.
+   * Nothing looks broken — the margin is just wrong, forever, by an amount nobody can point at.
+   *
+   * The scale is the part that is easy to get wrong: the column holds *thousandths of a piaster per
+   * unit*, so a recomputation that stops one division early is off by a thousand and still looks
+   * like a plausible large number.
+   */
+  const stamp = Date.now();
+  const item = (await client.post('/api/warehouse/products').set(office).send({ name: `صنف إلغاء ${stamp}`, category: 'other', unit: 'كيس' })).body.product.id;
+  const place = (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن إلغاء ${stamp}` })).body.warehouse.id;
+  // An opening balance of zero: the shelf exists, and every unit on it after this point has a known
+  // cost. A non-zero opening would be weighted too — see the test after this one for that rule.
+  await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: item, toWarehouseId: place, qty: 0 });
+
+  // 100 at 100, then 100 at 300 → average 200.
+  const first = randomUUID(), second = randomUUID();
+  assert.equal((await client.post('/api/stock/purchases').set(office).send({ id: first, warehouseId: place, productId: item, supplier: 'مورد', unitCost: 100, qty: 100 })).status, 201);
+  assert.equal((await client.post('/api/stock/purchases').set(office).send({ id: second, warehouseId: place, productId: item, supplier: 'مورد', unitCost: 300, qty: 100 })).status, 201);
+  assert.equal(averageOf(item), 200 * 100 * 1000, 'two equal lots at 100 and 300 average 200');
+
+  // Cancel the expensive one: what is left is a single delivery at 100, so that is the cost again.
+  const cancelled = await client.post(`/api/stock/purchases/${second}/cancel`).set(office).send({ reason: 'الفاتورة اتلغت عند المورد' });
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+  assert.equal(averageOf(item), 100 * 100 * 1000, 'the average fell back to the delivery that is still real, in milli-piasters');
+
+  // And an invoice sold now is costed at that, not at the cancelled price.
+  const customer = (await client.post('/api/customers').set(office).send({ name: `عميل إلغاء ${stamp}`, phone: '01000000003', governorate: 'الاسكندرية', district: 'المنتزه', village: 'x' })).body.customer.id;
+  const saleId = randomUUID();
+  assert.equal((await client.post('/api/sales').set(office).send({ id: saleId, customerId: customer, warehouseId: place, lines: [{ productId: item, qty: 5, price: 200 }], paid: 0 })).status, 201);
+  assert.equal(Number(instance.store.get('SELECT unit_cost_milli_piasters AS c FROM office_sale_line_costs_v1 WHERE sale_id=?', saleId)!.c),
+    100 * 100 * 1000, 'the sale carries the surviving cost, not the cancelled one');
+});
+
+test('cancelling the only purchase leaves the item unpriced instead of at zero', async () => {
+  // Zero would mean «these goods cost nothing» and would print a 100% margin on them. Null is the
+  // truth: nobody can say what they cost any more, and the profit report already knows how to say so.
+  const stamp = Date.now();
+  const item = (await client.post('/api/warehouse/products').set(office).send({ name: `صنف وحيد ${stamp}`, category: 'other', unit: 'كيس' })).body.product.id;
+  const place = (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن وحيد ${stamp}` })).body.warehouse.id;
+  await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: item, toWarehouseId: place, qty: 50 });
+  const id = randomUUID();
+  assert.equal((await client.post('/api/stock/purchases').set(office).send({ id, warehouseId: place, productId: item, supplier: 'مورد', unitCost: 400, qty: 20 })).status, 201);
+  assert.equal(averageOf(item), 400 * 100 * 1000);
+  assert.equal((await client.post(`/api/stock/purchases/${id}/cancel`).set(office).send({ reason: 'غلط في التسجيل' })).status, 200);
+  assert.equal(instance.store.get('SELECT avg_cost_milli_piasters AS c FROM products WHERE id=?', item)!.c, null,
+    'no purchase left means unpriced, not free');
+});
+
+test('an opening balance with no known cost is carried at the first delivery price, and that is deliberate', async () => {
+  /*
+   * The shelf can hold stock that arrived before the office started recording purchases. Its cost is
+   * unknown, and the arithmetic has to put *some* number on it or every margin that touches it is
+   * unusable. The convention chosen: the first priced delivery sets the cost for what was already
+   * there.
+   *
+   * It is a convention, not a measurement, so it is pinned here — a change to it would silently
+   * restate the cost of every unit in every warehouse, and nothing else in the suite would notice.
+   */
+  const stamp = Date.now();
+  const item = (await client.post('/api/warehouse/products').set(office).send({ name: `صنف افتتاحي ${stamp}`, category: 'other', unit: 'كيس' })).body.product.id;
+  const place = (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن افتتاحي ${stamp}` })).body.warehouse.id;
+  await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: item, toWarehouseId: place, qty: 100 });
+  assert.equal(instance.store.get('SELECT avg_cost_milli_piasters AS c FROM products WHERE id=?', item)!.c, null,
+    'an opening balance alone is unpriced: nobody said what it cost');
+  // 100 unknown-cost units, then 10 at 500. All 110 are now carried at 500.
+  assert.equal((await client.post('/api/stock/purchases').set(office).send({ id: randomUUID(), warehouseId: place, productId: item, supplier: 'مورد', unitCost: 500, qty: 10 })).status, 201);
+  assert.equal(averageOf(item), 500 * 100 * 1000,
+    'the first priced delivery prices the opening balance too — a convention, not a measurement');
+});

@@ -80,6 +80,31 @@ export function createPurchasesRouter(store: Store) {
     const total = onHandMilli + addedMilli;
     return Math.round((current * onHandMilli + unitCostMilli * addedMilli) / total);
   };
+  /**
+   * The weighted average of the receipts that still count, or null when none do.
+   *
+   * Used after a cancellation, where «subtract the cancelled delivery from the running average» would
+   * have to divide by a quantity that is no longer the one the average was built on. Recomputing from
+   * the surviving receipts is the only answer that is true rather than approximately true — and the
+   * running average exists precisely to be that number.
+   *
+   * `excludeId` is folded in rather than written twice so the caller cannot forget it.
+   */
+  const recomputeAverage = (productId: string, excludeId?: string) => {
+    const row = store.get(`SELECT SUM(unit_cost_piasters * milli_qty) AS weighted, SUM(milli_qty) AS qty
+      FROM purchase_receipts_v1 WHERE product_id=? AND id<>?`, productId, excludeId ?? '') as Record<string, any> | undefined;
+    const qty = Number(row?.qty ?? 0);
+    if (!row || qty <= 0) return null;
+    /*
+     * Three scales meet here, and getting one of them wrong is a silent 1000x error in every margin.
+     *
+     * `unit_cost_piasters` is whole piasters per unit. `milli_qty` is thousandths of a unit. Their
+     * product divided by the quantity gives **piasters per unit** — but the column stores
+     * **thousandths of a piaster per unit**, the same scale `purchases.ts` writes on a delivery. The
+     * ×1000 is that difference, and `nextAverage` above produces the same scale from the other side.
+     */
+    return Math.round(Number(row.weighted) / qty * 1000);
+  };
 
   /**
    * «المصروفات»: what the shop spent that was not stock.
@@ -456,6 +481,15 @@ export function createPurchasesRouter(store: Store) {
           Number(purchase.milli_qty), String(purchase.warehouse_id), String(purchase.product_id), Number(purchase.milli_qty));
         if (!Number((result as any)?.changes)) { outcome = 'sold'; return; }
         store.run('INSERT INTO cancelled_purchases_v1(id,actor_id,created_at) VALUES(?,?,?)', purchaseId, actor.id, Date.now());
+        /*
+         * The average the goods were carried at has to move too.
+         *
+         * Taking the quantity off the shelf and leaving the cost behind is the quiet version of the
+         * bug: every later invoice would be costed at a price that includes a delivery the shop has
+         * said never happened, and the margin would be understated with no visible cause.
+         */
+        store.run('UPDATE products SET avg_cost_milli_piasters=? WHERE id=?',
+          recomputeAverage(String(purchase.product_id), purchaseId), String(purchase.product_id));
         store.audit(actor.id, 'warehouse.purchase_cancelled', { purchaseId, reason: parsed.data.reason });
       });
     } catch (error) {
