@@ -58,7 +58,9 @@ test('the engineer app is told the threshold the server will alert on', async ()
     const summary = await client.get('/api/me/summary').set('Authorization', `Bearer ${login.body.token}`);
     assert.equal(summary.status, 200, JSON.stringify(summary.body));
     assert.equal(summary.body.idleReasonMinutes, 45);
-    const health = await client.get('/api/health');
+    // Signed in: the value is configuration, and an anonymous caller no longer gets it. Ops read it
+    // with a manager session, which is what the deployment check does.
+    const health = await client.get('/api/health').set('Authorization', `Bearer ${admin.body.token}`);
     assert.equal(health.body.idleReasonMinutes, 45, 'ops can read the live value');
   } finally {
     await instance.close();

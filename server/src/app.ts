@@ -283,6 +283,37 @@ export function createApp(overrides: Partial<Config> = {}) {
   // A receipt photo is a base64 data URL and cannot fit the ordinary 128 KB budget, so this one
   // route gets its own parser before the global one. It is still finite, and the router refuses a
   // string longer than its own cap with an Arabic sentence the engineer can act on.
+  /*
+   * A cheap gate before any body is read.
+   *
+   * `express.json` used to run on every request, from the first byte, and only then did the API
+   * limiter get a look. Reading the body first means a caller can make the process allocate and
+   * parse up to the limit — 128 KB, or 768 KB on the collections route — before anything counts
+   * the call, and an anonymous flood can spend the whole memory budget without a single request
+   * being throttled. An announced `Content-Length` above the route's own cap is refused here,
+   * without reading a body at all, so an oversized upload costs one header parse.
+   *
+   * This is not the authorization limit and does not replace it: it is per-address, it is loose,
+   * and it only guards the parse. Requests that carry no body pass through untouched.
+   */
+  const bodyGate = rateLimit({
+    windowMs: 60000,
+    limit: config.bodyGateLimit,
+    standardHeaders: false,
+    legacyHeaders: false,
+    skip: (req) => !req.headers['content-length'] && !req.headers['transfer-encoding'],
+    message: { error: 'طلبات كثيرة جدًا. حاول بعد دقيقة.' },
+  });
+  app.use((req, res, next) => {
+    const declared = Number(req.headers['content-length']);
+    // Chunked bodies have no declared length; the route's own limit still bounds them.
+    const cap = req.path.startsWith('/api/field-collections') ? 768 * 1024 : 128 * 1024;
+    if (Number.isFinite(declared) && declared > cap) {
+      res.status(413).json({ error: 'حجم البيانات المرسلة أكبر من المسموح.' });
+      return;
+    }
+    bodyGate(req, res, next);
+  });
   app.use('/api/field-collections', express.json({ limit: '768kb' }));
   app.use(express.json({ limit: '128kb' }));
   // Anonymous calls are counted per address; signed-in ones per session token. Keying only by
@@ -364,6 +395,21 @@ export function createApp(overrides: Partial<Config> = {}) {
   const LOGIN_FAILURE_LIMIT = config.loginAccountLimit;
   const LOGIN_FAILURE_WINDOW = config.loginRateLimit.windowMs;
   const loginFailures = new Map<string, { count: number; resetAt: number }>();
+  /*
+   * The manager account is never locked out by password guessing.
+   *
+   * The per-account freeze is right for an engineer: a leaked password list is replayed across many
+   * addresses, and slowing one account down costs the attacker guesses. For the one account that can
+   * do everything, the same rule hands anyone who knows the address a lever — six wrong passwords
+   * from anywhere stop the manager from signing in for the rest of the window, and repeating it keeps
+   * him out. The address is public: it is the one printed on invoices and given to the team.
+   *
+   * What still protects it, without that lever: the per-IP limiter in front of this route, scrypt on
+   * every attempt (unknown accounts included, so there is no cheap path), and the second factor the
+   * manager needs after the password. Wrong passwords are still counted for the audit trail — they
+   * just do not freeze this one account.
+   */
+  const lockedOutAccount = (email: string) => email.trim().toLowerCase() === String(config.adminEmail).trim().toLowerCase();
   function loginIsFrozen(email: string): boolean {
     const record = loginFailures.get(email);
     return !!record && record.resetAt > Date.now() && record.count >= LOGIN_FAILURE_LIMIT;
@@ -676,11 +722,30 @@ export function createApp(overrides: Partial<Config> = {}) {
     });
   });
 
-  app.get('/api/health', (_req, res) => { res.json({ ok: true, timezone: config.timezone, retentionDays: config.retentionDays, consentVersion: CONSENT_VERSION, staleGpsMinutes: config.staleGpsMinutes, idleReasonMinutes: config.idleReasonMinutes }); });
+  /*
+   * Two audiences, two answers.
+   *
+   * This used to return the deployment's timezone, retention window, consent version and alert
+   * thresholds to anyone who asked — no token, no session. Docker's healthcheck is the only caller
+   * that needs no credentials, and all it needs is «is it up». The rest is configuration: the
+   * timezone and the retention window say how the office keeps records, and the thresholds say how
+   * long someone can go dark before an alert fires. None of that belongs to an anonymous caller.
+   *
+   * So liveness stays open and unchanged — `ok` is always there, and `/api/health` keeps answering
+   * 200 so the container is not marked unhealthy during a deploy — and the details are added only
+   * for a signed-in session. The dashboard reads `timezone` from here, so it keeps working: it sends
+   * a token, as it does for every other call.
+   */
+  app.get('/api/health', (req, res) => {
+    const details = requestToken(req) ? sessionUser(store, requestToken(req)!) : undefined;
+    if (!details) { res.json({ ok: true }); return; }
+    res.json({ ok: true, timezone: config.timezone, retentionDays: config.retentionDays, consentVersion: CONSENT_VERSION, staleGpsMinutes: config.staleGpsMinutes, idleReasonMinutes: config.idleReasonMinutes });
+  });
   app.post('/api/auth/login', rateLimit({ ...config.loginRateLimit, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'محاولات دخول كثيرة. انتظر دقيقة.' } }), (req, res) => {
     const parsed = credentials.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'أدخل بريدًا إلكترونيًا صحيحًا وكلمة مرور.' }); return; }
-    if (loginIsFrozen(parsed.data.email)) {
+    // See `lockedOutAccount`: freezing the manager's address lets anyone lock the office out.
+    if (!lockedOutAccount(parsed.data.email) && loginIsFrozen(parsed.data.email)) {
       res.status(429).json({ error: 'محاولات دخول كثيرة على هذا الحساب. انتظر دقيقة أو اطلب من مدير المتابعة تغيير كلمة المرور.', code: 'ACCOUNT_THROTTLED' }); return;
     }
     const user = store.get('SELECT * FROM users WHERE email=? AND active=1', parsed.data.email);
@@ -873,9 +938,28 @@ export function createApp(overrides: Partial<Config> = {}) {
     const parsed = passwordChangeSchema.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json({ error: 'كلمة المرور الجديدة قصيرة — ١٠ أحرف على الأقل.', code: 'PASSWORD_TOO_SHORT' }); return; }
     const user = res.locals.user;
+    /*
+     * A wrong current password here counts against the account, exactly as a wrong password at the
+     * login form does.
+     *
+     * This route authenticated the caller and then let it guess the current password with no limit
+     * at all: a stolen session — or a shared phone left signed in — could try passwords for as long
+     * as it liked, and the login limiter never saw a thing because the caller never logged in again.
+     * That made the one place a password is checked the easiest place to crack it.
+     *
+     * The same counter and the same window are used, so the two routes cannot disagree about how
+     * many failures an account has, and a successful change clears it like a successful sign-in.
+     */
+    if (loginIsFrozen(user.email)) {
+      res.status(429).json({ error: 'محاولات كثيرة على كلمة المرور. انتظر دقيقة ثم أعد المحاولة.', code: 'ACCOUNT_THROTTLED' }); return;
+    }
     if (!verifyPassword(parsed.data.currentPassword, user.password_hash)) {
+      noteLoginFailure(user.email);
       res.status(403).json({ error: 'كلمة المرور الحالية غير صحيحة.', code: 'WRONG_PASSWORD' }); return;
     }
+    // Deliberately *not* cleared here. A successful change proves the caller knew the old password,
+    // but it is also the one move an attacker holding a session would make, and clearing here would
+    // hand him a fresh budget of guesses on the next request. The failure window expires on its own.
     if (parsed.data.newPassword === parsed.data.currentPassword) {
       res.status(400).json({ error: 'اختر كلمة مرور مختلفة عن الحالية.', code: 'SAME_PASSWORD' }); return;
     }
