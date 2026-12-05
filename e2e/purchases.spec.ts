@@ -92,7 +92,11 @@ test.describe('المشتريات والربح', () => {
     // Gross is a margin and an expense has nothing to do with it; net is the result and it moves.
     await expect.poll(() => amount(page, 'الربح الإجمالي')).toBe(grossBefore);
     await expect.poll(() => amount(page, 'صافي الربح')).toBe(netBefore - 500);
-    await expect(page.locator('.kpi-table tbody tr').filter({ hasText: 'إيجار' }).first()).toContainText('500');
+    // The screen formats money for an Egyptian reader, so the digits come back Arabic-Indic. Reading
+    // the row as a string would only ever pass on an ICU build that rendered Western digits — which
+    // is the accident this suite exists to catch. Normalise it the way every other assertion does.
+    const rentRow = page.locator('.kpi-table tbody tr').filter({ hasText: 'إيجار' }).first();
+    await expect.poll(async () => digits(await rentRow.innerText())).toContain('500');
   });
 
   test('a purchase recorded in the form raises the average cost the screen reports', async ({ page }) => {
