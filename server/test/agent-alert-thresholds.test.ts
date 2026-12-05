@@ -47,7 +47,9 @@ test('a widened GPS grace applies to the assistant alerts too, and the default s
       const alerts = (await run(app, admin)).details.alerts as Array<{code: string}>;
       assert.equal(alerts.some(alert => alert.code === 'stale_gps'), expected,
         `staleGpsMinutes=${staleGpsMinutes} must ${expected ? '' : 'not '}raise stale_gps: ${JSON.stringify(alerts)}`);
-      assert.equal((await client.get('/api/health')).body.staleGpsMinutes, staleGpsMinutes);
+      // The route now keeps its configuration for signed-in callers; the manager reads it with his
+      // token exactly as the dashboard does.
+      assert.equal((await client.get('/api/health').set({Authorization: `Bearer ${admin}`})).body.staleGpsMinutes, staleGpsMinutes);
     } finally { app.close(); }
   }
 });

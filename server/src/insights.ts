@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { DELETED_REP_ID } from './db.js';
 import type { Store } from './db.js';
 import { dayBounds, localDate } from './geo.js';
 
@@ -43,7 +44,9 @@ export function createInsightsRouter(store:Store, timezone:string) {
       FROM office_sales_net_v1 s LEFT JOIN office_sale_rep_v1 a ON a.sale_id=s.id
       LEFT JOIN orders o ON o.id=s.order_id
       WHERE s.created_at>=? AND s.created_at<? GROUP BY CASE WHEN a.sale_id IS NOT NULL THEN a.rep_id ELSE o.user_id END`,...params);
-    const reps=store.all("SELECT id,name,region,active FROM users WHERE role='rep' ORDER BY name COLLATE NOCASE,id").map(rep=>{
+    // The reserved owner of deleted accounts' receipts is a row with role 'rep'; it is not a person
+    // and must not appear as a row in the report.
+    const reps=store.all("SELECT id,name,region,active FROM users WHERE role='rep' AND id<>? ORDER BY name COLLATE NOCASE,id", DELETED_REP_ID).map(rep=>{
       const visit=visitRows.find(x=>x.id===rep.id),order=orderRows.find(x=>x.id===rep.id),sale=saleRows.find(x=>x.id===rep.id);
       return {id:rep.id,name:rep.name,region:rep.region,active:!!rep.active,visits:Number(visit?.n||0),orders:Number(order?.n||0),salesCount:Number(sale?.n||0),sales:Number(sale?.amount||0)/100,legacyOrders:Number(sale?.legacy||0)};
     }).sort((a,b)=>b.sales-a.sales||b.orders-a.orders||String(a.name).localeCompare(String(b.name),'ar'));

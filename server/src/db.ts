@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { mkdirSync, statfsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { foldSearch } from './search.js';
@@ -18,6 +18,19 @@ const DEFAULT_REP_COLOR = '#28745b';
  */
 export const DEFAULT_PRICE_TIERS = ['جملة', 'نصف جملة', 'تجزئة'];
 export const AUTO_CLOSED_OUTCOME = 'أُغلقت تلقائيًا: انتهت الوردية قبل تسجيل النتيجة';
+/**
+ * The reserved owner of a deleted account's approved collections.
+ *
+ * It exists because the foreign key on `field_collections_v1.rep_id` is checked against `users`, so
+ * the paperwork cannot simply be pointed at a made-up string. Nothing may ever sign in as it, list
+ * it as an engineer, or delete the row — the money records would lose their owner.
+ */
+export const DELETED_REP_ID = '00000000-0000-4000-8000-000000000000';
+/**
+ * Audit actions whose metadata used to carry personal data — coordinates, a handset id, or a reason
+ * a person typed — and which therefore must not outlive the retention window. See `sweep`.
+ */
+const AUDIT_PERSONAL_METADATA_ACTIONS = ['shift.start', 'shift.idle_report'];
 /**
  * The hourly sweep, and the reason it may fail.
  *
@@ -107,6 +120,11 @@ export class Store {
       -- Retention now keeps a year of fixes; without this the hourly cleanup scans the whole
       -- table, and it is the only query that filters on time alone.
       CREATE INDEX IF NOT EXISTS locations_recorded ON locations(recorded_at);
+      -- Retention also asks «does this shift still have fixes?» once per candidate shift, and
+      -- without this it answers by scanning the whole locations table — one row per fix per
+      -- engineer. A year of history turns a daily cleanup into repeated full scans. The index also
+      -- covers the foreign-key cascade when a shift is deleted.
+      CREATE INDEX IF NOT EXISTS locations_shift ON locations(shift_id);
       CREATE INDEX IF NOT EXISTS shifts_user_start ON shifts(user_id, started_at);
       CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
       CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
@@ -115,6 +133,11 @@ export class Store {
         action TEXT NOT NULL, created_at INTEGER NOT NULL, metadata TEXT NOT NULL DEFAULT '{}'
       );
       CREATE INDEX IF NOT EXISTS audit_log_time ON audit_log(created_at);
+      -- Two queries filter the audit log by action — the deleted-report replay barrier and the
+      -- order-notification lookup. audit_log grows with every operation and has no retention, so
+      -- it is the table most likely to outgrow the database; filtering it by action without an
+      -- index means reading all of it, every time.
+      CREATE INDEX IF NOT EXISTS audit_log_action ON audit_log(action);
       CREATE INDEX IF NOT EXISTS audit_order_notice ON audit_log(id) WHERE action='order.notification';
       -- Guard malformed imported audit JSON while migrating retained legacy deletions.
       CREATE INDEX IF NOT EXISTS audit_deleted_report_id ON audit_log(action,
@@ -243,6 +266,95 @@ export class Store {
         actor_name TEXT NOT NULL, created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS inventory_movements_time ON inventory_movements(created_at DESC);
+      -- «مشتريات»: goods arriving with what they cost.
+      --
+      -- This is the leg every other figure in the system was missing. Stock went in through a bare
+      -- movement that carried no price, so the office could see how much it *sold* and never what the
+      -- goods cost — a shop that knows its revenue and not its margin is not an ERP, it is a till.
+      -- A receipt is kept separate from inventory_movements on purpose: a movement is a shelf
+      -- event, and a purchase is a priced document with a supplier, an invoice number and a price per
+      -- unit. The movement stays the single source of «how many units are on the shelf»; this table
+      -- records what they cost, and the running average is derived from it.
+      CREATE TABLE IF NOT EXISTS purchase_receipts_v1 (
+        id TEXT PRIMARY KEY,
+        warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        supplier TEXT NOT NULL,
+        -- The supplier's own invoice number, typed as printed. Not unique: they reuse numbers.
+        supplier_invoice TEXT NOT NULL DEFAULT '',
+        -- Per unit, not per pack: the same arithmetic as a sale price, so a margin is a subtraction.
+        unit_cost_piasters INTEGER NOT NULL CHECK(unit_cost_piasters >= 0),
+        milli_qty INTEGER NOT NULL CHECK(milli_qty > 0),
+        -- What was paid up front. The rest is what the shop owes the supplier.
+        paid_piasters INTEGER NOT NULL DEFAULT 0 CHECK(paid_piasters >= 0),
+        note TEXT NOT NULL DEFAULT '',
+        request_json TEXT NOT NULL DEFAULT '',
+        movement_id TEXT REFERENCES inventory_movements(id) ON DELETE SET NULL,
+        actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS purchase_receipts_v1_time ON purchase_receipts_v1(created_at DESC);
+      CREATE INDEX IF NOT EXISTS purchase_receipts_v1_product ON purchase_receipts_v1(product_id, created_at);
+      CREATE INDEX IF NOT EXISTS purchase_receipts_v1_warehouse ON purchase_receipts_v1(warehouse_id, created_at);
+      -- Permanent fence for a purchase the office cancelled before it reached the shelf.
+      CREATE TABLE IF NOT EXISTS cancelled_purchases_v1 (
+        id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      );
+      -- «دفعات الموردين»: buying on credit is the normal case, and until this table existed the only
+      -- way to record a later payment was a receipt with no purchase behind it — which reduces the
+      -- customer's debt, not the supplier's. The amount is kept whole; what a supplier is owed is
+      -- their purchases minus these payments, computed at read time from both tables so the two can
+      -- never disagree.
+      CREATE TABLE IF NOT EXISTS supplier_payments_v1 (
+        id TEXT PRIMARY KEY,
+        supplier TEXT NOT NULL,
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0),
+        method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque')),
+        note TEXT NOT NULL DEFAULT '',
+        request_json TEXT NOT NULL DEFAULT '',
+        actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS supplier_payments_v1_supplier ON supplier_payments_v1(supplier, created_at);
+      -- «المصروفات»: rent, wages, diesel, the electric bill.
+      --
+      -- Gross profit is what is left after the goods; it is not what the shop made. Everything the
+      -- shop spends that is not stock belongs here, or the owner is comparing a margin against rent
+      -- and calling the difference profit. Kept as its own table with a category rather than folded
+      -- into the warehouse, because an expense does not move a single unit and must never touch a
+      -- balance.
+      CREATE TABLE IF NOT EXISTS expenses_v1 (
+        id TEXT PRIMARY KEY,
+        category TEXT NOT NULL CHECK(category IN ('rent','wages','transport','utilities','maintenance','other')),
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters > 0),
+        note TEXT NOT NULL DEFAULT '',
+        -- Local calendar date the money went out, YYYY-MM-DD. Chosen by the office, because a bill
+        -- paid on the 3rd for the previous month belongs to the month it was for, and the person
+        -- entering it knows which.
+        spent_on TEXT NOT NULL,
+        method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque')),
+        request_json TEXT NOT NULL DEFAULT '',
+        actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+        actor_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS expenses_v1_day ON expenses_v1(spent_on);
+      CREATE INDEX IF NOT EXISTS expenses_v1_category ON expenses_v1(category, spent_on);
+      -- What each invoice line actually cost, fixed at confirmation.
+      --
+      -- The margin of a sale must not move later because stock was bought again at another price.
+      -- The unit cost is copied from the running average at the moment the invoice commits, the same
+      -- way the line price is copied: both are facts about that sale, not about today. A line with
+      -- no row here was sold from stock whose cost was never recorded, and the margin report says so
+      -- rather than counting it as pure profit.
+      CREATE TABLE IF NOT EXISTS office_sale_line_costs_v1 (
+        sale_id TEXT NOT NULL REFERENCES office_sales_v1(id) ON DELETE RESTRICT,
+        line_id TEXT NOT NULL,
+        unit_cost_milli_piasters INTEGER NOT NULL CHECK(unit_cost_milli_piasters >= 0),
+        PRIMARY KEY(sale_id, line_id)
+      );
       CREATE TABLE IF NOT EXISTS inventory_migrations (name TEXT PRIMARY KEY);
       -- Permanent fence for rejected stock-item and movement requests.
       CREATE TABLE IF NOT EXISTS cancelled_warehouse_requests_v1 (
@@ -292,6 +404,10 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS stock_lots_v1_lookup ON stock_lots_v1(warehouse_id, product_id, expires_on);
+      -- The expiring-soon screen asks «which lots expire by this date?» across every warehouse, which
+      -- the composite index above cannot serve: it starts with warehouse_id, and this query does not
+      -- name one. Without this the screen reads every lot ever received.
+      CREATE INDEX IF NOT EXISTS stock_lots_v1_expiry ON stock_lots_v1(expires_on);
       -- What each invoice line actually took, so «متبقي في التشغيلة» is a subtraction, not a guess.
       CREATE TABLE IF NOT EXISTS stock_lot_takes_v1 (
         sale_id TEXT NOT NULL,
@@ -300,6 +416,12 @@ export class Store {
         created_at INTEGER NOT NULL,
         PRIMARY KEY (sale_id, lot_id)
       );
+      -- How much of a lot has been sold is a SUM over this table filtered by lot_id, once per lot
+      -- on the screen and once per row of every report. The primary key starts with sale_id, so it
+      -- cannot serve a lookup by lot: every sale scanned the whole history of takes, inside the
+      -- transaction holding the write lock. It does not hurt at a few hundred rows and it stops
+      -- being usable at a few hundred thousand, which is where a business is after two seasons.
+      CREATE INDEX IF NOT EXISTS stock_lot_takes_v1_lot ON stock_lot_takes_v1(lot_id);
       -- A stocktake is counted on paper, then confirmed: one row holds what the book said and what
       -- the counter found, so the reason for a correction is readable months later. The stock change
       -- itself is an ordinary inventory movement, which is what the warehouse history already shows.
@@ -335,6 +457,42 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS supplier_returns_v1_time ON supplier_returns_v1(created_at DESC);
+      -- «تكلفة الفاقد»: what stock was worth when it left the shelf without a sale.
+      --
+      -- Sold goods carry a cost line, so their margin is real. Goods that left another way — written
+      -- off, counted missing, or moved to the damaged shelf — carried nothing at all, so their cost
+      -- simply vanished from the books. The shop paid for that crate; the money is gone whether or
+      -- not an invoice explains it. Without a row here, «الربح» is a number about the goods that sold
+      -- and says nothing about the goods that were lost, which is the half of the story an owner
+      -- most wants.
+      --
+      -- source names what took it: a stocktake difference, a manual write-off, or goods sent back
+      -- to a supplier and written down as damaged. movement_id is the inventory movement that
+      -- caused it, so the loss screen and the warehouse history point at the same event.
+      CREATE TABLE IF NOT EXISTS inventory_loss_values_v1 (
+        movement_id TEXT PRIMARY KEY REFERENCES inventory_movements(id) ON DELETE CASCADE,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+        milli_qty INTEGER NOT NULL CHECK(milli_qty > 0),
+        unit_cost_milli_piasters INTEGER NOT NULL CHECK(unit_cost_milli_piasters >= 0),
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters >= 0),
+        source TEXT NOT NULL CHECK(source IN ('stocktake','manual','supplier_return','damaged')),
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS inventory_loss_values_v1_time ON inventory_loss_values_v1(created_at DESC);
+      CREATE INDEX IF NOT EXISTS inventory_loss_values_v1_product ON inventory_loss_values_v1(product_id, created_at);
+      -- What goods sent back to a supplier were worth.
+      --
+      -- A return is not just stock leaving: it is a credit against what the shop owes that supplier.
+      -- Without a value on the row, the supplier's balance counted the delivery and not the return,
+      -- so a shop that returned half a delivery went on showing the whole debt — the figure an owner
+      -- picks up the phone about. The value is the product's average cost at the moment of the
+      -- return, and it is recorded, not recomputed: what a crate was worth in October is a fact.
+      CREATE TABLE IF NOT EXISTS supplier_return_values_v1 (
+        return_id TEXT PRIMARY KEY REFERENCES supplier_returns_v1(id) ON DELETE RESTRICT,
+        unit_cost_milli_piasters INTEGER NOT NULL CHECK(unit_cost_milli_piasters >= 0),
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters >= 0)
+      );
       -- Confirmed sales and customer balances are independent of priced orders and old collection reports.
       CREATE TABLE IF NOT EXISTS office_sales_v1 (
         id TEXT PRIMARY KEY, order_id TEXT UNIQUE, customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,
@@ -344,6 +502,9 @@ export class Store {
         request_json TEXT NOT NULL, created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS office_sales_v1_customer_time ON office_sales_v1(customer_id,created_at);
+      -- The period reports («مبيعات الفترة») filter and sort by time without naming a customer. The
+      -- index above starts with customer_id, so it cannot serve them and they read every sale ever.
+      CREATE INDEX IF NOT EXISTS office_sales_v1_time ON office_sales_v1(created_at);
       -- An invoice fenced after rejection must not be created by a delayed request.
       CREATE TABLE IF NOT EXISTS cancelled_sales_v1 (
         id TEXT PRIMARY KEY, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -728,6 +889,15 @@ export class Store {
         UNIQUE(shift_id)
       );
       CREATE INDEX IF NOT EXISTS mock_location_events_time ON mock_location_events(created_at);
+      -- How much field work a phone is holding that the office cannot see. Written by the presence
+      -- call the app already makes, read by the team card. Counts only: the payloads stay on the
+      -- device, where the person who owns them can review them.
+      CREATE TABLE IF NOT EXISTS outbox_status_v1 (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        pending INTEGER NOT NULL CHECK(pending >= 0),
+        rejected INTEGER NOT NULL CHECK(rejected >= 0),
+        reported_at INTEGER NOT NULL
+      );
     `);
     // The product no longer ships simulated engineers. Deleting the marker without deleting
     // the rows would have left fake people inside a live account, so the rows go first.
@@ -735,6 +905,23 @@ export class Store {
       this.run('DELETE FROM users WHERE is_demo=1');
       this.db.exec('ALTER TABLE users DROP COLUMN is_demo');
     }
+    /*
+     * One reserved row that owns the paperwork of deleted accounts.
+     *
+     * `field_collections_v1.rep_id` is `ON DELETE RESTRICT`, and SQLite enforces a foreign key on
+     * the value being written: pointing an approved collection at a synthetic id such as
+     * `deleted:abc123` fails with `FOREIGN KEY constraint failed`, so a deleted engineer's receipt
+     * had nowhere to go. Self-service deletion answered 500 for anyone who had ever filed one, which
+     * is exactly what Google Play and Apple test.
+     *
+     * The row is a real user so the key stays satisfied, and it is inert so it can never be used:
+     * `active=0` keeps it out of every login and every rep list, the role is `rep` (the narrowest
+     * that satisfies the CHECK), and the id and email are fixed and filtered wherever users are
+     * listed. It owns money records, so it must never be deleted or reused — see DELETED_REP_ID.
+     */
+    this.run(`INSERT OR IGNORE INTO users(id,name,email,password_hash,role,phone,region,color,active,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      DELETED_REP_ID, 'حساب محذوف', 'deleted-account@invalid.local', 'x', 'rep', '', '', '#94a3b8', 0, 0);
     // The legacy SQLite table allowed an additional location source. Rebuild it with the
     // GPS-only constraint and keep only genuine GPS rows.
     const locationsSql = String(this.get("SELECT sql FROM sqlite_master WHERE type='table' AND name='locations'")?.sql || '');
@@ -885,7 +1072,9 @@ export class Store {
     // Every representative used to be created with the same default colour, so the live map
     // drew identical pins for the whole team. Give each one its own colour once; an explicit
     // colour is never touched, and the second run finds nothing to do.
-    const repColors = this.all("SELECT id, color FROM users WHERE role='rep' ORDER BY created_at, id");
+    // The reserved row for deleted accounts is not an engineer: counting it would make two engineers
+    // on a fresh installation look like a shared-colour team and get recoloured for no reason.
+    const repColors = this.all("SELECT id, color FROM users WHERE role='rep' AND id<>? ORDER BY created_at, id", DELETED_REP_ID);
     const shared = repColors.filter(rep => String(rep.color || '').toLowerCase() === DEFAULT_REP_COLOR).length;
     if (shared > 1) {
       const palette = ['#28745b', '#1f6feb', '#b8611a', '#7a3ea8', '#0f766e', '#b02a37', '#3f6212', '#a16207'];
@@ -903,6 +1092,14 @@ export class Store {
       { table:'shifts', column:'start_lat', sql:'ALTER TABLE shifts ADD COLUMN start_lat REAL' },
       { table:'shifts', column:'start_lng', sql:'ALTER TABLE shifts ADD COLUMN start_lng REAL' },
       { table:'shifts', column:'start_accuracy', sql:'ALTER TABLE shifts ADD COLUMN start_accuracy REAL' },
+      // Where the customer actually is, so a check-in can be compared with it.
+      //
+      // A visit recorded the engineer's position and nothing else, so «وصل للعميل» could be pressed
+      // from anywhere — there was no coordinate to compare against and no way for the office to see
+      // that the visit happened a city away. Null is normal and stays normal: most customers were
+      // entered before this column existed, and the office decides when to fill it in.
+      { table:'customers', column:'lat', sql:'ALTER TABLE customers ADD COLUMN lat REAL' },
+      { table:'customers', column:'lng', sql:'ALTER TABLE customers ADD COLUMN lng REAL' },
       // A per-account second factor. The installation-wide ADMIN_TOTP_SECRET still works as a
       // fallback for the one account that predates this, but a secret shared by an installation is a
       // secret every operator who reads the environment file holds.
@@ -923,6 +1120,11 @@ export class Store {
       // now carries its own reorder point, in thousandths of its unit; null keeps the old default
       // so an untouched catalogue behaves exactly as before.
       { table:'products', column:'min_milli_qty', sql:'ALTER TABLE products ADD COLUMN min_milli_qty INTEGER' },
+      // The running average purchase cost per one unit, in thousandths of a piaster, so a cheap unit
+      // bought in bulk does not round to zero. Null means «no purchase has ever been priced», which
+      // is a different fact from «it costs nothing» — the margin screen must say which one it sees
+      // rather than printing a 100% profit on a product nobody has ever bought.
+      { table:'products', column:'avg_cost_milli_piasters', sql:'ALTER TABLE products ADD COLUMN avg_cost_milli_piasters INTEGER' },
       // Cash, transfer or cheque. Nullable with no default: the receipts already on file were
       // recorded before the office asked the question, and a null means «not recorded», not «cash».
       { table:'office_receipts_v1', column:'method', sql:"ALTER TABLE office_receipts_v1 ADD COLUMN method TEXT CHECK(method IS NULL OR method IN ('cash','transfer','cheque'))" },
@@ -936,6 +1138,9 @@ export class Store {
       { table:'visits', column:'auto_closed', sql:'ALTER TABLE visits ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'recorded_offline', sql:'ALTER TABLE visits ADD COLUMN recorded_offline INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'customer_id', sql:'ALTER TABLE visits ADD COLUMN customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL' },
+      // How far the check-in was from the customer's own coordinate, in metres, when the customer has
+      // one. Recorded, never enforced: a mall and a farm gate can share a coordinate.
+      { table:'visits', column:'arrival_distance_m', sql:'ALTER TABLE visits ADD COLUMN arrival_distance_m INTEGER' },
       // The buyer type a customer is quoted at. Nullable, and null means «nobody decided yet» rather
       // than «جملة by default»: an order for such a customer is priced by hand.
       { table:'customers', column:'price_tier_id', sql:'ALTER TABLE customers ADD COLUMN price_tier_id TEXT REFERENCES price_tiers(id) ON DELETE SET NULL' },
@@ -1052,6 +1257,7 @@ export class Store {
   private ensureIndexes() {
     const defs: Array<{ table: string; index: string; stmt: string; needs: string[] }> = [
       { table: 'visits', index: 'visits_customer', stmt: 'CREATE INDEX IF NOT EXISTS visits_customer ON visits(customer_id)', needs: ['customer_id'] },
+      { table: 'locations', index: 'locations_shift', stmt: 'CREATE INDEX IF NOT EXISTS locations_shift ON locations(shift_id)', needs: ['shift_id'] },
       { table: 'price_tiers', index: 'price_tiers_name', stmt: 'CREATE UNIQUE INDEX IF NOT EXISTS price_tiers_name ON price_tiers(name COLLATE NOCASE)', needs: ['name'] },
       { table: 'price_tiers', index: 'price_tiers_active', stmt: 'CREATE INDEX IF NOT EXISTS price_tiers_active ON price_tiers(active, position)', needs: ['active', 'position'] },
       { table: 'products', index: 'products_active_category', stmt: 'CREATE INDEX IF NOT EXISTS products_active_category ON products(active, category, name COLLATE NOCASE)', needs: ['active', 'category', 'name'] },
@@ -1140,7 +1346,7 @@ export class Store {
       }
     }
   }
-  get(sql: string, ...params: any[]): Row | undefined { return this.db.prepare(sql).get(...params) as Row | undefined; }
+  get(sql: string, ...params: any[]): Row | undefined { return this.prepared(sql).get(...params) as Row | undefined; }
   /**
    * Does this table have this column?
    *
@@ -1226,8 +1432,27 @@ export class Store {
     // the check above has already established it is a real table in this database.
     return new Set(this.all(`PRAGMA table_info(${JSON.stringify(table)})`).map(row => String(row.name)));
   }
-  all(sql: string, ...params: any[]): Row[] { return this.db.prepare(sql).all(...params) as Row[]; }
-  run(sql: string, ...params: any[]) { return this.db.prepare(sql).run(...params); }
+  /**
+   * Compiled statements, kept between calls.
+   *
+   * `prepare` parses and plans the SQL every time it is called. The location batch, the overview and
+   * the KPI rollup run the same handful of statements thousands of times a day, and each paid for a
+   * parse it had already paid for. The cache is bounded and keyed by the exact SQL text, so a
+   * statement is either the same statement or a different key — never a mismatch.
+   */
+  private statements = new Map<string, StatementSync>();
+  private prepared(sql: string): StatementSync {
+    let statement = this.statements.get(sql);
+    if (statement) return statement;
+    // A long-running installation sees many distinct SQL texts (report filters, range queries).
+    // Clearing wholesale is cheap here: the statements are re-prepared on the next call.
+    if (this.statements.size >= 512) this.statements.clear();
+    statement = this.db.prepare(sql);
+    this.statements.set(sql, statement);
+    return statement;
+  }
+  all(sql: string, ...params: any[]): Row[] { return this.prepared(sql).all(...params) as Row[]; }
+  run(sql: string, ...params: any[]) { return this.prepared(sql).run(...params); }
   /** Depth of nested `transaction` calls on this connection; 0 means no transaction is open. */
   private depth = 0;
   transaction(fn: () => void) {
@@ -1267,9 +1492,23 @@ export class Store {
    * database — while writers carry on.
    */
   readTransaction<T>(fn: () => T): T {
+    /*
+     * Never a second `BEGIN`.
+     *
+     * `transaction` already handles being called from inside another `transaction` by turning the
+     * inner one into a SAVEPOINT. This method did not, and the failure was worse than an error: a
+     * helper that opened a read transaction inside a write transaction issued `BEGIN DEFERRED`
+     * inside an open transaction, which SQLite rejects, and the throw escaped through the caller's
+     * code as «cannot start a transaction within a transaction» — with the outer work already half
+     * written. Read inside a write transaction, the caller is already in one and gets its snapshot
+     * for free, so there is nothing to open.
+     */
+    if (this.depth > 0) return fn();
     this.db.exec('BEGIN DEFERRED');
+    this.depth = 1;
     try { const result = fn(); this.db.exec('COMMIT'); return result; }
     catch (e) { this.db.exec('ROLLBACK'); throw e; }
+    finally { this.depth = 0; }
   }
   audit(userId: string, action: string, metadata: object = {}) {
     this.run('INSERT INTO audit_log(user_id,action,created_at,metadata) VALUES (?,?,?,?)', userId, action, Date.now(), JSON.stringify(metadata));
@@ -1286,8 +1525,22 @@ export class Store {
     // them for about an hour), so its fingerprint has no further use. Without this the table grows
     // by one row per sign-in forever.
     this.run('DELETE FROM oauth_consumed_tokens_v1 WHERE issued_at < ?', Date.now() - 2 * 86400000);
-    // Audit history has no automatic retention cutoff. It can contain sensitive metadata;
-    // the operator must protect it and provision storage independently of RETENTION_DAYS.
+    /*
+     * Audit history mostly outlives the retention window on purpose: it is the record of who changed
+     * what, and the office needs it long after the operational rows are gone. But two kinds of row
+     * copied personal data into it — `shift.start` carried the engineer's coordinates and handset,
+     * and `shift.idle_report` carried the free-text reason he typed — and neither had any cutoff, so
+     * that data was kept forever and survived the deletion of the account. Those two actions are
+     * operational, not financial: the shift and the justification are already recorded in tables the
+     * sweep empties, and the trail only needs to remember that the event happened.
+     *
+     * Rows written before this change are cleared here rather than deleted: the fact that the shift
+     * started, and when, is still evidence, and deleting the row would lose that too. The metadata is
+     * emptied, which is what makes the old data stop existing.
+     */
+    for (const action of AUDIT_PERSONAL_METADATA_ACTIONS) {
+      this.run(`UPDATE audit_log SET metadata='{}' WHERE action=? AND metadata<>'{}' AND created_at < ?`, action, cutoff);
+    }
     this.run('DELETE FROM mock_location_events WHERE created_at < ?', cutoff);
     this.run('DELETE FROM shifts WHERE ended_at IS NOT NULL AND ended_at < ? AND NOT EXISTS (SELECT 1 FROM locations WHERE locations.shift_id = shifts.id)', cutoff);
     this.run('DELETE FROM reports WHERE created_at < ?', cutoff);

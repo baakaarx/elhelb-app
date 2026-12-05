@@ -95,6 +95,14 @@ export interface Config {
   /** General API budget: per session token when signed in, per address otherwise. */
   apiRateLimit: { windowMs: number; limit: number };
   /**
+   * How many requests carrying a body one address may send per minute before any of it is parsed.
+   * This guards memory, not authorization: it sits in front of `express.json`, so a flood cannot
+   * make the process allocate and parse megabytes for calls that were never going to be allowed.
+   * It is deliberately far above what real clients do — a phone in the field sends a location batch
+   * or two a minute — so that only a flood reaches it.
+   */
+  bodyGateLimit: number;
+  /**
    * Base32 secret of the manager's authenticator app. Empty means two-factor is off — the default,
    * because a manager locked out of his own installation on the day he enabled it would be a worse
    * failure than the one this protects against. `npm run totp` prints a secret and its QR link.
@@ -173,5 +181,6 @@ export function readConfig(): Config {
     adminTotpSecret: String(process.env.ADMIN_TOTP_SECRET || '').trim(),
     loginRateLimit: { windowMs: 60000, limit: 15 },
     apiRateLimit: { windowMs: 60000, limit: 600 },
+    bodyGateLimit: Number(process.env.BODY_GATE_LIMIT || 1200),
   };
 }

@@ -78,7 +78,10 @@ async function login(client: request.Agent, email: string, password: string) {
 }
 
 test('health endpoint reports the retention window and consent version', async () => {
-  const res = await admin.get('/api/health');
+  // A credential is needed now that the route keeps its configuration for signed-in callers; this
+  // test runs before the shared `adminToken` is set, so it signs in itself.
+  const signIn = await login(admin, 'admin@mandoub.test', 'TestPassword123!');
+  const res = await admin.get('/api/health').set(auth(signIn.body.token));
   assert.equal(res.status, 200);
   assert.equal(res.body.ok, true);
   assert.equal(res.body.timezone, 'Africa/Cairo');
@@ -256,21 +259,33 @@ test('replaying the same point is idempotent, not duplicated', async () => {
   assert.equal(second.body.duplicates, 1);
 });
 
-test('a point for a shift that is not the caller\'s is rejected atomically', async () => {
+test('a point for a shift that is not the caller\'s is refused without taking the batch with it', async () => {
+  // This used to assert a 422 for the whole request. That atomicity was the bug: one wrong shift id
+  // refused every honest fix beside it, and the phone had to bisect to find out which. The guarantee
+  // that matters is kept — the foreign shift's point is never written, and it is named as refused —
+  // while the point that does belong to the caller is stored.
+  const mine = pointId(), foreign = pointId();
   const res = await rep.post('/api/locations').set(auth(repToken)).send({
     points: [
-      { id: pointId(), shiftId, lat: 31.2, lng: 29.9, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() },
-      { id: pointId(), shiftId: crypto.randomUUID(), lat: 31.3, lng: 29.8, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() },
+      { id: mine, shiftId, lat: 31.2, lng: 29.9, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() },
+      { id: foreign, shiftId: crypto.randomUUID(), lat: 31.3, lng: 29.8, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() },
     ],
   });
-  assert.equal(res.status, 422);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.accepted, 1);
+  assert.deepEqual(res.body.refused, [{ id: foreign, code: 'LOCATION_OUTSIDE_SHIFT' }]);
 });
 
-test('a point older than the retention window is rejected', async () => {
+test('a point older than the retention window is refused alone', async () => {
+  // Same contract change as above, and the same guarantee: a fix beyond retention is still never
+  // stored. It is now reported by name instead of failing the whole batch around it.
+  const stale = pointId();
   const res = await rep.post('/api/locations').set(auth(repToken)).send({
-    points: [{ id: pointId(), shiftId, lat: 31.2, lng: 29.9, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() - 40 * 86400000 }],
+    points: [{ id: stale, shiftId, lat: 31.2, lng: 29.9, accuracy: 5, speed: null, heading: null, battery: 50, recordedAt: now() - 40 * 86400000 }],
   });
-  assert.equal(res.status, 422);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.accepted, 0);
+  assert.deepEqual(res.body.refused, [{ id: stale, code: 'LOCATION_OUTSIDE_SHIFT' }]);
 });
 
 test('invalid coordinates are rejected with an Arabic validation error', async () => {
@@ -817,12 +832,17 @@ test('repeated wrong passwords freeze the account, and a success clears the miss
     }
     // A correct sign-in wipes the two misses: mistyping twice is not an attack.
     assert.equal((await client.post('/api/auth/login').send({ email, password: config.adminPassword })).status, 200);
-    for (let i = 0; i < 3; i++) {
+    /*
+     * This used to assert that the manager's own account froze after six wrong passwords. That was
+     * the vulnerability, not the protection: the address is the one printed on invoices, so anyone
+     * who knows it could keep the office locked out with six requests a minute. The assertion is
+     * inverted here, and the freeze itself is checked on an engineer below, where it belongs.
+     */
+    for (let i = 0; i < 12; i++) {
       assert.equal((await client.post('/api/auth/login').send({ email, password: 'wrong' })).status, 401);
     }
-    const frozen = await client.post('/api/auth/login').send({ email, password: config.adminPassword });
-    assert.equal(frozen.status, 429);
-    assert.equal(frozen.body.code, 'ACCOUNT_THROTTLED');
+    const stillIn = await client.post('/api/auth/login').send({ email, password: config.adminPassword });
+    assert.equal(stillIn.status, 200, 'guessing passwords cannot lock the manager out');
     // The freeze is per account: an unrelated address still gets a normal answer.
     assert.equal((await client.post('/api/auth/login').send({ email: 'nobody@mandoub.test', password: 'anything' })).status, 401);
   } finally { await isolated.close(); }
@@ -1195,13 +1215,15 @@ test('engineers who shared the old default colour get their own on the next star
   }
   legacy.close();
   const upgraded = new Store(file);
-  const colors = upgraded.all("SELECT color FROM users WHERE role='rep' ORDER BY created_at").map(row => String(row.color));
+  // The reserved row for deleted accounts is in this table too, with role 'rep'. It is not an
+  // engineer and has no opinion about the team's colours.
+  const colors = upgraded.all("SELECT color FROM users WHERE role='rep' AND id<>? ORDER BY created_at", '00000000-0000-4000-8000-000000000000').map(row => String(row.color));
   assert.equal(colors.length, 3);
   assert.equal(new Set(colors).size, 3, `colours must be distinct, got ${colors.join(',')}`);
   // Running again must not shuffle them a second time.
   upgraded.close();
   const again = new Store(file);
-  const after = again.all("SELECT color FROM users WHERE role='rep' ORDER BY created_at").map(row => String(row.color));
+  const after = again.all("SELECT color FROM users WHERE role='rep' AND id<>? ORDER BY created_at", '00000000-0000-4000-8000-000000000000').map(row => String(row.color));
   assert.deepEqual(after, colors);
   again.close();
   rmSync(dir, { recursive: true, force: true });
@@ -1497,4 +1519,59 @@ test('the overview carries the join date the team page prints', async () => {
   assert.ok(row, 'the new engineer must be in the overview');
   assert.equal(typeof row.createdAt, 'number');
   assert.ok(Number(row.createdAt) > Date.now() - 600000, 'the join date is the creation time, not null');
+});
+
+test('an engineer account still freezes, so guessing does not get a free run', async () => {
+  // The freeze protects accounts that cannot lock the office out but can still be guessed at. This
+  // is the other half of the rule above: the manager is exempt, and nobody else is.
+  const isolated = createApp({ dbPath: ':memory:', production: false, adminEmail: 'freeze-test@test.local', adminPassword: 'AdminPassword123!', retentionDays: 365, loginRateLimit: { windowMs: 60000, limit: 5000 } });
+  try {
+    const isolatedClient = request(isolated.app);
+    const adminToken = (await isolatedClient.post('/api/auth/login').send({ email: 'freeze-test@test.local', password: 'AdminPassword123!' })).body.token;
+    await isolatedClient.post('/api/reps').set('Authorization', `Bearer ${adminToken}`).send({ name: 'مهندس القفل', email: 'freeze-rep@test.local', password: 'RepPassword123!', region: 'الاسكندرية' });
+    // The default limit is ten failures per window, and the freeze engages once they are recorded:
+    // the first ten answers are ordinary rejections and the door is shut from the eleventh on.
+    for (let i = 0; i < 10; i++) {
+      assert.equal((await isolatedClient.post('/api/auth/login').send({ email: 'freeze-rep@test.local', password: 'wrong' })).status, 401);
+    }
+    const frozen = await isolatedClient.post('/api/auth/login').send({ email: 'freeze-rep@test.local', password: 'RepPassword123!' });
+    assert.equal(frozen.status, 429, 'the engineer account freezes');
+    assert.equal(frozen.body.code, 'ACCOUNT_THROTTLED');
+  } finally { await isolated.close(); }
+});
+
+test('guessing the current password through the change route is rate limited', async () => {
+  // The change route authenticated the caller and then checked the current password as often as it
+  // was asked. A stolen session could grind passwords there forever, and the login limiter never
+  // noticed because the caller was already signed in. Ten wrong answers must close the door.
+  const isolated = createApp({ dbPath: ':memory:', production: false, adminEmail: 'pwchange@test.local', adminPassword: 'AdminPassword123!', retentionDays: 365, loginRateLimit: { windowMs: 60000, limit: 5000 } });
+  try {
+    const isolatedClient = request(isolated.app);
+    const adminToken = (await isolatedClient.post('/api/auth/login').send({ email: 'pwchange@test.local', password: 'AdminPassword123!' })).body.token;
+    await isolatedClient.post('/api/reps').set('Authorization', `Bearer ${adminToken}`).send({ name: 'مهندس التغيير', email: 'pwchange-rep@test.local', password: 'RepPassword123!', region: 'الاسكندرية' });
+    const token = (await isolatedClient.post('/api/auth/login').send({ email: 'pwchange-rep@test.local', password: 'RepPassword123!' })).body.token;
+    const attempt = (currentPassword: string) => isolatedClient.post('/api/me/password').set('Authorization', `Bearer ${token}`).send({ currentPassword, newPassword: 'BrandNewPassword123!' });
+    for (let i = 0; i < 10; i++) {
+      assert.equal((await attempt('wrong-guess')).status, 403, `guess ${i + 1} is a plain rejection`);
+    }
+    const blocked = await attempt('RepPassword123!');
+    assert.equal(blocked.status, 429, 'the correct password does not get through once the account is frozen');
+    assert.equal(blocked.body.code, 'ACCOUNT_THROTTLED');
+  } finally { await isolated.close(); }
+});
+
+test('health stays open for liveness and keeps its configuration for signed-in callers', async () => {
+  // Docker's healthcheck has no token and must keep getting 200 with `ok`, or a deploy is marked
+  // unhealthy. Everything else on this route — timezone, retention window, consent version, alert
+  // thresholds — describes how the office works and is not an anonymous caller's business.
+  const anonymous = await request(app).get('/api/health');
+  assert.equal(anonymous.status, 200, 'liveness answers without credentials');
+  assert.equal(anonymous.body.ok, true);
+  assert.equal(anonymous.body.timezone, undefined, 'the deployment timezone is not published');
+  assert.equal(anonymous.body.retentionDays, undefined, 'the retention window is not published');
+  assert.equal(anonymous.body.staleGpsMinutes, undefined, 'the alert threshold is not published');
+  assert.equal(anonymous.body.consentVersion, undefined);
+  const signedIn = await admin.get('/api/health').set(auth(adminToken));
+  assert.equal(signedIn.body.timezone, 'Africa/Cairo', 'the dashboard still reads the timezone');
+  assert.equal(signedIn.body.retentionDays, 30);
 });

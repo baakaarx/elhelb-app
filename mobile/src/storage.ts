@@ -1,5 +1,7 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { CACHE_SAVED_AT_KEY, cachePrefix, FIELD_CACHE_SECTIONS, readCache, SECTION_SPLIT_MARK, writeCache } from './fieldCacheStore';
+import type { KeyValue } from './fieldCacheStore';
 import type { Customer, Product, RepSummary, User, Visit } from './types';
 import { canUseOfflineSession, isOfflineSessionExpired } from './offlineSessionPolicy';
 import { getBootInfo } from '../modules/offline-boot-identity';
@@ -13,7 +15,6 @@ const ACTIVE_USER_KEY = 'mandoub_active_user';
 const GPS_SAVE_WARNING_KEY = 'mandoub_gps_save_warning';
 const OFFLINE_SESSION_KEY = 'mandoub_offline_session_v1';
 const OFFLINE_CACHE_PREFIX = 'mandoub_field_cache_v1';
-const OFFLINE_CACHE_CHUNK_BYTES = 1500;
 
 // SecureStore has no web implementation; the packaged web build uses localStorage.
 const web = Platform.OS === 'web' && typeof localStorage !== 'undefined';
@@ -192,27 +193,6 @@ export async function updateOfflineSessionUser(token: string, user: User): Promi
   if (session) await setOfflineValue(OFFLINE_SESSION_KEY, JSON.stringify({ ...session, user }));
 }
 
-function cachePrefix(userId: string): string {
-  return `${OFFLINE_CACHE_PREFIX}_${encodeURIComponent(userId)}`;
-}
-function splitSecureChunks(value: string): string[] {
-  const chunks: string[] = [];
-  let chunk = '', bytes = 0;
-  for (const character of value) {
-    const point = character.codePointAt(0)!;
-    const size = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
-    if (bytes + size > OFFLINE_CACHE_CHUNK_BYTES) {
-      chunks.push(chunk);
-      chunk = '';
-      bytes = 0;
-    }
-    chunk += character;
-    bytes += size;
-  }
-  if (chunk) chunks.push(chunk);
-  return chunks;
-}
-
 let fieldCacheOperations: Promise<void> = Promise.resolve();
 function queueFieldCacheOperation<T>(operation: () => Promise<T>): Promise<T> {
   const next = fieldCacheOperations.then(operation);
@@ -220,34 +200,42 @@ function queueFieldCacheOperation<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/**
+ * The offline cache is stored as one record per section, not as megabytes of 1500-byte chunks.
+ *
+ * SecureStore is a Keystore/Keychain call per item, and the cache used to be split into 1500-byte
+ * chunks — so a cache of a few hundred kilobytes was a few hundred separate encrypted writes on
+ * every refresh, each one crossing into the OS. `updateOfflineFieldCache` read every chunk and wrote
+ * every chunk back, several times a minute while the app was open, to change a list or two.
+ *
+ * The limit it was working around is real (a single SecureStore value is bounded), but the answer is
+ * not to write the whole cache in pieces: it is to write the section that changed. Each section now
+ * lives under its own key, only sections whose content differs are written, and a section is split
+ * only if it is genuinely larger than one value can hold. A refresh that changes the visit list no
+ * longer rewrites the customer book and the product catalogue with it.
+ */
 async function readFieldCache(userId: string): Promise<OfflineFieldCache | null> {
-  const prefix = cachePrefix(userId);
-  const count = Number(await getOfflineValue(`${prefix}_count`));
-  if (!Number.isSafeInteger(count) || count < 1 || count > 10000) return null;
-  let raw = '';
-  for (let index = 0; index < count; index++) {
-    const chunk = await getOfflineValue(`${prefix}_${index}`);
-    if (chunk === null) return null;
-    raw += chunk;
-  }
-  try {
-    const value: unknown = JSON.parse(raw);
-    if (!value || typeof value !== 'object') return null;
-    const cache = value as Partial<OfflineFieldCache>;
-    if (cache.version !== 1 || cache.userId !== userId || !Array.isArray(cache.visits)
-      || !Array.isArray(cache.customers) || !Array.isArray(cache.products)) return null;
-    return cache as OfflineFieldCache;
-  } catch { return null; }
+  const value = await readCache(offlineKeyValue(), userId);
+  if (!value) return null;
+  const cache = { version: 1, userId, savedAt: 0, ...value } as Partial<OfflineFieldCache>;
+  // `savedAt` now comes back from its own key; zero still means «the age is not known» for a cache
+  // written by an older build, and the screens say so instead of printing 1970.
+  // The shape check is the same as before: a cache is only used if it has the lists the screens read.
+  if (cache.version !== 1 || cache.userId !== userId || !Array.isArray(cache.visits)
+    || !Array.isArray(cache.customers) || !Array.isArray(cache.products)) return null;
+  return cache as OfflineFieldCache;
 }
 
 async function writeFieldCache(cache: OfflineFieldCache): Promise<void> {
-  const prefix = cachePrefix(cache.userId);
-  const previousCount = Number(await getOfflineValue(`${prefix}_count`)) || 0;
-  const chunks = splitSecureChunks(JSON.stringify(cache));
-  await setOfflineValue(`${prefix}_count`, String(Math.max(previousCount, chunks.length)));
-  for (let index = 0; index < chunks.length; index++) await setOfflineValue(`${prefix}_${index}`, chunks[index]);
-  for (let index = chunks.length; index < previousCount; index++) await setOfflineValue(`${prefix}_${index}`, null);
-  await setOfflineValue(`${prefix}_count`, String(chunks.length));
+  await writeCache(offlineKeyValue(), cache.userId, cache as unknown as Record<string, unknown>);
+}
+
+/**
+ * The cache layout works against this, not against SecureStore directly, so the number of
+ * Keystore operations a refresh costs is decided in one testable place (`fieldCacheStore`).
+ */
+function offlineKeyValue(): KeyValue {
+  return { get: getOfflineValue, set: setOfflineValue };
 }
 
 export async function getOfflineFieldCache(userId: string): Promise<OfflineFieldCache | null> {
@@ -278,11 +266,29 @@ export async function updateOfflineFieldCache(userId: string, patch: Partial<Omi
   });
 }
 
+/**
+ * Erases the cache completely, in the shape it is actually stored.
+ *
+ * This has to know every key the writer can produce, and the two used to disagree: the cache is now
+ * one key per section, plus a piece key for a section that had to be split, plus the version marker.
+ * Missing the version marker would have left a cache that still reads as present, and missing the
+ * piece keys would have left a customer book on the device after the account was signed out.
+ */
 async function clearFieldCache(userId: string): Promise<void> {
   const prefix = cachePrefix(userId);
-  const count = Number(await getOfflineValue(`${prefix}_count`)) || 0;
-  for (let index = 0; index < count; index++) await setOfflineValue(`${prefix}_${index}`, null);
-  await setOfflineValue(`${prefix}_count`, null);
+  for (const section of FIELD_CACHE_SECTIONS) {
+    const key = `${prefix}_${section}`;
+    const head = await getOfflineValue(key);
+    if (head && head.startsWith(SECTION_SPLIT_MARK)) {
+      const count = Number(head.slice(SECTION_SPLIT_MARK.length));
+      if (Number.isSafeInteger(count) && count > 0 && count <= 10000) {
+        for (let index = 0; index < count; index++) await setOfflineValue(`${key}_${index}`, null);
+      }
+    }
+    await setOfflineValue(key, null);
+  }
+  await setOfflineValue(`${prefix}_${CACHE_SAVED_AT_KEY}`, null);
+  await setOfflineValue(`${prefix}_version`, null);
 }
 
 export async function clearOfflineSession(userId?: string, expectedToken?: string): Promise<void> {
@@ -305,8 +311,14 @@ export const getGpsSaveWarning = () => getPrivateString(GPS_SAVE_WARNING_KEY);
 export const setGpsSaveWarning = (value: string | null) => setPrivateString(GPS_SAVE_WARNING_KEY, value);
 
 /**
- * Removes everything this device keeps about the signed-in engineer: token, consent stamp and
- * the active shift. Used by logout and by account deletion (the store-mandated path).
+ * Clears the tracking state that survives a sign-out: the shift binding, the active shift, the
+ * consent stamp and the active user id.
+ *
+ * It does **not** clear the token, and the comment that said it did was wrong. Sign-out and expiry
+ * clear the session separately — `clearCurrentSession` and `logout` both run before this — so the
+ * token is already gone by the time this is called, and clearing it here as well would be a second
+ * owner of the same secret. Naming it in this comment was how a later reader would conclude that
+ * removing the call would leave a token behind, which is the opposite of true.
  */
 export async function clearDeviceData(): Promise<void> {
   await Promise.all([setTrackingBinding(null).catch(() => undefined), setActiveShift(null), setConsentAt(null), setActiveUserId(null)]);

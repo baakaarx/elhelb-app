@@ -17,6 +17,7 @@ import Customers from './Customers';
 import Sales from './Sales';
 import Collections from './Collections';
 import Warehouses from './Warehouses';
+import Purchases from './Purchases';
 import Staff from './Staff';
 import SearchableList from './SearchableList';
 import { orderChime } from './orderSound';
@@ -27,7 +28,7 @@ import StockSettlements from './StockSettlements';
 import StockLots from './StockLots';
 import StorageReport from './Storage';
 
-type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections' | 'storage';
+type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections' | 'storage' | 'purchases';
 const tabs: { id: Tab; label: string }[] = [
   { id: 'live', label: 'مركز العمليات' },
   { id: 'monthly', label: 'السجل الشهري' },
@@ -36,6 +37,7 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'customers', label: 'العملاء' },
   { id: 'products', label: 'المبيعات' },
   { id: 'collections', label: 'تحصيل الميدان' },
+  { id: 'purchases', label: 'المشتريات والربح' },
   { id: 'warehouses', label: 'المخازن' },
   { id: 'stocktakes', label: 'الجرد والتسويات' },
   { id: 'storage', label: 'المساحة' },
@@ -461,6 +463,20 @@ export default function App() {
                           if (percent === null) return null;
                           return <span className="pill warn" title={`آخر قراءة من ${ago(latestBattery(rep)?.recordedAt ?? null, clock)}`}>بطارية {formatNumber(percent)}٪</span>;
                         })()}
+                        {/* Work the phone is holding that never reached the office. Shown only when
+                            the phone reports it at all: a build that does not is «unknown», and an
+                            unknown is not an all-clear. A rejection is the louder of the two, because
+                            it will not retry on its own. */}
+                        {rep.outbox && rep.outbox.rejected > 0 && (
+                          <span className="pill warn" title={`${formatNumber(rep.outbox.rejected)} عنصر رفضه السيرفر ومحتاج مراجعة على الهاتف`}>
+                            مرفوض على الهاتف {formatNumber(rep.outbox.rejected)}
+                          </span>
+                        )}
+                        {rep.outbox && rep.outbox.rejected === 0 && rep.outbox.pending > 0 && (
+                          <span className="pill" title={`${formatNumber(rep.outbox.pending)} عنصر في انتظار المزامنة`}>
+                            معلّق {formatNumber(rep.outbox.pending)}
+                          </span>
+                        )}
                         <span className={rep.online ? 'status ok' : 'status'} title={rep.online ? 'متصل' : 'غير متصل'} />
                         <small className="mono">{formatNumber(rep.distanceMeters / 1000)} كم</small>
                       </button>
@@ -477,6 +493,11 @@ export default function App() {
                       <div><dt>آخر موقع</dt><dd>{ago(selected.location?.recordedAt ?? null, clock)}</dd></div>
                       <div><dt>دقة الموقع</dt><dd>{selected.location?.accuracy ? `${formatNumber(selected.location.accuracy)} م` : '—'}</dd></div>
                       <div><dt>البطارية</dt><dd>{batteryText(selected, clock)}</dd></div>
+                      {/* «—» and «٠» are different answers: the first means this phone never said,
+                          the second means it said it has nothing waiting. */}
+                      <div><dt>بيانات على الهاتف</dt><dd>{selected.outbox
+                        ? `${formatNumber(selected.outbox.rejected)} مرفوض · ${formatNumber(selected.outbox.pending)} معلّق · آخر تقرير ${ago(selected.outbox.reportedAt, clock)}`
+                        : '— (الهاتف ما بلّغش)'}</dd></div>
                       {/* Measured from the trail, not from the phone's speed sensor: this is what
                           "كان واقف من الصبح" means when someone has to answer for it. */}
                       <div><dt>وقوف متواصل</dt><dd>{(selected.stationaryMinutes ?? 0) >= 5 ? `${formatNumber(selected.stationaryMinutes!)} دقيقة في نفس المنطقة` : '—'}</dd></div>
@@ -542,6 +563,7 @@ export default function App() {
         {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} onInvoice={id=>{setInvoiceOrderId(id);navigate('products');}} version={reportsVersion} ordersVersion={ordersVersion} openOrdersRequest={openOrdersRequest} sentOrders={overview?.sentOrders ?? 0} timezone={overview?.timezone} />}
         {tab === 'customers' && <Customers timezone={overview?.timezone} />}
         {tab === 'products' && (typeof globalThis.crypto?.randomUUID === 'function' ? <Sales timezone={overview?.timezone} userId={user.id} ordersVersion={ordersVersion} requestedOrderId={invoiceOrderId} onOrderRequestHandled={()=>setInvoiceOrderId(null)} /> : <section className="page"><h2>المبيعات</h2><p className="error" role="alert">المتصفح لا يوفر حماية معرّفات العمليات على هذا الرابط. افتح اللوحة على نفس جهاز السيرفر عبر localhost، أو استخدم رابط HTTPS آمنًا ومتصفحًا حديثًا.</p></section>)}
+        {tab === 'purchases' && <Purchases timezone={overview?.timezone} />}
         {tab === 'warehouses' && <Warehouses userId={user.id} />}
         {tab === 'stocktakes' && <>
           <StockSettlements timezone={overview?.timezone} />

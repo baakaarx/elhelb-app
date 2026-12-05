@@ -13,6 +13,14 @@ export interface Outbox {
   remove(key: string): Promise<void>;
   bump(key: string): Promise<void>;
   reject(key: string): Promise<void>;
+  /**
+   * Rewrite a queued payload in place, keeping its id, order and attempts.
+   *
+   * Used when an order was queued behind a visit that the server has permanently refused: the order
+   * is a sale document and must still reach the office, but it can no longer reference a visit that
+   * will never exist. Detaching it is the only way to send it without inventing a visit.
+   */
+  replacePayload(key: string, payload: unknown): Promise<void>;
   unreject(key: string): Promise<void>;
   count(kind?: OutboxKind): Promise<number>;
   /** Drops everything queued on the device (used when an account is erased). */

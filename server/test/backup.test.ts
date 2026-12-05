@@ -51,7 +51,9 @@ test('the nightly backup produces a file that opens and holds the data', () => {
     const db = new DatabaseSync(copy);
     try {
       assert.equal(db.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok');
-      assert.equal((db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c, 1);
+      // One real account plus the reserved row that owns deleted accounts' receipts, which every
+      // new database carries. The test is about the backup holding the engineer, so it counts him.
+      assert.equal((db.prepare("SELECT COUNT(*) AS c FROM users WHERE id<>'00000000-0000-4000-8000-000000000000'").get() as { c: number }).c, 1);
       assert.equal((db.prepare('SELECT COUNT(*) AS c FROM locations').get() as { c: number }).c, 1);
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }

@@ -6,6 +6,7 @@ import type { Store } from './db.js';
 import { hashPassword, verifyPassword } from './auth.js';
 import { MIN_ADMIN_PASSWORD_LENGTH } from './config.js';
 import { capLotsToShelf } from './stockLots.js';
+import { recordInventoryLoss } from './inventoryLoss.js';
 
 const name = z.string().trim().min(2).max(120);
 const id = z.string().trim().min(1).max(64);
@@ -273,6 +274,16 @@ export function createWarehouseRouter(store: Store) {
       m.kind === 'out' ? 'manual' : (m.kind === 'in' ? 'in' : m.kind), res.locals.user.id,res.locals.user.name,Date.now());
         // A transfer moves goods, so their batches and dates move with them.
         if (m.kind === 'transfer' && from && to) transferBatches(store, from, to, m.productId, milli, Date.now());
+        /*
+         * A write-off is money leaving the shop, and until now it left no record of how much.
+         *
+         * `out` is the operator's own entry with a note — a sack dropped, a bottle broken, stock
+         * given away. Only this kind produces a loss row: a transfer moves goods between shelves and
+         * an `in` adds them, so neither is a loss, and an opening balance is not either.
+         */
+        if (m.kind === 'out' && from) {
+          recordInventoryLoss(store, { movementId: m.id, productId: m.productId, warehouseId: from, milliQty: milli, source: 'manual' });
+        }
         store.audit(res.locals.user.id, 'warehouse.movement', { movementId:m.id, kind:m.kind, productId:m.productId, from, to, qty:m.qty });
       });
     } catch (e) {

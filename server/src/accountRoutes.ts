@@ -1,5 +1,6 @@
 import type { Express, RequestHandler } from 'express';
 import { z } from 'zod';
+import { DELETED_REP_ID } from './db.js';
 import type { Store } from './db.js';
 import { clearSessionCookies } from './auth.js';
 import { deleteAccountPage, privacyPage } from './privacy.js';
@@ -73,11 +74,50 @@ export function mountAccountRoutes(app: Express, deps: AccountDeps): void {
       store.run('DELETE FROM sessions WHERE user_id=?', user.id);
       // The company order and its author name remain; the account and field data are erased.
       if (user.role === 'rep') store.run('UPDATE orders SET rep_name_snapshot=? WHERE user_id=?', user.name, user.id);
+      /*
+       * Collections, before the account row goes.
+       *
+       * `field_collections_v1.rep_id` is `ON DELETE RESTRICT`, so deleting an engineer who had ever
+       * filed one — approved or not — failed the whole transaction and the route answered 500. The
+       * store requires a deletion path that works, and the manager's route had already solved this
+       * the same way: pending requests are erased because they never became money, and approved ones
+       * are the paperwork behind a real receipt and cannot be.
+       *
+       * The manager's route answers 409 for an approved collection and asks him to deactivate the
+       * account instead. That is right for the office — an engineer cannot decide to erase a receipt.
+       * It is not right for the person deleting his own account: «we will not delete you» is not a
+       * deletion path a store will accept, and the data belongs to him.
+       *
+       * So the approved ones are anonymised rather than erased or refused: the money, the amount, the
+       * date, the receipt id and the office's decision stay exactly as they were — the accounting
+       * record is untouched — and the person is removed from them. `rep_id` points at a per-account
+       * marker instead of a user, and the snapshotted name becomes a placeholder.
+       */
+      // Point them at the reserved row, not at a made-up string: the foreign key is checked against
+      // `users`, so `deleted:abc123` is refused with FOREIGN KEY constraint failed. That row is
+      // inactive and cannot sign in, which is what makes it a safe owner for orphaned paperwork.
+      store.run("DELETE FROM field_collections_v1 WHERE rep_id=? AND status<>'approved'", user.id);
+      store.run("UPDATE field_collections_v1 SET rep_id=?, rep_name=? WHERE rep_id=? AND status='approved'",
+        DELETED_REP_ID, 'حساب محذوف', user.id);
       store.run('DELETE FROM users WHERE id=?', user.id);
-      // The audit trail outlives the account on purpose: it records that the deletion happened
-      // without keeping anything that identifies the person beyond a short opaque prefix.
+      /*
+       * The trail outlives the account, so the rows that point at it must stop pointing at it.
+       *
+       * `account.delete` itself was already written with a short opaque prefix — that part was
+       * right. What the comment missed is every row the account wrote while it existed: a month of
+       * `shift.start` with coordinates and `shift.idle_report` with a typed reason, all under the
+       * same `user_id`, all outside the retention sweep. Deleting the user did not touch them, so
+       * the person was still identifiable in the trail after «deletion».
+       *
+       * They are re-pointed at the same opaque prefix the `account.delete` row uses, which keeps the
+       * history of what happened and removes who it happened to. The rows themselves stay: an audit
+       * trail that can lose its own entries on request is not an audit trail. The typed reasons and
+       * coordinates in them are emptied by the retention sweep, and no longer written at all.
+       */
+      const opaque = `deleted:${String(snapshot.id).slice(0, 8)}`;
+      store.run('UPDATE audit_log SET user_id=? WHERE user_id=?', opaque, user.id);
       store.run('INSERT INTO audit_log(user_id,action,created_at,metadata) VALUES (?,?,?,?)',
-        `deleted:${String(snapshot.id).slice(0, 8)}`, 'account.delete', Date.now(), JSON.stringify({ role: snapshot.role }));
+        opaque, 'account.delete', Date.now(), JSON.stringify({ role: snapshot.role }));
     });
     if (lastAdmin) { res.status(409).json({ error: 'هذا آخر حساب مدير. أضف مديرًا آخر أو احذف الحساب من قاعدة البيانات على السيرفر.', code: 'LAST_ADMIN' }); return; }
     deps.disconnectUser(snapshot.id);

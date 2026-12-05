@@ -10,10 +10,10 @@ import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
 import { z } from 'zod';
-import { AUTO_CLOSED_OUTCOME, runCleanup, Store } from './db.js';
+import { AUTO_CLOSED_OUTCOME, DELETED_REP_ID, runCleanup, Store } from './db.js';
 import { MIN_ADMIN_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
 import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, setSessionExpiryHeaders, SESSION_MS } from './auth.js';
-import { dayBounds, distanceMeters, haversine, localDate, type GeoPoint } from './geo.js';
+import { dayBounds, distanceMeters, haversine, identicalRun, implausibleMove, localDate, type GeoPoint } from './geo.js';
 import { classifySilence, LOW_BATTERY_PERCENT, PRESENT_FRESH_MS, stationaryMinutes } from './fieldStatus.js';
 import { elapsedMinutesText } from './elapsedTime.js';
 import { deleteAccountPage, privacyPage } from './privacy.js';
@@ -22,6 +22,7 @@ import { consumeTotpCode } from './totp.js';
 import { createAgentRouter } from './agent/router.js';
 import { createFieldCollectionsRouter } from './fieldCollections.js';
 import { createStockRouter } from './stock.js';
+import { createPurchasesRouter } from './purchases.js';
 import { createStockLotsRouter } from './stockLots.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountWorkPriorities } from './workPriorities.js';
@@ -34,6 +35,7 @@ import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
 
 import { installArabicValidation } from './zodArabic.js';
+import { backfillInventoryLoss } from './inventoryLoss.js';
 
 const CONSENT_VERSION = '1.0';
 /** How far a phone's clock may run ahead before every fix in the batch is refused. */
@@ -124,6 +126,13 @@ const customerFields = z.object({
   notes: z.string().trim().max(1000).default(''),
   stage: z.enum(CUSTOMER_STAGES).default('new'),
   lostReason: z.string().trim().max(300).default(''),
+  /*
+   * Where the customer actually is. Optional, and staying optional is the point: a business that has
+   * been running for years has customers entered before this existed, and a coordinate typed from
+   * memory is worse than none — it would make every honest check-in look like a bad one.
+   */
+  lat: z.number().finite().min(-90).max(90).nullable().optional(),
+  lng: z.number().finite().min(-180).max(180).nullable().optional(),
 });
 // repId is only meaningful on create. Null is a real answer — «the company's customer, not handed to
 // anybody yet» — and a wrong id is refused rather than quietly read as «nobody».
@@ -248,6 +257,19 @@ export function createApp(overrides: Partial<Config> = {}) {
   installArabicValidation();
   const config = { ...readConfig(), ...overrides };
   const store = new Store(config.dbPath, { seedDefaultPriceTiers: !config.production });
+  /*
+   * A database restored from a release that predates `inventory_loss_values_v1` has a year of
+   * write-offs and counts with no cost on them. They are priced here, once, at boot: the table is
+   * idempotent, so every later start finds them all recorded and writes nothing. A failure must not
+   * stop the server — the shop still has to sell — so it is logged and the report keeps counting the
+   * unpriced movements, which is the honest state rather than a refusal to open.
+   */
+  try {
+    const priced = backfillInventoryLoss(store);
+    if (priced > 0) console.log(`inventory loss: priced ${priced} movement(s) recorded before the table existed`);
+  } catch (error) {
+    console.error('inventory loss backfill failed; unpriced movements stay counted in the profit report:', error);
+  }
   const app = express();
   const httpServer = createServer(app);
   const originCheck = (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
@@ -283,6 +305,37 @@ export function createApp(overrides: Partial<Config> = {}) {
   // A receipt photo is a base64 data URL and cannot fit the ordinary 128 KB budget, so this one
   // route gets its own parser before the global one. It is still finite, and the router refuses a
   // string longer than its own cap with an Arabic sentence the engineer can act on.
+  /*
+   * A cheap gate before any body is read.
+   *
+   * `express.json` used to run on every request, from the first byte, and only then did the API
+   * limiter get a look. Reading the body first means a caller can make the process allocate and
+   * parse up to the limit — 128 KB, or 768 KB on the collections route — before anything counts
+   * the call, and an anonymous flood can spend the whole memory budget without a single request
+   * being throttled. An announced `Content-Length` above the route's own cap is refused here,
+   * without reading a body at all, so an oversized upload costs one header parse.
+   *
+   * This is not the authorization limit and does not replace it: it is per-address, it is loose,
+   * and it only guards the parse. Requests that carry no body pass through untouched.
+   */
+  const bodyGate = rateLimit({
+    windowMs: 60000,
+    limit: config.bodyGateLimit,
+    standardHeaders: false,
+    legacyHeaders: false,
+    skip: (req) => !req.headers['content-length'] && !req.headers['transfer-encoding'],
+    message: { error: 'طلبات كثيرة جدًا. حاول بعد دقيقة.' },
+  });
+  app.use((req, res, next) => {
+    const declared = Number(req.headers['content-length']);
+    // Chunked bodies have no declared length; the route's own limit still bounds them.
+    const cap = req.path.startsWith('/api/field-collections') ? 768 * 1024 : 128 * 1024;
+    if (Number.isFinite(declared) && declared > cap) {
+      res.status(413).json({ error: 'حجم البيانات المرسلة أكبر من المسموح.' });
+      return;
+    }
+    bodyGate(req, res, next);
+  });
   app.use('/api/field-collections', express.json({ limit: '768kb' }));
   app.use(express.json({ limit: '128kb' }));
   // Anonymous calls are counted per address; signed-in ones per session token. Keying only by
@@ -318,6 +371,10 @@ export function createApp(overrides: Partial<Config> = {}) {
   // the engineer files his own; each route checks the role it needs.
   app.use('/api/field-collections', auth, createFieldCollectionsRouter(store));
   app.use('/api/stock', auth, createStockRouter(store));
+  // The buying side: what the goods cost. Mounted under the same path as the rest of the warehouse
+  // so a storekeeper's screens and an owner's reports read one API, but the routes inside are
+  // admin-only — a warehouseman receives goods, he does not agree their price.
+  app.use('/api/stock', auth, createPurchasesRouter(store));
   app.use('/api/stock', auth, createStockLotsRouter(store, config.timezone));
   app.use('/api/sales-insights', adminOnly, createInsightsRouter(store,config.timezone));
   // «أولويات الشغل» — the morning screen — answers only questions about the books, so it lives in
@@ -364,6 +421,21 @@ export function createApp(overrides: Partial<Config> = {}) {
   const LOGIN_FAILURE_LIMIT = config.loginAccountLimit;
   const LOGIN_FAILURE_WINDOW = config.loginRateLimit.windowMs;
   const loginFailures = new Map<string, { count: number; resetAt: number }>();
+  /*
+   * The manager account is never locked out by password guessing.
+   *
+   * The per-account freeze is right for an engineer: a leaked password list is replayed across many
+   * addresses, and slowing one account down costs the attacker guesses. For the one account that can
+   * do everything, the same rule hands anyone who knows the address a lever — six wrong passwords
+   * from anywhere stop the manager from signing in for the rest of the window, and repeating it keeps
+   * him out. The address is public: it is the one printed on invoices and given to the team.
+   *
+   * What still protects it, without that lever: the per-IP limiter in front of this route, scrypt on
+   * every attempt (unknown accounts included, so there is no cheap path), and the second factor the
+   * manager needs after the password. Wrong passwords are still counted for the audit trail — they
+   * just do not freeze this one account.
+   */
+  const lockedOutAccount = (email: string) => email.trim().toLowerCase() === String(config.adminEmail).trim().toLowerCase();
   function loginIsFrozen(email: string): boolean {
     const record = loginFailures.get(email);
     return !!record && record.resetAt > Date.now() && record.count >= LOGIN_FAILURE_LIMIT;
@@ -472,10 +544,58 @@ export function createApp(overrides: Partial<Config> = {}) {
         silenceMinutes: location ? Math.max(0, Math.round((Date.now() - Number(location.recorded_at)) / 60000)) : null,
         battery: battery?.percent ?? null,
       },
+      /*
+       * What this phone is still holding. `null` means «this build does not report it» — an old
+       * app, or a phone that has not called presence since the update — and is deliberately not
+       * `0`, which would read as «everything is delivered» on a phone that never said so.
+       */
+      outbox: outboxStatus(user.id),
     };
   }
+  /*
+   * A phone can hold field work the office cannot see.
+   *
+   * An order or a check-in the server refused — or one still waiting to be retried — sits in the
+   * device outbox with a counter the office had no way to read. From the office everything looked
+   * delivered: the customer's balance matched, the visit was closed, nothing was pending. The
+   * engineer's phone disagreed, and nobody could tell until the month was reconciled.
+   *
+   * The phone reports the counts on a call it already makes every fifteen seconds while the app is
+   * open (`/api/me/shift`), and the office sees them on the team card. Only counts cross the wire —
+   * no payload, no customer name — and a phone that predates this field reports nothing, which the
+   * office reads as «unknown», never as «all clear».
+   */
+  const outboxReport = z.object({
+    pending: z.number().int().min(0).max(100000),
+    rejected: z.number().int().min(0).max(100000),
+  }).strict();
+  /**
+   * Reads the outbox counts from `?pending=` and `?rejected=`.
+   *
+   * Query parameters, not a body, because the call that carries them is a GET the app polls; a GET
+   * with a body is not something every proxy forwards. Returns false only when a count was sent and
+   * is not a small non-negative integer — a phone that sends neither is simply an old build.
+   */
+  function recordOutbox(userId: string, query: Record<string, unknown>): boolean {
+    const raw = query?.pending === undefined && query?.rejected === undefined
+      ? undefined : { pending: query.pending, rejected: query.rejected };
+    if (raw === undefined) return true;
+    const parsed = outboxReport.safeParse({ pending: Number(raw.pending), rejected: Number(raw.rejected ?? 0) });
+    if (!parsed.success) return false;
+    store.run('INSERT INTO outbox_status_v1(user_id, pending, rejected, reported_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET pending=excluded.pending, rejected=excluded.rejected, reported_at=excluded.reported_at',
+      userId, parsed.data.pending, parsed.data.rejected, Date.now());
+    return true;
+  }
+  function outboxStatus(userId: string) {
+    const row = store.get('SELECT pending, rejected, reported_at FROM outbox_status_v1 WHERE user_id=?', userId);
+    if (!row) return null;
+    return { pending: Number(row.pending), rejected: Number(row.rejected), reportedAt: Number(row.reported_at) };
+  }
   function overview() {
-    const reps = store.all("SELECT * FROM users WHERE role='rep' ORDER BY created_at, name").map(repSnapshot);
+    // `id<>?` and not `active=1`: the live map is built from this list, and an engineer who was
+    // deactivated must keep his last position on it. The reserved row that owns a deleted account's
+    // receipts is excluded explicitly — it is inactive, but so is a real engineer on leave.
+    const reps = store.all("SELECT * FROM users WHERE role='rep' AND id<>? ORDER BY created_at, name", DELETED_REP_ID).map(repSnapshot);
     // The orders tab's badge: what the field sent and the office has not opened yet.
     const sentOrders = (store.get("SELECT COUNT(*) AS c FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id)")?.c as number) || 0;
     const latestNotice = store.get("SELECT id,metadata FROM audit_log WHERE action='order.notification' ORDER BY id DESC LIMIT 1");
@@ -656,15 +776,50 @@ export function createApp(overrides: Partial<Config> = {}) {
     socket.join(`user:${user.id}`);
     if (user.role === 'admin') { socket.join('admins'); socket.emit('overview', overview()); }
     else socket.emit('shift', store.get('SELECT * FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', user.id) || null);
-    invalidateKpis(); broadcast();
-    socket.on('disconnect', broadcast);
+    /*
+     * Connecting a socket is not a change to anything the rollup reads.
+     *
+     * Both this handler and `disconnect` used to call `invalidateKpis()` and `broadcast()`. Neither
+     * is a write: distance, visits, reports and collections all come from the tables, and presence
+     * is derived from the socket adapter and from `last_seen` when a request arrives. Clearing here
+     * meant every open dashboard rebuilt the whole rollup — the expensive part, one query set per
+     * rep — because a phone reconnected on a weak signal, and `broadcast()` then made every admin
+     * recompute and repaint. On a rep with a flapping connection this repeated all day.
+     *
+     * The overview still reaches a new client: an admin is sent one on connect just above, and a
+     * rep is sent his shift. Writes keep invalidating and broadcasting exactly as before.
+     */
+    socket.on('disconnect', () => {
+      // A departure is not a data change either. The dashboard's «مفيش إشارة» state is computed
+      // from `last_seen` and the adapter at request time, so it becomes right on the next poll
+      // without every disconnecting phone clearing the cache.
+    });
   });
 
-  app.get('/api/health', (_req, res) => { res.json({ ok: true, timezone: config.timezone, retentionDays: config.retentionDays, consentVersion: CONSENT_VERSION, staleGpsMinutes: config.staleGpsMinutes, idleReasonMinutes: config.idleReasonMinutes }); });
+  /*
+   * Two audiences, two answers.
+   *
+   * This used to return the deployment's timezone, retention window, consent version and alert
+   * thresholds to anyone who asked — no token, no session. Docker's healthcheck is the only caller
+   * that needs no credentials, and all it needs is «is it up». The rest is configuration: the
+   * timezone and the retention window say how the office keeps records, and the thresholds say how
+   * long someone can go dark before an alert fires. None of that belongs to an anonymous caller.
+   *
+   * So liveness stays open and unchanged — `ok` is always there, and `/api/health` keeps answering
+   * 200 so the container is not marked unhealthy during a deploy — and the details are added only
+   * for a signed-in session. The dashboard reads `timezone` from here, so it keeps working: it sends
+   * a token, as it does for every other call.
+   */
+  app.get('/api/health', (req, res) => {
+    const details = requestToken(req) ? sessionUser(store, requestToken(req)!) : undefined;
+    if (!details) { res.json({ ok: true }); return; }
+    res.json({ ok: true, timezone: config.timezone, retentionDays: config.retentionDays, consentVersion: CONSENT_VERSION, staleGpsMinutes: config.staleGpsMinutes, idleReasonMinutes: config.idleReasonMinutes });
+  });
   app.post('/api/auth/login', rateLimit({ ...config.loginRateLimit, standardHeaders: 'draft-8', legacyHeaders: false, message: { error: 'محاولات دخول كثيرة. انتظر دقيقة.' } }), (req, res) => {
     const parsed = credentials.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'أدخل بريدًا إلكترونيًا صحيحًا وكلمة مرور.' }); return; }
-    if (loginIsFrozen(parsed.data.email)) {
+    // See `lockedOutAccount`: freezing the manager's address lets anyone lock the office out.
+    if (!lockedOutAccount(parsed.data.email) && loginIsFrozen(parsed.data.email)) {
       res.status(429).json({ error: 'محاولات دخول كثيرة على هذا الحساب. انتظر دقيقة أو اطلب من مدير المتابعة تغيير كلمة المرور.', code: 'ACCOUNT_THROTTLED' }); return;
     }
     const user = store.get('SELECT * FROM users WHERE email=? AND active=1', parsed.data.email);
@@ -857,9 +1012,28 @@ export function createApp(overrides: Partial<Config> = {}) {
     const parsed = passwordChangeSchema.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json({ error: 'كلمة المرور الجديدة قصيرة — ١٠ أحرف على الأقل.', code: 'PASSWORD_TOO_SHORT' }); return; }
     const user = res.locals.user;
+    /*
+     * A wrong current password here counts against the account, exactly as a wrong password at the
+     * login form does.
+     *
+     * This route authenticated the caller and then let it guess the current password with no limit
+     * at all: a stolen session — or a shared phone left signed in — could try passwords for as long
+     * as it liked, and the login limiter never saw a thing because the caller never logged in again.
+     * That made the one place a password is checked the easiest place to crack it.
+     *
+     * The same counter and the same window are used, so the two routes cannot disagree about how
+     * many failures an account has, and a successful change clears it like a successful sign-in.
+     */
+    if (loginIsFrozen(user.email)) {
+      res.status(429).json({ error: 'محاولات كثيرة على كلمة المرور. انتظر دقيقة ثم أعد المحاولة.', code: 'ACCOUNT_THROTTLED' }); return;
+    }
     if (!verifyPassword(parsed.data.currentPassword, user.password_hash)) {
+      noteLoginFailure(user.email);
       res.status(403).json({ error: 'كلمة المرور الحالية غير صحيحة.', code: 'WRONG_PASSWORD' }); return;
     }
+    // Deliberately *not* cleared here. A successful change proves the caller knew the old password,
+    // but it is also the one move an attacker holding a session would make, and clearing here would
+    // hand him a fresh budget of guesses on the next request. The failure window expires on its own.
     if (parsed.data.newPassword === parsed.data.currentPassword) {
       res.status(400).json({ error: 'اختر كلمة مرور مختلفة عن الحالية.', code: 'SAME_PASSWORD' }); return;
     }
@@ -932,7 +1106,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     const data = parsed.data;
     if (store.get('SELECT id FROM users WHERE email=?', data.email)) { res.status(409).json({ error: 'البريد الإلكتروني مستخدم بالفعل.' }); return; }
     const id = randomUUID();
-    const usedColors = store.all("SELECT color FROM users WHERE role='rep'").map(row => String(row.color || ''));
+    const usedColors = store.all("SELECT color FROM users WHERE role='rep' AND id<>?", DELETED_REP_ID).map(row => String(row.color || ''));
     store.run('INSERT INTO users(id,name,email,password_hash,role,phone,region,color,created_at) VALUES (?,?,?,?,?,?,?,?,?)', id, data.name, data.email, hashPassword(data.password), 'rep', data.phone, data.region, nextRepColor(usedColors), Date.now());
     store.audit(res.locals.user.id, 'rep.create', { repId: id });
     invalidateKpis(); broadcast();
@@ -1011,6 +1185,12 @@ export function createApp(overrides: Partial<Config> = {}) {
   app.delete('/api/reps/:id', adminOnly, (req, res) => {
     const parsed = deleteRepSchema.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json({ error: 'أكّد الحذف قبل تنفيذها.', code: 'CONFIRM_REQUIRED' }); return; }
+    // The reserved row owns the approved collections of every deleted account. It looks like an
+    // ordinary engineer to this route — role 'rep', no sessions — and deleting it would hit the same
+    // RESTRICT that made deletion fail in the first place, but as a 500 during an ordinary click.
+    if (String(req.params.id) === DELETED_REP_ID) {
+      res.status(409).json({ error: 'الحساب المحجوز لحفظ سجلات الحسابات المحذوفة لا يُحذف.', code: 'RESERVED_ACCOUNT' }); return;
+    }
     const user = store.get("SELECT * FROM users WHERE id=? AND role='rep'", String(req.params.id));
     if (!user) {
       // An address that exists but is not an engineer is a wrong click, not a missing account.
@@ -1094,6 +1274,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     // at most once per 20 s so a chatty client cannot turn every poll into a write.
     const seenAt = Date.now();
     if (seenAt - Number(res.locals.user.last_seen || 0) > 20000) store.run('UPDATE users SET last_seen=? WHERE id=?', seenAt, res.locals.user.id);
+    // What the phone is still holding rides the same poll: an old app sends no `outbox` and is left
+    // alone, and a malformed one is ignored rather than failing the poll the app depends on.
+    recordOutbox(res.locals.user.id, req.query as Record<string, unknown>);
     const shift = store.get('SELECT * FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', res.locals.user.id);
     // The engineer app polls this every fifteen seconds and only reads `shift`, so it asks for
     // `?snapshot=0`; the snapshot walks the whole day's fixes and is kept for API consumers.
@@ -1149,7 +1332,17 @@ export function createApp(overrides: Partial<Config> = {}) {
         store.run(`INSERT INTO locations(point_id,user_id,shift_id,lat,lng,accuracy,speed,heading,battery,recorded_at,received_at,source)
           VALUES (?,?,?,?,?,?,NULL,NULL,NULL,?,?,'gps')`, randomUUID(), res.locals.user.id, id, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, now, now);
         store.run('UPDATE users SET last_seen=? WHERE id=?', now, res.locals.user.id);
-        store.audit(res.locals.user.id, 'shift.start', { consentVersion: CONSENT_VERSION, deviceId: parsed.data.deviceId, lat: parsed.data.location.lat, lng: parsed.data.location.lng });
+        /*
+         * No coordinates and no device id in the trail.
+         *
+         * This row used to carry `lat`, `lng` and `deviceId`, and the audit log has no retention
+         * cutoff — so a full history of where each engineer started every shift, and which handset
+         * he used, was kept forever and outlived the deletion of his account. The shift itself
+         * already records the device, and the location table already records the fix under the
+         * retention window; the trail only has to say that the shift started and under which
+         * consent. Anything that has to age out belongs in a table that ages out.
+         */
+        store.audit(res.locals.user.id, 'shift.start', { consentVersion: CONSENT_VERSION });
         shift = store.get('SELECT * FROM shifts WHERE id=?', id);
       });
     }
@@ -1189,7 +1382,9 @@ export function createApp(overrides: Partial<Config> = {}) {
         }
         store.run('INSERT INTO idle_reports(id,user_id,shift_id,lat,lng,accuracy,reason,duration_minutes,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
           id, res.locals.user.id, shift?.id ?? null, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, parsed.data.reason, idleMinutes, parsed.data.deviceId, now);
-        store.audit(res.locals.user.id, 'shift.idle_report', { reason: parsed.data.reason, idleMinutes, deviceId: parsed.data.deviceId });
+        // The reason is free text a person typed, and it is already stored in `idle_reports`, which
+        // the retention sweep deletes. Copying it here put it beyond that window forever.
+        store.audit(res.locals.user.id, 'shift.idle_report', { idleMinutes });
       }); } catch (error) {
         if ((error as { idleGate?: boolean })?.idleGate) { const e = error as { statusCode: number; message: string; code: string }; res.status(e.statusCode).json({ error: e.message, code: e.code }); return; }
         throw error;
@@ -1206,7 +1401,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     }
     store.run('INSERT INTO idle_reports(id,user_id,shift_id,lat,lng,accuracy,reason,duration_minutes,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
       id, res.locals.user.id, shift?.id ?? null, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, parsed.data.reason, idleMinutes, parsed.data.deviceId, now);
-    store.audit(res.locals.user.id, 'shift.idle_report', { reason: parsed.data.reason, idleMinutes, deviceId: parsed.data.deviceId });
+    store.audit(res.locals.user.id, 'shift.idle_report', { idleMinutes });
     res.status(201).json({ id, idleMinutes, duplicate });
   });
   app.post('/api/shifts/stop', repOnly, (req, res) => {
@@ -1231,8 +1426,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (state.result === 'stopped') broadcast();
     res.json(shiftId ? { ok: true, shiftId, duplicate: state.result === 'duplicate' } : { ok: true });
   });
-  app.post('/api/presence', repOnly, (_req, res) => {
+  app.post('/api/presence', repOnly, (req, res) => {
     store.run('UPDATE users SET last_seen=? WHERE id=?', Date.now(), res.locals.user.id);
+    if (!recordOutbox(res.locals.user.id, req.query as Record<string, unknown>)) { res.status(400).json({ error: 'بيانات غير صالحة.' }); return; }
     broadcast();
     res.json({ ok: true });
   });
@@ -1241,6 +1437,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!parsed.success) { res.status(400).json({ error: 'بيانات الموقع غير صالحة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
     const now = Date.now(), cutoff = now - config.retentionDays * 86400000;
     let accepted = 0, duplicates = 0;
+    let refused: Array<{ id: string; code: string }> = [];
     const historicalFixes: number[] = [];
     let skewMinutes = 0;
     try { store.transaction(() => {
@@ -1271,20 +1468,63 @@ export function createApp(overrides: Partial<Config> = {}) {
         if (!clockSkew || recordedAt <= now) return recordedAt;
         return Math.max(Number(shift.started_at), Math.min(now, recordedAt - clockSkew));
       };
-      for (const point of fresh) {
-        if (!shiftCache.has(point.shiftId)) shiftCache.set(point.shiftId, store.get('SELECT * FROM shifts WHERE id=? AND user_id=?', point.shiftId, res.locals.user.id));
-        const shift = shiftCache.get(point.shiftId);
-        const recordedAt = shift ? stamped(point.recordedAt, shift) : point.recordedAt;
-        if (!shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
-          || (recordedAt === point.recordedAt && recordedAt < Number(shift.started_at))) throw Error('LOCATION_OUTSIDE_SHIFT');
-      }
+      /*
+       * A point that cannot belong to a shift is rejected **alone**, not with its batch.
+       *
+       * This used to `throw` on the first bad point, before anything was written, and the whole
+       * batch — up to eighty fixes taken over a day of driving — was refused. The phone does recover:
+       * it bisects on 4xx and finds the offender. But that costs up to 2n-1 round trips for n points
+       * in the batch, on a connection that is already the reason the fixes were queued, so a bad
+       * point at the wrong moment could lose a day of tracking. The single point is the mistake; the
+       * other seventy-nine are evidence.
+       *
+       * What is written: every point that is inside its shift and not already stored. What is
+       * reported back: how many were accepted, how many were already there, and which were refused
+       * and why — so the phone can mark exactly those for review instead of retrying the batch.
+       */
+      refused = [];
+      /*
+       * A pinned provider calls the *same live phone* many times.
+       *
+       * A stationary engineer is not suspicious — a red light, a warehouse stop, a long visit all look
+       * like a flat line, and refusing those would delete the honest part of the day. What a real
+       * receiver never does is repeat a fix *exactly*, accuracy included, twenty times in a row: it
+       * re-solves and the answer wobbles. A mocked provider pinned to one coordinate has no reason to
+       * wobble, and that silence is the evidence. So the run is judged over the whole batch, once,
+       * and only when every fix in it is identical — see `identicalRun`; the per-point refusal below
+       * covers the other direction (a jump no vehicle could make).
+       */
+      const sameSpot = identicalRun(parsed.data.points);
       for (const p of parsed.data.points) {
         const existing = existingFor(p.id);
         if (existing) {
           if (!matches(p, existing)) throw Error('LOCATION_ID_CONFLICT');
           duplicates++; continue;
         }
-        const recordedAt = stamped(p.recordedAt, shiftCache.get(p.shiftId) as Record<string, any>);
+        if (!shiftCache.has(p.shiftId)) shiftCache.set(p.shiftId, store.get('SELECT * FROM shifts WHERE id=? AND user_id=?', p.shiftId, res.locals.user.id));
+        const shift = shiftCache.get(p.shiftId);
+        const recordedAt = shift ? stamped(p.recordedAt, shift) : p.recordedAt;
+        const outside = !shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
+          || (recordedAt === p.recordedAt && recordedAt < Number(shift.started_at));
+        if (outside) { refused.push({ id: p.id, code: 'LOCATION_OUTSIDE_SHIFT' }); continue; }
+        /*
+         * A fix no vehicle could have produced is refused before it is stored, and refused alone.
+         *
+         * The phone's own mock-location check rests on a flag the OS may not provide, so a device
+         * with a spoofer installed can report anything. Until now the server took the position at its
+         * word: a point 400 km away two minutes after the last one was stored, counted in the day's
+         * distance, and drawn on the map beside honest ones. The check is only against the previous
+         * fix of the same engineer, and only rejects what is physically impossible — see
+         * `implausibleMove` — so a fast car, a tunnel and a lagging clock all still pass.
+         */
+        const previous = store.get('SELECT lat,lng,accuracy,recorded_at FROM locations WHERE user_id=? AND shift_id=? AND recorded_at<=? ORDER BY recorded_at DESC LIMIT 1',
+          res.locals.user.id, p.shiftId, p.recordedAt);
+        if (previous) {
+          const move = implausibleMove({ lat: previous.lat, lng: previous.lng, accuracy: previous.accuracy, recordedAt: previous.recorded_at },
+            { lat: p.lat, lng: p.lng, accuracy: p.accuracy, recordedAt });
+          if (move?.code === 'IMPOSSIBLE_SPEED') { refused.push({ id: p.id, code: 'LOCATION_IMPLAUSIBLE' }); continue; }
+        }
+        if (sameSpot) { refused.push({ id: p.id, code: 'LOCATION_PINNED_PROVIDER' }); continue; }
         store.run(`INSERT INTO locations(point_id,user_id,shift_id,lat,lng,accuracy,speed,heading,battery,recorded_at,received_at,source)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, p.id, res.locals.user.id, p.shiftId, p.lat, p.lng, p.accuracy, p.speed, p.heading, p.battery, recordedAt, now, 'gps');
         store.run('INSERT INTO location_requests_v1(user_id,point_id,request_hash) VALUES(?,?,?)',res.locals.user.id,p.id,hash(p));
@@ -1295,7 +1535,6 @@ export function createApp(overrides: Partial<Config> = {}) {
     }); } catch (error) {
       if ((error as Error).message === 'LOCATION_ID_CONFLICT') { res.status(422).json({error:'معرّف نقطة الموقع مستخدم لبيانات مختلفة أو قديمة لا يمكن تأكيدها. النقطة محفوظة على الهاتف؛ راجع المكتب.',code:'LOCATION_ID_CONFLICT'}); return; }
       if ((error as Error).message === 'CLOCK_SKEW') { res.status(422).json({error:'ساعة الهاتف متقدمة كثيرًا عن السيرفر. فعّل «الوقت التلقائي» في إعدادات الهاتف ثم أعد المحاولة.',code:'CLOCK_SKEW',skewMinutes}); return; }
-      if ((error as Error).message === 'LOCATION_OUTSIDE_SHIFT') { res.status(422).json({error:'نقطة خارج وردية مصرح بها أو خارج مدة الاحتفاظ. لن يتم قبول الدفعة.'}); return; }
       throw error;
     }
     // Recent fixes cannot belong to a completed cached day, so they only refresh the live view.
@@ -1304,7 +1543,12 @@ export function createApp(overrides: Partial<Config> = {}) {
     for (const recordedAt of historicalFixes) invalidateDistanceDay(res.locals.user.id, recordedAt);
     if (historicalFixes.length) invalidateKpis();
     broadcast();
-    res.json({ accepted, duplicates });
+    // `refused` is only sent when something was refused. A phone that predates it does the old
+    // arithmetic `accepted + duplicates === points.length`; on a batch with a refusal that no longer
+    // holds, so such a phone distrusts the reply and bisects — correct, but slow. A phone that
+    // understands `refused` accounts for it and marks exactly those rows. The mobile queue was
+    // updated in the same change as this handler for that reason; do not ship one without the other.
+    res.json(refused.length ? { accepted, duplicates, refused } : { accepted, duplicates });
   });
   // ---- Field visits: check in / check out around a customer with GPS proof ----
   /* ----------------------------------------------------------------------------- العملاء: قائمة الشركة
@@ -1390,9 +1634,9 @@ export function createApp(overrides: Partial<Config> = {}) {
         if (data.priceTierId && !tier) throw customerGateError(404, 'نوع السعر ده مش موجود أو موقوف.', 'TIER_NOT_FOUND');
         if (!owner && store.get('SELECT id FROM customers WHERE rep_id IS NULL AND name COLLATE NOCASE=?', name))
           throw customerGateError(409, `«${name}» موجود في قائمة الشركة بالفعل — عدّل السطر الموجود بدل إضافة نسخة.`, 'CUSTOMER_EXISTS');
-        store.run(`INSERT INTO customers(id,rep_id,name,phone,governorate,district,village,notes,stage,lost_reason,price_tier_id,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, owner?.id ?? null, name, data.phone, data.governorate, data.district, data.village,
-          data.notes, data.stage, data.lostReason, tier?.id ?? null, now, now);
+        store.run(`INSERT INTO customers(id,rep_id,name,phone,governorate,district,village,notes,stage,lost_reason,price_tier_id,lat,lng,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, owner?.id ?? null, name, data.phone, data.governorate, data.district, data.village,
+          data.notes, data.stage, data.lostReason, tier?.id ?? null, data.lat ?? null, data.lng ?? null, now, now);
         store.audit(res.locals.user.id, 'customer.create', { customerId: id, repId: owner?.id ?? null, name, priceTierId: tier?.id ?? null });
       });
     } catch (error) {
@@ -1532,7 +1776,7 @@ export function createApp(overrides: Partial<Config> = {}) {
         u.name AS repName, u.active AS repActive, COUNT(*) AS customers
       FROM customers c JOIN users u ON u.id=c.rep_id
       GROUP BY c.governorate, c.district, c.rep_id`) as Array<Record<string, any>>;
-    const engineers = store.all("SELECT id, name, region, color, active FROM users WHERE role='rep' ORDER BY active DESC, name COLLATE NOCASE") as Array<Record<string, any>>;
+    const engineers = store.all("SELECT id, name, region, color, active FROM users WHERE role='rep' AND id<>? ORDER BY active DESC, name COLLATE NOCASE", DELETED_REP_ID) as Array<Record<string, any>>;
     const sameArea = (row: Record<string, any>, area: { governorate: string; district: string }) =>
       areaWord(row.governorate) === areaWord(area.governorate)
       && areaWord(row.district) === areaWord(area.district);
@@ -2090,7 +2334,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (!shift) throw Object.assign(new Error(offline ? 'الزيارة المتأخرة مرفوضة: مفيش وردية مسجلة في الوقت ده.' : 'ابدأ الوردية أولًا قبل تسجيل الزيارة.'), { statusCode: offline ? 422 : 409, code: offline ? 'OFFLINE_VISIT_REJECTED' : undefined, visitGate: true });
       const lockedOpen = store.get("SELECT id FROM visits WHERE user_id=? AND status='open'", res.locals.user.id);
       if (lockedOpen && !offline) throw Object.assign(new Error('لديك زيارة مفتوحة. أنهِها قبل بدء زيارة جديدة.'), { statusCode: 409, openVisitId: lockedOpen.id, visitGate: true });
-      const lockedCustomer = store.get('SELECT id,name,phone,governorate,district,village,active,rep_id AS repId FROM customers WHERE id=?', data.customerId);
+      const lockedCustomer = store.get('SELECT id,name,phone,governorate,district,village,active,rep_id AS repId,lat,lng FROM customers WHERE id=?', data.customerId);
       if (!lockedCustomer) throw Object.assign(new Error('العميل ده مش في قائمة الشركة.'), { statusCode: 400, code: 'CUSTOMER_NOT_FOUND', visitGate: true });
       if (lockedCustomer.repId !== res.locals.user.id) throw Object.assign(new Error('العميل ده مش من قائمتك — المكتب هو اللي بيحدد مين يخدم كل عميل.'), { statusCode: 403, code: 'CUSTOMER_NOT_YOURS', visitGate: true });
       if (!lockedCustomer.active) throw Object.assign(new Error('العميل متوقف. لو لازم يتزار، خلّي المكتب يرجّعه من شاشة العملاء.'), { statusCode: 409, code: 'CUSTOMER_INACTIVE', visitGate: true });
@@ -2104,6 +2348,22 @@ export function createApp(overrides: Partial<Config> = {}) {
         closedOnArrival ? 'closed' : 'open', checkedInAt, null,
         null, closedOnArrival ? 1 : 0, offline ? 1 : 0,
         closedOnArrival ? AUTO_CLOSED_OUTCOME : '', data.location.lat, data.location.lng, data.location.accuracy ?? null, now);
+      /*
+       * How far the arrival was from the customer, recorded and not enforced.
+       *
+       * A visit kept only the engineer's position, so nothing could compare it with where the
+       * customer actually is — the office read «وصل الساعة ١٠:٤٢» with no way to tell a farm gate from
+       * a café across town. Now that the customer book can hold a coordinate, the distance is
+       * computed at check-in and stored beside the fix.
+       *
+       * It is a number on the visit, not a refusal. A customer's building, a mall and a market stall
+       * all have the same coordinate and different doors; a 500 m radius would refuse honest visits
+       * and teach engineers to fake them. The office can open the visit and see for itself.
+       */
+      if (lockedCustomer.lat != null && lockedCustomer.lng != null) {
+        store.run('UPDATE visits SET arrival_distance_m=? WHERE id=?',
+          Math.round(haversine({ lat: Number(lockedCustomer.lat), lng: Number(lockedCustomer.lng) }, data.location)), data.id);
+      }
       store.audit(res.locals.user.id, offline ? 'visit.check_in_offline' : 'visit.check_in',
         { visitId: data.id, purpose: data.purpose, customerId: lockedCustomer.id, ...(offline ? { recordedAt: checkedInAt } : {}) });
     }); } catch (error) {
@@ -2655,7 +2915,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     const today = localDate(config.timezone);
     const bounds = dayBounds(today, config.timezone);
     const alerts: Array<Record<string, any>> = [];
-    const reps = store.all("SELECT * FROM users WHERE role='rep' AND active=1 ORDER BY name");
+    const reps = store.all("SELECT * FROM users WHERE role='rep' AND active=1 AND id<>? ORDER BY name", DELETED_REP_ID);
     for (const rep of reps) {
       const shift = store.get('SELECT * FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', rep.id);
       const lastFix = store.get('SELECT recorded_at AS at, received_at AS receivedAt, battery FROM locations WHERE user_id=? ORDER BY recorded_at DESC, received_at DESC LIMIT 1', rep.id);
@@ -2942,7 +3202,7 @@ export function createApp(overrides: Partial<Config> = {}) {
   function kpiRows(from: string, to: string) {
     const start = dayBounds(from, config.timezone).start;
     const end = dayBounds(to, config.timezone).end;
-    return store.all("SELECT * FROM users WHERE role='rep' ORDER BY name").map(rep => {
+    return store.all("SELECT * FROM users WHERE role='rep' AND id<>? ORDER BY name", DELETED_REP_ID).map(rep => {
       const distance = rangeDistance(rep.id, start, end);
       const visits = store.get(`SELECT COUNT(*) AS total,
         SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) AS closed,

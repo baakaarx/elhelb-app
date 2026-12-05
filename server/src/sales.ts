@@ -8,8 +8,10 @@ import { XLSX_CONTENT_TYPE } from './xlsx.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 import { officeToday } from './businessDate.js';
+import { dayBounds } from './geo.js';
 import { assertPaymentAllowed, customerBalancePiasters } from './paymentCeiling.js';
 import { lotsFor, takeFromLot } from './stockLots.js';
+import { recordInventoryLoss } from './inventoryLoss.js';
 
 const id = z.uuid();
 const entityId = z.string().trim().min(1).max(64);
@@ -368,6 +370,138 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     res.setHeader('Cache-Control','private, no-store');
     res.json({invoices:rows.slice(0,limit).map(x=>({...x,total:Number(x.total)/100,paid:Number(x.paid)/100})),offset,hasMore:rows.length>limit});
   });
+  /**
+   * «الربح»: what the period earned, what its goods cost, and what is left.
+   *
+   * Until this existed the office could read revenue and never margin — the purchase side of the
+   * business was invisible to the system, so «the month was good» meant the sales number was big.
+   *
+   * Two facts are deliberately kept apart:
+   *   - lines sold from stock with a recorded cost produce a real gross profit;
+   *   - lines sold from stock nobody has ever priced produce **no** profit figure, and their sale
+   *     value is reported as «غير مسعّر» rather than counted as 100% profit. A margin that silently
+   *     treats every unrecorded kilogram as free is worse than no margin at all: it is a number that
+   *     looks complete and is not.
+   */
+  router.get('/profit', (req,res) => {
+    const from=String(req.query.from??''),to=String(req.query.to??'');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to){res.status(400).json({error:'اختار فترة صحيحة للربح (من - إلى).',code:'DATE_INVALID'});return;}
+    const start=dayBounds(from,timezone).start,end=dayBounds(to,timezone).end;
+    const rows=store.all(`SELECT l.id AS lineId,l.sale_id AS saleId,l.product_id AS productId,l.product_name AS productName,
+        l.unit,l.unit_size AS unitSize,l.milli_qty AS qtyMilli,l.line_piasters AS amount,
+        c.unit_cost_milli_piasters AS unitCostMilli
+      FROM office_sales_net_v1 s JOIN office_sales_lines_net_v1 l ON l.sale_id=s.id
+      LEFT JOIN office_sale_line_costs_v1 c ON c.sale_id=l.sale_id AND c.line_id=l.id
+      WHERE s.created_at>=? AND s.created_at<? AND l.milli_qty>0`,start,end) as Array<Record<string,any>>;
+    let revenue=0,cost=0,pricedRevenue=0,unpricedRevenue=0;
+    const byProduct=new Map<string,{productId:string;productName:string;unit:string;unitSize:string;qtyMilli:number;revenue:number;cost:number;unpricedRevenue:number}>();
+    for(const row of rows){
+      const amount=Number(row.amount), qtyMilli=Number(row.qtyMilli);
+      revenue+=amount;
+      let rowCost:number|null=null;
+      if(row.unitCostMilli!==null&&row.unitCostMilli!==undefined){
+        /*
+         * Both numbers are «per thousand» but of different things: the cost is thousandths of a
+         * piaster per *unit*, and the quantity is thousandths of a *unit*. A line of ten sacks at a
+         * cost of 200 piasters is ten sacks times 200 piasters — so the two thousands cancel and the
+         * result is whole piasters. Dividing one more time is the bug that made a 200-pound sack look
+         * like 200,000 pounds of cost.
+         */
+        rowCost=Math.round(Number(row.unitCostMilli)*qtyMilli/1_000_000);
+        cost+=rowCost; pricedRevenue+=amount;
+      } else unpricedRevenue+=amount;
+      const key=String(row.productId);
+      const item=byProduct.get(key)??{productId:key,productName:String(row.productName),unit:String(row.unit),unitSize:String(row.unitSize??''),qtyMilli:0,revenue:0,cost:0,unpricedRevenue:0};
+      item.qtyMilli+=qtyMilli; item.revenue+=amount;
+      if(rowCost===null) item.unpricedRevenue+=amount; else item.cost+=rowCost;
+      byProduct.set(key,item);
+    }
+    /*
+     * What the shop spent that was not stock, in the same period.
+     *
+     * Gross profit alone is the number that flatters: it answers «did the sacks sell above cost» and
+     * the owner hears «did the month make money», while rent and wages never appear. They appear
+     * here, and the net is reported separately — a margin is not a result.
+     */
+    const expenseRows=store.all(`SELECT category,SUM(amount_piasters) AS total FROM expenses_v1
+      WHERE spent_on>=? AND spent_on<=? GROUP BY category`,from,to) as Array<Record<string,any>>;
+    let expenses=0;
+    for(const row of expenseRows) expenses+=Number(row.total);
+    /*
+     * Goods that left the shelf without being sold.
+     *
+     * A supplier return is excluded on purpose: those goods came back as a credit, so the shop is
+     * whole and calling it a loss would understate the month twice — once here and once in what it
+     * owes the supplier. What remains is genuinely gone: write-offs, stocktake shortfalls, and goods
+     * that came back from a customer damaged.
+     *
+     * Counted by the day the movement happened, in the same period as the sales it sits beside.
+     */
+    const lossRows=store.all(`SELECT source,SUM(amount_piasters) AS total,COUNT(*) AS rows,
+        SUM(CASE WHEN source='damaged' THEN amount_piasters ELSE 0 END) AS damaged
+      FROM inventory_loss_values_v1
+      WHERE source<>'supplier_return' AND created_at>=? AND created_at<?
+      GROUP BY source`,start,end) as Array<Record<string,any>>;
+    let losses=0;
+    for(const row of lossRows) losses+=Number(row.total);
+    /*
+     * Movements that took stock off a shelf and have no cost row behind them.
+     *
+     * The test is «no row», not «the product has no price today». A movement priced at boot from the
+     * price of its own month is not unpriced just because the product's average has moved since, and
+     * a write-off made before the item was ever bought is unpriced even though a price exists now.
+     *
+     * Sales are left out for the same reason they are left out of the backfill: their cost is on the
+     * sale line, so calling them unpriced losses would report every good sale as a warning. Supplier
+     * returns are left out because they are not in the loss figure at all — they are a credit.
+     */
+    const unpricedLossRows=store.all(`SELECT COUNT(*) AS n FROM inventory_movements m
+      WHERE m.milli_qty>0
+        AND (
+          -- goods that left a shelf: a write-off, a count, a correction
+          (m.kind IN ('out','count','adjust') AND m.source NOT IN ('sale','sale_correction')
+            AND COALESCE(m.note,'') NOT LIKE 'صرف للفاتورة رقم %')
+          -- damaged goods that came back: an 'in' to the damaged shelf, so no kind-based filter sees it
+          OR (m.kind='in' AND m.source='sale_correction' AND COALESCE(m.note,'') LIKE 'مرتجع تالف لـ%')
+        )
+        -- a supplier return is a credit, not a loss: counting it here would call a credit note a loss
+        AND m.kind<>'supplier_return' AND m.source<>'supplier_return'
+        AND m.created_at>=? AND m.created_at<?
+        AND NOT EXISTS(SELECT 1 FROM inventory_loss_values_v1 l WHERE l.movement_id=m.id)`,start,end) as Array<Record<string,any>>;
+    const unpricedLosses=Number(unpricedLossRows[0]?.n ?? 0);
+    if(![revenue,cost,pricedRevenue,unpricedRevenue,expenses,losses].every(Number.isSafeInteger)){res.status(413).json({error:'الفترة أكبر من الحد الآمن للحساب؛ اختار فترة أقصر.'});return;}
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({
+      from,to,timezone,
+      // Pounds on the way out; the integers above are the arithmetic.
+      revenue:revenue/100, cost:cost/100, grossProfit:(pricedRevenue-cost)/100,
+      pricedRevenue:pricedRevenue/100, unpricedRevenue:unpricedRevenue/100,
+      expenses:expenses/100,
+      expensesByCategory:expenseRows.map(row=>({category:String(row.category),total:Number(row.total)/100})),
+      // Goods that left without being sold, excluding supplier returns (those are a credit).
+      losses:losses/100,
+      lossesBySource:lossRows.map(row=>({source:String(row.source),total:Number(row.total)/100,count:Number(row.rows)})),
+      // Movements in the period whose product has no recorded purchase cost. The loss figure above
+      // therefore describes part of the period, and the screen says so rather than implying zero.
+      unpricedLossMovements:unpricedLosses,
+      // Net of *priced* revenue only: an unpriced sale is excluded from the gross profit above, and
+      // counting its revenue here would make the two numbers describe different things. Losses are
+      // subtracted here and not from the gross profit, because gross profit is about the goods that
+      // sold — the two losses are named beside it.
+      netProfit:(pricedRevenue-cost-expenses-losses)/100,
+      // The share of the period that could actually be costed. Not a decoration: at 40% the profit
+      // number describes 40% of the month, and the screen has to say so next to it.
+      pricedShare:revenue?pricedRevenue/revenue:null,
+      products:[...byProduct.values()].sort((a,b)=>b.revenue-a.revenue||a.productId.localeCompare(b.productId)).map(item=>({
+        productId:item.productId,productName:item.productName,unit:item.unit,unitSize:item.unitSize,
+        qty:item.qtyMilli/1000,revenue:item.revenue/100,
+        cost:item.cost?item.cost/100:null,
+        grossProfit:(item.revenue-item.unpricedRevenue-item.cost)/100,
+        unpricedRevenue:item.unpricedRevenue/100,
+      })),
+    });
+  });
+
   router.get('/overview', (_req,res) => {
     const totals=store.get(`SELECT COUNT(*) AS count,COALESCE(SUM(total_piasters),0) AS sales FROM office_sales_net_v1`)!;
     const paid=Number(store.get('SELECT COALESCE(SUM(paid_piasters),0) AS n FROM office_sales_v1')?.n||0);
@@ -582,8 +716,28 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
             const stock=store.get('SELECT milli_qty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',damagedId,product.product_id);
             if(stock && Number(stock.milli_qty)>Number.MAX_SAFE_INTEGER-damaged)throw Error('STOCK');
             store.run('INSERT INTO warehouse_stock(warehouse_id,product_id,milli_qty) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty',damagedId,product.product_id,damaged);
-            store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,'sale_correction',?,?,?)",randomUUID(),product.product_id,damagedId,damaged,`مرتجع تالف لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
+            const damagedMovement=randomUUID();
+            store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,'sale_correction',?,?,?)",damagedMovement,product.product_id,damagedId,damaged,`مرتجع تالف لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
             store.run('INSERT INTO damaged_return_lines_v1(correction_id,line_id,warehouse_id,milli_qty) VALUES(?,?,?,?)',data.id,x.lineId,damagedId,damaged);
+            /*
+             * Goods that came back damaged are a loss, and the only one in this correction.
+             *
+             * The correction already took those units out of the sale — so the invoice no longer
+             * claims their revenue *or* their cost. What remains is the truth an owner needs: the
+             * shop paid for those sacks and has nothing sellable to show. Without this row the loss
+             * would be invisible, because from the sales side it looks as though the sale never
+             * happened at all.
+             *
+             * The unit cost is the one stored on the invoice line, not today's average: what the
+             * goods cost when they were sold is the amount that was lost.
+             */
+            const lostCost=store.get('SELECT unit_cost_milli_piasters AS cost FROM office_sale_line_costs_v1 WHERE sale_id=? AND line_id=?',current.record.id,x.lineId);
+            recordInventoryLoss(store,{
+              movementId:damagedMovement,productId:String(product.product_id),warehouseId:damagedId,
+              milliQty:damaged,source:'damaged',
+              unitCostMilli:lostCost&&lostCost.cost!==null&&lostCost.cost!==undefined?Number(lostCost.cost):null,
+              at:now,
+            });
           }
         }
       }
@@ -699,7 +853,20 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
           const batch = takeBatches(store, data.id, data.warehouseId, line.productId, line.qtyMilli, officeToday(timezone));
           if (batch === 'expired') throw Error('LOT_EXPIRED');
           if (batch === 'short') throw Error('LOT_SHORT');
-          store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',randomUUID(),data.id,line.productId,line.name,line.unit,line.unitSize,line.qtyMilli,line.priceCents,line.amount);
+          const lineId = randomUUID();
+          store.run('INSERT INTO office_sales_lines_v1 VALUES(?,?,?,?,?,?,?,?,?)',lineId,data.id,line.productId,line.name,line.unit,line.unitSize,line.qtyMilli,line.priceCents,line.amount);
+          /*
+           * What this line cost, fixed now.
+           *
+           * The margin of a sale is a fact about that sale, so it is copied at confirmation the same
+           * way the price is — a purchase next month must not rewrite last month's profit. A product
+           * nobody has ever priced has no cost row, and the profit report says «التكلفة غير مسجلة»
+           * for it instead of counting the whole line as profit.
+           */
+          const cost = store.get('SELECT avg_cost_milli_piasters AS cost FROM products WHERE id=?', line.productId);
+          if (cost && cost.cost !== null && cost.cost !== undefined) {
+            store.run('INSERT INTO office_sale_line_costs_v1(sale_id,line_id,unit_cost_milli_piasters) VALUES(?,?,?)', data.id, lineId, Number(cost.cost));
+          }
           store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'out',?,?,NULL,?,?,'sale',?,?,?)",randomUUID(),line.productId,data.warehouseId,line.qtyMilli,`صرف للفاتورة رقم ${invoiceNumber}`,actor.id,actor.name,now);
         }
         if(data.orderId) store.run('INSERT INTO order_invoice_notices_v1(order_id,user_id,created_at) SELECT id,user_id,? FROM orders WHERE id=? AND user_id IS NOT NULL',now,data.orderId);
