@@ -164,10 +164,20 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     const isCurrent = () => mounted.current && currentUserId.current === user.id
       && getSessionGeneration() === generation && refreshRequestRef.current === request;
     try {
+      /*
+       * The three requests start together.
+       *
+       * The counts are read *inside* the `Promise.all` rather than before it, because awaiting them
+       * first put a storage read — the outbox snapshot, which walks the queue — in front of the
+       * session poll on every single refresh. That is the call that decides whether the session is
+       * still alive; making it wait for a queue read delays the answer the app depends on, and a
+       * session that has already expired stays on screen while the phone counts its own rows.
+       *
+       * `undefined` when the queue cannot be read: the request then carries no counts at all and the
+       * office reads «unknown» rather than «nothing to send». See `outboxCounts`.
+       */
       const [state, nextSummary, nextVisits] = await Promise.all([
-        // `null` when the queue cannot be read: the request then carries no counts at all and the
-        // office reads «unknown» rather than «nothing to send». See `outboxCounts`.
-        shiftState(await outboxCounts(user.id) ?? undefined),
+        outboxCounts(user.id).then(counts => shiftState(counts ?? undefined)),
         mySummary(),
         myVisits(),
       ]);
