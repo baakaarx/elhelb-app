@@ -149,3 +149,23 @@ test('a malformed allowance stops the server instead of silently using the defau
     else process.env.ADVANCE_ALLOWANCE_PIASTERS = original;
   }
 });
+
+test('a committed receipt survives a power cut', async () => {
+  // WAL's usual companion is NORMAL, which skips the fsync at commit. A power cut can then lose the
+  // last transactions without corrupting the file. This server records receipts and stock movements,
+  // so a committed receipt that vanishes is money the office believes it holds.
+  //
+  // Honest limit: removing the pragma from `db.ts` does NOT fail this test, because node:sqlite
+  // currently defaults to FULL. So this asserts the state, it does not prove the pragma is what
+  // produces it. It is still worth having — it fails the day a driver or a config change makes the
+  // default NORMAL, which is exactly when the money would start disappearing.
+  const { store, cleanup } = tempStore();
+  try {
+    assert.equal(Number(store.get('PRAGMA synchronous')?.synchronous), 2, '2 = FULL: fsync at commit');
+    assert.equal(String(store.get('PRAGMA journal_mode')?.journal_mode).toLowerCase(), 'wal');
+    assert.equal(Number(store.get('PRAGMA foreign_keys')?.foreign_keys), 1, 'and referential integrity is on');
+    // A commit still works, so the pragma is not being refused silently.
+    store.run("INSERT INTO customers(id,name,created_at,updated_at) VALUES ('durable','عميل',0,0)");
+    assert.ok(store.get('SELECT id FROM customers WHERE id=?', 'durable'));
+  } finally { cleanup(); }
+});
