@@ -967,6 +967,14 @@ export class Store {
       { table:'shifts', column:'start_lat', sql:'ALTER TABLE shifts ADD COLUMN start_lat REAL' },
       { table:'shifts', column:'start_lng', sql:'ALTER TABLE shifts ADD COLUMN start_lng REAL' },
       { table:'shifts', column:'start_accuracy', sql:'ALTER TABLE shifts ADD COLUMN start_accuracy REAL' },
+      // Where the customer actually is, so a check-in can be compared with it.
+      //
+      // A visit recorded the engineer's position and nothing else, so «وصل للعميل» could be pressed
+      // from anywhere — there was no coordinate to compare against and no way for the office to see
+      // that the visit happened a city away. Null is normal and stays normal: most customers were
+      // entered before this column existed, and the office decides when to fill it in.
+      { table:'customers', column:'lat', sql:'ALTER TABLE customers ADD COLUMN lat REAL' },
+      { table:'customers', column:'lng', sql:'ALTER TABLE customers ADD COLUMN lng REAL' },
       // A per-account second factor. The installation-wide ADMIN_TOTP_SECRET still works as a
       // fallback for the one account that predates this, but a secret shared by an installation is a
       // secret every operator who reads the environment file holds.
@@ -1000,6 +1008,9 @@ export class Store {
       { table:'visits', column:'auto_closed', sql:'ALTER TABLE visits ADD COLUMN auto_closed INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'recorded_offline', sql:'ALTER TABLE visits ADD COLUMN recorded_offline INTEGER NOT NULL DEFAULT 0' },
       { table:'visits', column:'customer_id', sql:'ALTER TABLE visits ADD COLUMN customer_id TEXT REFERENCES customers(id) ON DELETE SET NULL' },
+      // How far the check-in was from the customer's own coordinate, in metres, when the customer has
+      // one. Recorded, never enforced: a mall and a farm gate can share a coordinate.
+      { table:'visits', column:'arrival_distance_m', sql:'ALTER TABLE visits ADD COLUMN arrival_distance_m INTEGER' },
       // The buyer type a customer is quoted at. Nullable, and null means «nobody decided yet» rather
       // than «جملة by default»: an order for such a customer is priced by hand.
       { table:'customers', column:'price_tier_id', sql:'ALTER TABLE customers ADD COLUMN price_tier_id TEXT REFERENCES price_tiers(id) ON DELETE SET NULL' },

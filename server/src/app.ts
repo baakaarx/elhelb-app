@@ -124,6 +124,13 @@ const customerFields = z.object({
   notes: z.string().trim().max(1000).default(''),
   stage: z.enum(CUSTOMER_STAGES).default('new'),
   lostReason: z.string().trim().max(300).default(''),
+  /*
+   * Where the customer actually is. Optional, and staying optional is the point: a business that has
+   * been running for years has customers entered before this existed, and a coordinate typed from
+   * memory is worse than none — it would make every honest check-in look like a bad one.
+   */
+  lat: z.number().finite().min(-90).max(90).nullable().optional(),
+  lng: z.number().finite().min(-180).max(180).nullable().optional(),
 });
 // repId is only meaningful on create. Null is a real answer — «the company's customer, not handed to
 // anybody yet» — and a wrong id is refused rather than quietly read as «nobody».
@@ -1595,9 +1602,9 @@ export function createApp(overrides: Partial<Config> = {}) {
         if (data.priceTierId && !tier) throw customerGateError(404, 'نوع السعر ده مش موجود أو موقوف.', 'TIER_NOT_FOUND');
         if (!owner && store.get('SELECT id FROM customers WHERE rep_id IS NULL AND name COLLATE NOCASE=?', name))
           throw customerGateError(409, `«${name}» موجود في قائمة الشركة بالفعل — عدّل السطر الموجود بدل إضافة نسخة.`, 'CUSTOMER_EXISTS');
-        store.run(`INSERT INTO customers(id,rep_id,name,phone,governorate,district,village,notes,stage,lost_reason,price_tier_id,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, owner?.id ?? null, name, data.phone, data.governorate, data.district, data.village,
-          data.notes, data.stage, data.lostReason, tier?.id ?? null, now, now);
+        store.run(`INSERT INTO customers(id,rep_id,name,phone,governorate,district,village,notes,stage,lost_reason,price_tier_id,lat,lng,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, owner?.id ?? null, name, data.phone, data.governorate, data.district, data.village,
+          data.notes, data.stage, data.lostReason, tier?.id ?? null, data.lat ?? null, data.lng ?? null, now, now);
         store.audit(res.locals.user.id, 'customer.create', { customerId: id, repId: owner?.id ?? null, name, priceTierId: tier?.id ?? null });
       });
     } catch (error) {
@@ -2295,7 +2302,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (!shift) throw Object.assign(new Error(offline ? 'الزيارة المتأخرة مرفوضة: مفيش وردية مسجلة في الوقت ده.' : 'ابدأ الوردية أولًا قبل تسجيل الزيارة.'), { statusCode: offline ? 422 : 409, code: offline ? 'OFFLINE_VISIT_REJECTED' : undefined, visitGate: true });
       const lockedOpen = store.get("SELECT id FROM visits WHERE user_id=? AND status='open'", res.locals.user.id);
       if (lockedOpen && !offline) throw Object.assign(new Error('لديك زيارة مفتوحة. أنهِها قبل بدء زيارة جديدة.'), { statusCode: 409, openVisitId: lockedOpen.id, visitGate: true });
-      const lockedCustomer = store.get('SELECT id,name,phone,governorate,district,village,active,rep_id AS repId FROM customers WHERE id=?', data.customerId);
+      const lockedCustomer = store.get('SELECT id,name,phone,governorate,district,village,active,rep_id AS repId,lat,lng FROM customers WHERE id=?', data.customerId);
       if (!lockedCustomer) throw Object.assign(new Error('العميل ده مش في قائمة الشركة.'), { statusCode: 400, code: 'CUSTOMER_NOT_FOUND', visitGate: true });
       if (lockedCustomer.repId !== res.locals.user.id) throw Object.assign(new Error('العميل ده مش من قائمتك — المكتب هو اللي بيحدد مين يخدم كل عميل.'), { statusCode: 403, code: 'CUSTOMER_NOT_YOURS', visitGate: true });
       if (!lockedCustomer.active) throw Object.assign(new Error('العميل متوقف. لو لازم يتزار، خلّي المكتب يرجّعه من شاشة العملاء.'), { statusCode: 409, code: 'CUSTOMER_INACTIVE', visitGate: true });
@@ -2309,6 +2316,22 @@ export function createApp(overrides: Partial<Config> = {}) {
         closedOnArrival ? 'closed' : 'open', checkedInAt, null,
         null, closedOnArrival ? 1 : 0, offline ? 1 : 0,
         closedOnArrival ? AUTO_CLOSED_OUTCOME : '', data.location.lat, data.location.lng, data.location.accuracy ?? null, now);
+      /*
+       * How far the arrival was from the customer, recorded and not enforced.
+       *
+       * A visit kept only the engineer's position, so nothing could compare it with where the
+       * customer actually is — the office read «وصل الساعة ١٠:٤٢» with no way to tell a farm gate from
+       * a café across town. Now that the customer book can hold a coordinate, the distance is
+       * computed at check-in and stored beside the fix.
+       *
+       * It is a number on the visit, not a refusal. A customer's building, a mall and a market stall
+       * all have the same coordinate and different doors; a 500 m radius would refuse honest visits
+       * and teach engineers to fake them. The office can open the visit and see for itself.
+       */
+      if (lockedCustomer.lat != null && lockedCustomer.lng != null) {
+        store.run('UPDATE visits SET arrival_distance_m=? WHERE id=?',
+          Math.round(haversine({ lat: Number(lockedCustomer.lat), lng: Number(lockedCustomer.lng) }, data.location)), data.id);
+      }
       store.audit(res.locals.user.id, offline ? 'visit.check_in_offline' : 'visit.check_in',
         { visitId: data.id, purpose: data.purpose, customerId: lockedCustomer.id, ...(offline ? { recordedAt: checkedInAt } : {}) });
     }); } catch (error) {
