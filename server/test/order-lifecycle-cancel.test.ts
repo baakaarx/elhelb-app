@@ -131,3 +131,35 @@ test('the engineer cannot cancel an order in the office queue, and a reason is r
   assert.equal(again.body.duplicate, true, 'a retry is acknowledged, not counted twice');
   assert.equal(await waitingForInvoice(), 0);
 });
+
+test('a cancelled order cannot be invoiced afterwards', async () => {
+  /*
+   * The cancellation exists to close an agreement the office will not write up. If an invoice could
+   * still be written against the order, the cancellation would be a label rather than a decision —
+   * and the two screens would disagree about whether the order happened. The sale is refused, and
+   * the sentence says what to do instead: a new order if the customer changed his mind back.
+   */
+  const rep = await createRep(4);
+  const customerId = await createCustomer(rep.id, 4);
+  const orderId = await sentOrder(rep.auth, customerId);
+
+  const warehouse = await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن إلغاء ${stamp}` });
+  assert.equal(warehouse.status, 201, JSON.stringify(warehouse.body));
+  const warehouseId = warehouse.body.warehouse.id as string;
+  const product = await client.post('/api/warehouse/products').set(office).send({ name: `صنف إلغاء ${stamp}`, category: 'other', unit: 'شيكارة' });
+  assert.equal(product.status, 201, JSON.stringify(product.body));
+  const productId = product.body.product.id as string;
+  await client.post('/api/warehouse/movements').set(office)
+    .send({ id: randomUUID(), kind: 'opening', productId, toWarehouseId: warehouseId, qty: 100 });
+
+  const cancelled = await client.post(`/api/orders/${orderId}/cancel`).set(office).send({ reason: 'اتبعتت لعميل غلط' });
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+
+  const invoice = await client.post('/api/sales').set(office).send({
+    id: randomUUID(), customerId, warehouseId, orderId, paid: 0,
+    lines: [{ productId, qty: 2, price: 100 }],
+  });
+  assert.equal(invoice.status, 409, JSON.stringify(invoice.body));
+  assert.equal(invoice.body.code, 'ORDER_CANCELLED');
+  assert.match(invoice.body.error, /طلبية جديدة/, 'and the refusal says what to do instead');
+});
