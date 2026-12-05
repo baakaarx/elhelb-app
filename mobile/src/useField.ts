@@ -7,6 +7,7 @@ import { captureOnce, locationIssueMessage } from './location';
 import { confirmShiftState, requireOwnedShift } from './shiftReconciliation';
 import { getDeviceId, getDeviceName } from './device';
 import { getActiveShift, getOfflineFieldCache, updateOfflineFieldCache } from './storage';
+import { offlineCacheAgeText } from './format';
 import type { Customer, OrderInput, Product, RepSummary, User, Visit, VisitInput } from './types';
 
 export interface CheckOutInput {
@@ -33,6 +34,12 @@ export interface FieldBundle {
    * lost — but the engineer must know the manager cannot see it yet.
    */
   offlineNotice: string;
+  /**
+   * How old the copy restored from the phone is — «محفوظ على الهاتف قبل ٦ أيام» — and empty when
+   * nothing was restored from the device. Without it a list from Monday and a list from last month
+   * looked the same on screen, and the engineer had no way to know what he was acting on.
+   */
+  restoredAgeNotice: string;
   /**
    * Background tracking is not running while a shift is open, so locations stop the moment the
    * screen locks. Shown as a persistent warning — this used to fail silently and the manager
@@ -96,6 +103,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   }, []);
   const acknowledgeGpsNotice = useCallback(async () => { await acknowledgeGpsSaveFailure(); await checkGpsSaveNotice(); }, [checkGpsSaveNotice]);
   const [offlineNotice, setOfflineNotice] = useState('');
+  const [restoredAgeNotice, setRestoredAgeNotice] = useState('');
   const [backgroundNotice, setBackgroundNotice] = useState('');
   const trackingActiveRef = useRef(false);
   // A cached shift can start tracking before a newer server state arrives. A boolean alone
@@ -183,6 +191,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (!isCurrent()) return;
       const cachedSummary = { ...(nextSummary ?? {}), shift: confirmed.shift } as RepSummary;
       const cachedVisits = Array.isArray(nextVisits.visits) ? nextVisits.visits : [];
+      setRestoredAgeNotice('');
       setSummary(cachedSummary);
       setVisits(cachedVisits);
       void updateOfflineFieldCache(user.id, { summary: cachedSummary, visits: cachedVisits })
@@ -274,7 +283,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     if (!user) {
       trackingShiftRef.current = null;
       setTrackingActive(false); setSummary(null); setVisits([]); setQueuedVisits({starts:[],finished:[]}); setBusy(false); setError(''); setGpsSaveNotice('');
-      writeCustomers([]); listOwnerRef.current = null;
+      writeCustomers([]); listOwnerRef.current = null; setRestoredAgeNotice('');
       writeProducts([]); productsOwnerRef.current = null;
       return;
     }
@@ -291,6 +300,9 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
           setVisits(cached.visits);
           writeCustomers(cached.customers);
           writeProducts(cached.products);
+          // The age of what is on screen, said in words. Cleared below the moment a live refresh
+          // succeeds, so a successful connection never leaves an «old copy» label behind.
+          setRestoredAgeNotice(offlineCacheAgeText(cached.savedAt));
           listOwnerRef.current = user.id;
           productsOwnerRef.current = user.id;
         }
@@ -598,7 +610,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   }, [refresh, user?.id, refreshQueuedVisits, onSessionExpired]);
 
   return {
-    summary, visits, queuedVisits, pending, loading, busy, trackingActive, syncNotice, gpsSaveNotice, acknowledgeGpsNotice, offlineNotice, backgroundNotice, error,
+    summary, visits, queuedVisits, pending, loading, busy, trackingActive, syncNotice, gpsSaveNotice, acknowledgeGpsNotice, offlineNotice, restoredAgeNotice, backgroundNotice, error,
     customers, customersLoading, customersNotice, loadCustomers,
     products, productsLoading, productsNotice, loadProducts,
     clearError: () => setError(''),

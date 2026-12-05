@@ -108,3 +108,17 @@ export function agoText(ts: number | null, now = Date.now()) {
   if (hours < 24) return `قبل ${hours} ساعة`;
   return `قبل ${Math.round(hours / 24)} يوم`;
 }
+
+/**
+ * A cache with no age is worse than no cache.
+ *
+ * The field screens restore the last customer book and visit list when the network is gone. Until
+ * now they restored it with no way to say when it was saved — the save time was never written — so a
+ * list from Monday and a list from three weeks ago looked identical, and the engineer had no way to
+ * know what he was about to act on. Zero means «the phone cannot say», which is a different sentence
+ * from «just now», and different again from «six days old».
+ */
+export function offlineCacheAgeText(savedAt: number | null | undefined, now = Date.now()): string {
+  if (!savedAt || !Number.isFinite(savedAt) || savedAt <= 0) return 'منسوخ على الهاتف بلا وقت محفوظ';
+  return `محفوظ على الهاتف ${agoText(savedAt, now)}`;
+}

@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import { cachePrefix, FIELD_CACHE_SECTIONS, readCache, SECTION_SPLIT_MARK, writeCache } from './fieldCacheStore';
+import { CACHE_SAVED_AT_KEY, cachePrefix, FIELD_CACHE_SECTIONS, readCache, SECTION_SPLIT_MARK, writeCache } from './fieldCacheStore';
 import type { KeyValue } from './fieldCacheStore';
 import type { Customer, Product, RepSummary, User, Visit } from './types';
 import { canUseOfflineSession, isOfflineSessionExpired } from './offlineSessionPolicy';
@@ -218,6 +218,8 @@ async function readFieldCache(userId: string): Promise<OfflineFieldCache | null>
   const value = await readCache(offlineKeyValue(), userId);
   if (!value) return null;
   const cache = { version: 1, userId, savedAt: 0, ...value } as Partial<OfflineFieldCache>;
+  // `savedAt` now comes back from its own key; zero still means «the age is not known» for a cache
+  // written by an older build, and the screens say so instead of printing 1970.
   // The shape check is the same as before: a cache is only used if it has the lists the screens read.
   if (cache.version !== 1 || cache.userId !== userId || !Array.isArray(cache.visits)
     || !Array.isArray(cache.customers) || !Array.isArray(cache.products)) return null;
@@ -285,6 +287,7 @@ async function clearFieldCache(userId: string): Promise<void> {
     }
     await setOfflineValue(key, null);
   }
+  await setOfflineValue(`${prefix}_${CACHE_SAVED_AT_KEY}`, null);
   await setOfflineValue(`${prefix}_version`, null);
 }
 

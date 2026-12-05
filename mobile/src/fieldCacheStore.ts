@@ -12,6 +12,16 @@
 export const FIELD_CACHE_SECTIONS = ['summary', 'visits', 'customers', 'products'] as const;
 export type FieldCacheSection = typeof FIELD_CACHE_SECTIONS[number];
 
+/**
+ * Written and read with the sections, and not one of them.
+ *
+ * The cache carries `savedAt` so a screen can say *how old* what it is showing is, and the field it
+ * lived in was never written: the reader defaulted it to zero, so every restored cache looked like it
+ * was saved in 1970 and the age was unusable. It is stored as its own value — one extra small write
+ * per refresh, not a rewrite of the list that changed.
+ */
+export const CACHE_SAVED_AT_KEY = 'savedAt';
+
 /** A single SecureStore value is bounded; this is the size the cache has always used. */
 export const CHUNK_BYTES = 1500;
 /** Prefix of the marker written in place of a split section, followed by the piece count. */
@@ -102,16 +112,43 @@ async function writeSection(store: KeyValue, prefix: string, section: string, va
  *
  * Returns the keys it wrote, which is what the test counts. The version marker is written last, so a
  * cache interrupted mid-write is read as absent rather than as a mixture of old and new sections.
+ *
+ * A refresh whose *content* did not change writes nothing, including the save time: the caller stamps
+ * `Date.now()` on every refresh, and taking that as a change would turn every idle refresh back into a
+ * Keystore write. The save time moves only when a list actually moved.
  */
 export async function writeCache(store: KeyValue, userId: string, cache: Record<string, unknown>): Promise<string[]> {
   const prefix = cachePrefix(userId);
   const written: string[] = [];
+  let changed = false;
   for (const section of FIELD_CACHE_SECTIONS) {
     const value = JSON.stringify(cache[section] ?? null);
     const key = `${prefix}_${section}`;
     if (await store.get(key) === value) continue;
-    await writeSection(store, prefix, section, value);
+    /*
+     * A large section is stored as a header plus pieces, so its head never equals the value and this
+     * check cannot decide it — `writeSection` can, and its answer is the only one that knows whether
+     * a piece actually changed. Ignoring it made every split section look dirty on every refresh.
+     */
+    const wrote = await writeSection(store, prefix, section, value);
     written.push(key);
+    if (wrote) changed = true;
+  }
+  /*
+   * The save time is written last, after the sections, and only when a section actually changed.
+   *
+   * Last, because writing it first would let a reader take a fresh timestamp beside a stale list —
+   * the exact lie the cache exists to avoid. Only when something changed, because the caller stamps
+   * `Date.now()` on every refresh whether or not the data moved: writing it unconditionally would
+   * turn «a refresh that changed nothing» back into a Keystore write, which is the cost this whole
+   * layout was built to remove.
+   */
+  if (changed) {
+    const savedAt = typeof cache.savedAt === 'number' ? cache.savedAt : Date.now();
+    if (await store.get(`${prefix}_${CACHE_SAVED_AT_KEY}`) !== String(savedAt)) {
+      await store.set(`${prefix}_${CACHE_SAVED_AT_KEY}`, String(savedAt));
+      written.push(`${prefix}_${CACHE_SAVED_AT_KEY}`);
+    }
   }
   if (await store.get(`${prefix}_version`) !== CACHE_VERSION_VALUE) {
     await store.set(`${prefix}_version`, CACHE_VERSION_VALUE);
@@ -130,5 +167,11 @@ export async function readCache(store: KeyValue, userId: string): Promise<Record
     if (raw === null) return null;
     try { result[section] = JSON.parse(raw); } catch { return null; }
   }
+  /*
+   * A cache written before this key existed has a real save time we cannot recover. Zero is honest —
+   * «unknown» — and the screens treat it as unknown rather than as the beginning of time.
+   */
+  const savedAt = Number(await store.get(`${prefix}_${CACHE_SAVED_AT_KEY}`));
+  result[CACHE_SAVED_AT_KEY] = Number.isFinite(savedAt) && savedAt > 0 ? savedAt : 0;
   return result;
 }

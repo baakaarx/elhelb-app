@@ -35,7 +35,13 @@ test('refreshing one section writes only that section', async () => {
 
   store.writes = [];
   await writeCache(store, userId, { summary: null, visits: [{ id: 'v1' }], customers, products });
-  const touched = store.writes.filter(key => !key.endsWith('_version'));
+  /*
+   * «Only that section» is about the *lists*, which are the expensive values — the customer book and
+   * the catalogue. The save time is a small stamp that rides along with a write that happened anyway,
+   * and the version marker is written once; neither carries list data, so neither counts here. What
+   * must not appear is another section.
+   */
+  const touched = store.writes.filter(key => !key.endsWith('_version') && !key.endsWith('_savedAt'));
   assert.deepEqual(touched, [`${cachePrefix(userId)}_visits`], `a one-section refresh wrote: ${touched.join(', ')}`);
 
   // The cache still reads back whole, including the sections that were not rewritten.

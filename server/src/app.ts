@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { AUTO_CLOSED_OUTCOME, DELETED_REP_ID, runCleanup, Store } from './db.js';
 import { MIN_ADMIN_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
 import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, setSessionExpiryHeaders, SESSION_MS } from './auth.js';
-import { dayBounds, distanceMeters, haversine, implausibleMove, localDate, type GeoPoint } from './geo.js';
+import { dayBounds, distanceMeters, haversine, identicalRun, implausibleMove, localDate, type GeoPoint } from './geo.js';
 import { classifySilence, LOW_BATTERY_PERCENT, PRESENT_FRESH_MS, stationaryMinutes } from './fieldStatus.js';
 import { elapsedMinutesText } from './elapsedTime.js';
 import { deleteAccountPage, privacyPage } from './privacy.js';
@@ -1464,6 +1464,18 @@ export function createApp(overrides: Partial<Config> = {}) {
        * and why — so the phone can mark exactly those for review instead of retrying the batch.
        */
       refused = [];
+      /*
+       * A pinned provider calls the *same live phone* many times.
+       *
+       * A stationary engineer is not suspicious — a red light, a warehouse stop, a long visit all look
+       * like a flat line, and refusing those would delete the honest part of the day. What a real
+       * receiver never does is repeat a fix *exactly*, accuracy included, twenty times in a row: it
+       * re-solves and the answer wobbles. A mocked provider pinned to one coordinate has no reason to
+       * wobble, and that silence is the evidence. So the run is judged over the whole batch, once,
+       * and only when every fix in it is identical — see `identicalRun`; the per-point refusal below
+       * covers the other direction (a jump no vehicle could make).
+       */
+      const sameSpot = identicalRun(parsed.data.points);
       for (const p of parsed.data.points) {
         const existing = existingFor(p.id);
         if (existing) {
@@ -1493,6 +1505,7 @@ export function createApp(overrides: Partial<Config> = {}) {
             { lat: p.lat, lng: p.lng, accuracy: p.accuracy, recordedAt });
           if (move?.code === 'IMPOSSIBLE_SPEED') { refused.push({ id: p.id, code: 'LOCATION_IMPLAUSIBLE' }); continue; }
         }
+        if (sameSpot) { refused.push({ id: p.id, code: 'LOCATION_PINNED_PROVIDER' }); continue; }
         store.run(`INSERT INTO locations(point_id,user_id,shift_id,lat,lng,accuracy,speed,heading,battery,recorded_at,received_at,source)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, p.id, res.locals.user.id, p.shiftId, p.lat, p.lng, p.accuracy, p.speed, p.heading, p.battery, recordedAt, now, 'gps');
         store.run('INSERT INTO location_requests_v1(user_id,point_id,request_hash) VALUES(?,?,?)',res.locals.user.id,p.id,hash(p));
