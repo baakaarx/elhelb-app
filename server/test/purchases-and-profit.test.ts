@@ -363,3 +363,41 @@ test('an opening balance with no known cost is carried at the first delivery pri
   assert.equal(averageOf(item), 500 * 100 * 1000,
     'the first priced delivery prices the opening balance too — a convention, not a measurement');
 });
+
+test('a return takes the cost of the returned goods out of the margin with it', async () => {
+  /*
+   * A correction is not just a smaller invoice: the goods came back, so the cost of those goods comes
+   * back too. Reporting the revenue reduction and leaving the full cost would show a loss on a return
+   * that actually made the shop whole — and it is exactly the kind of pair of numbers that drifts
+   * apart when one side is derived from a view and the other from a stored column.
+   */
+  const stamp = Date.now();
+  const item = (await client.post('/api/warehouse/products').set(office).send({ name: `صنف مرتجع ${stamp}`, category: 'other', unit: 'كيس' })).body.product.id;
+  const place = (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن مرتجع ${stamp}` })).body.warehouse.id;
+  const customer = (await client.post('/api/customers').set(office).send({ name: `عميل مرتجع ${stamp}`, phone: '01000000004', governorate: 'الاسكندرية', district: 'المنتزه', village: 'x' })).body.customer.id;
+  await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: item, toWarehouseId: place, qty: 0 });
+  assert.equal((await client.post('/api/stock/purchases').set(office).send({ id: randomUUID(), warehouseId: place, productId: item, supplier: 'مورد', unitCost: 100, qty: 100 })).status, 201);
+
+  const saleId = randomUUID();
+  // 10 sacks at 200, costing 100 each: revenue 2000, cost 1000, margin 1000.
+  assert.equal((await client.post('/api/sales').set(office).send({ id: saleId, customerId: customer, warehouseId: place, lines: [{ productId: item, qty: 10, price: 200 }], paid: 0 })).status, 201);
+  const today = new Date().toISOString().slice(0, 10);
+  const before = (await client.get(`/api/sales/profit?from=${today}&to=${today}`).set(office)).body;
+  const beforeRow = before.products.find((row: any) => row.productId === item);
+  assert.deepEqual([beforeRow.revenue, beforeRow.cost, beforeRow.grossProfit], [2000, 1000, 1000]);
+
+  // Four sacks come back, damaged: 4 × 200 of revenue goes, and 4 × 100 of cost goes with it.
+  const detail = (await client.get(`/api/sales/corrections/sale/${saleId}`).set(office)).body;
+  const corrected = await client.post(`/api/sales/corrections/sale/${saleId}`).set(office).send({
+    id: randomUUID(), reason: 'رجّع ٤ أكياس تالفة',
+    balancePiasters: detail.balancePiasters, revision: detail.revision,
+    lines: [{ lineId: detail.lines[0].id, correctedMilli: 4000, returnedMilli: 4000, damagedMilli: 4000, stockKind: 'returned' }],
+    cash: null,
+  });
+  assert.equal(corrected.status, 201, JSON.stringify(corrected.body));
+
+  const after = (await client.get(`/api/sales/profit?from=${today}&to=${today}`).set(office)).body;
+  const afterRow = after.products.find((row: any) => row.productId === item);
+  assert.deepEqual([afterRow.revenue, afterRow.cost, afterRow.grossProfit], [1200, 600, 600],
+    'both sides fell by the same fraction, so the margin per sack is unchanged');
+});

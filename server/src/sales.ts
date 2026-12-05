@@ -11,6 +11,7 @@ import { officeToday } from './businessDate.js';
 import { dayBounds } from './geo.js';
 import { assertPaymentAllowed, customerBalancePiasters } from './paymentCeiling.js';
 import { lotsFor, takeFromLot } from './stockLots.js';
+import { recordInventoryLoss } from './inventoryLoss.js';
 
 const id = z.uuid();
 const entityId = z.string().trim().min(1).max(64);
@@ -426,7 +427,42 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       WHERE spent_on>=? AND spent_on<=? GROUP BY category`,from,to) as Array<Record<string,any>>;
     let expenses=0;
     for(const row of expenseRows) expenses+=Number(row.total);
-    if(![revenue,cost,pricedRevenue,unpricedRevenue,expenses].every(Number.isSafeInteger)){res.status(413).json({error:'الفترة أكبر من الحد الآمن للحساب؛ اختار فترة أقصر.'});return;}
+    /*
+     * Goods that left the shelf without being sold.
+     *
+     * A supplier return is excluded on purpose: those goods came back as a credit, so the shop is
+     * whole and calling it a loss would understate the month twice — once here and once in what it
+     * owes the supplier. What remains is genuinely gone: write-offs, stocktake shortfalls, and goods
+     * that came back from a customer damaged.
+     *
+     * Counted by the day the movement happened, in the same period as the sales it sits beside.
+     */
+    const lossRows=store.all(`SELECT source,SUM(amount_piasters) AS total,COUNT(*) AS rows,
+        SUM(CASE WHEN source='damaged' THEN amount_piasters ELSE 0 END) AS damaged
+      FROM inventory_loss_values_v1
+      WHERE source<>'supplier_return' AND created_at>=? AND created_at<?
+      GROUP BY source`,start,end) as Array<Record<string,any>>;
+    let losses=0;
+    for(const row of lossRows) losses+=Number(row.total);
+    /*
+     * Movements that took stock off a shelf and have no cost row behind them.
+     *
+     * The test is «no row», not «the product has no price today». A movement priced at boot from the
+     * price of its own month is not unpriced just because the product's average has moved since, and
+     * a write-off made before the item was ever bought is unpriced even though a price exists now.
+     *
+     * Sales are left out for the same reason they are left out of the backfill: their cost is on the
+     * sale line, so calling them unpriced losses would report every good sale as a warning. Supplier
+     * returns are left out because they are not in the loss figure at all — they are a credit.
+     */
+    const unpricedLossRows=store.all(`SELECT COUNT(*) AS n FROM inventory_movements m
+      WHERE m.kind IN ('out','count','adjust','supplier_return') AND m.milli_qty>0
+        AND m.source NOT IN ('sale','sale_correction')
+        AND COALESCE(m.note,'') NOT LIKE 'صرف للفاتورة رقم %'
+        AND m.created_at>=? AND m.created_at<?
+        AND NOT EXISTS(SELECT 1 FROM inventory_loss_values_v1 l WHERE l.movement_id=m.id)`,start,end) as Array<Record<string,any>>;
+    const unpricedLosses=Number(unpricedLossRows[0]?.n ?? 0);
+    if(![revenue,cost,pricedRevenue,unpricedRevenue,expenses,losses].every(Number.isSafeInteger)){res.status(413).json({error:'الفترة أكبر من الحد الآمن للحساب؛ اختار فترة أقصر.'});return;}
     res.setHeader('Cache-Control','private, no-store');
     res.json({
       from,to,timezone,
@@ -435,9 +471,17 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       pricedRevenue:pricedRevenue/100, unpricedRevenue:unpricedRevenue/100,
       expenses:expenses/100,
       expensesByCategory:expenseRows.map(row=>({category:String(row.category),total:Number(row.total)/100})),
+      // Goods that left without being sold, excluding supplier returns (those are a credit).
+      losses:losses/100,
+      lossesBySource:lossRows.map(row=>({source:String(row.source),total:Number(row.total)/100,count:Number(row.rows)})),
+      // Movements in the period whose product has no recorded purchase cost. The loss figure above
+      // therefore describes part of the period, and the screen says so rather than implying zero.
+      unpricedLossMovements:unpricedLosses,
       // Net of *priced* revenue only: an unpriced sale is excluded from the gross profit above, and
-      // counting its revenue here would make the two numbers describe different things.
-      netProfit:(pricedRevenue-cost-expenses)/100,
+      // counting its revenue here would make the two numbers describe different things. Losses are
+      // subtracted here and not from the gross profit, because gross profit is about the goods that
+      // sold — the two losses are named beside it.
+      netProfit:(pricedRevenue-cost-expenses-losses)/100,
       // The share of the period that could actually be costed. Not a decoration: at 40% the profit
       // number describes 40% of the month, and the screen has to say so next to it.
       pricedShare:revenue?pricedRevenue/revenue:null,
@@ -665,8 +709,28 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
             const stock=store.get('SELECT milli_qty FROM warehouse_stock WHERE warehouse_id=? AND product_id=?',damagedId,product.product_id);
             if(stock && Number(stock.milli_qty)>Number.MAX_SAFE_INTEGER-damaged)throw Error('STOCK');
             store.run('INSERT INTO warehouse_stock(warehouse_id,product_id,milli_qty) VALUES(?,?,?) ON CONFLICT(warehouse_id,product_id) DO UPDATE SET milli_qty=milli_qty+excluded.milli_qty',damagedId,product.product_id,damaged);
-            store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,'sale_correction',?,?,?)",randomUUID(),product.product_id,damagedId,damaged,`مرتجع تالف لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
+            const damagedMovement=randomUUID();
+            store.run("INSERT INTO inventory_movements(id,kind,product_id,from_warehouse_id,to_warehouse_id,milli_qty,note,source,actor_id,actor_name,created_at) VALUES(?,'in',?,NULL,?,?,?,'sale_correction',?,?,?)",damagedMovement,product.product_id,damagedId,damaged,`مرتجع تالف لـ${invoiceReference} - مرجع التصحيح ${data.id}`,actor.id,actor.name,now);
             store.run('INSERT INTO damaged_return_lines_v1(correction_id,line_id,warehouse_id,milli_qty) VALUES(?,?,?,?)',data.id,x.lineId,damagedId,damaged);
+            /*
+             * Goods that came back damaged are a loss, and the only one in this correction.
+             *
+             * The correction already took those units out of the sale — so the invoice no longer
+             * claims their revenue *or* their cost. What remains is the truth an owner needs: the
+             * shop paid for those sacks and has nothing sellable to show. Without this row the loss
+             * would be invisible, because from the sales side it looks as though the sale never
+             * happened at all.
+             *
+             * The unit cost is the one stored on the invoice line, not today's average: what the
+             * goods cost when they were sold is the amount that was lost.
+             */
+            const lostCost=store.get('SELECT unit_cost_milli_piasters AS cost FROM office_sale_line_costs_v1 WHERE sale_id=? AND line_id=?',current.record.id,x.lineId);
+            recordInventoryLoss(store,{
+              movementId:damagedMovement,productId:String(product.product_id),warehouseId:damagedId,
+              milliQty:damaged,source:'damaged',
+              unitCostMilli:lostCost&&lostCost.cost!==null&&lostCost.cost!==undefined?Number(lostCost.cost):null,
+              at:now,
+            });
           }
         }
       }

@@ -35,6 +35,7 @@ import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
 
 import { installArabicValidation } from './zodArabic.js';
+import { backfillInventoryLoss } from './inventoryLoss.js';
 
 const CONSENT_VERSION = '1.0';
 /** How far a phone's clock may run ahead before every fix in the batch is refused. */
@@ -256,6 +257,19 @@ export function createApp(overrides: Partial<Config> = {}) {
   installArabicValidation();
   const config = { ...readConfig(), ...overrides };
   const store = new Store(config.dbPath, { seedDefaultPriceTiers: !config.production });
+  /*
+   * A database restored from a release that predates `inventory_loss_values_v1` has a year of
+   * write-offs and counts with no cost on them. They are priced here, once, at boot: the table is
+   * idempotent, so every later start finds them all recorded and writes nothing. A failure must not
+   * stop the server — the shop still has to sell — so it is logged and the report keeps counting the
+   * unpriced movements, which is the honest state rather than a refusal to open.
+   */
+  try {
+    const priced = backfillInventoryLoss(store);
+    if (priced > 0) console.log(`inventory loss: priced ${priced} movement(s) recorded before the table existed`);
+  } catch (error) {
+    console.error('inventory loss backfill failed; unpriced movements stay counted in the profit report:', error);
+  }
   const app = express();
   const httpServer = createServer(app);
   const originCheck = (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {

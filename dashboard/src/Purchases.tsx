@@ -35,6 +35,10 @@ type Profit = {
   from: string; to: string; revenue: number; cost: number; grossProfit: number;
   pricedRevenue: number; unpricedRevenue: number; pricedShare: number | null; products: ProfitRow[];
   expenses: number; netProfit: number; expensesByCategory: Array<{ category: string; total: number }>;
+  /* Goods that left the shelf without a sale: write-offs, stocktake shortfalls, damaged returns. */
+  losses: number; lossesBySource: Array<{ source: 'stocktake' | 'manual' | 'supplier_return' | 'damaged'; total: number; count: number }>;
+  /** Movements in the period with no cost behind them, so «losses» describes only part of it. */
+  unpricedLossMovements: number;
 };
 type Expense = { id: string; category: string; amount: number; note: string; spentOn: string; method: string | null; actorName: string; createdAt: number };
 
@@ -44,6 +48,13 @@ const EXPENSE_CATEGORIES: Array<[string, string]> = [
   ['utilities', 'كهرباء ومياه'], ['maintenance', 'صيانة'], ['other', 'أخرى'],
 ];
 const categoryLabel = (value: string) => EXPENSE_CATEGORIES.find(([id]) => id === value)?.[1] ?? value;
+// Why the goods left the shelf. The server sends the code; the screen owes the owner a word he uses.
+const LOSS_LABELS: Record<string, string> = {
+  manual: 'صرف يدوي (تلف أو ضياع)',
+  stocktake: 'عجز جرد',
+  damaged: 'بضاعة رجعت تالفة',
+  supplier_return: 'مرتجع مورد',
+};
 type Stock = { id: string; name: string; unit: string; unitSize: string; active: boolean; qty: number | null };
 type Warehouse = { id: string; name: string; damaged?: boolean };
 
@@ -354,11 +365,13 @@ export default function Purchases({ timezone }: { timezone?: string }) {
               <div><span className="muted small">البيع</span><p><strong>{money(profit.revenue)}</strong></p></div>
               <div><span className="muted small">تكلفة البضاعة المتباعة</span><p><strong>{money(profit.cost)}</strong></p></div>
               <div><span className="muted small">الربح الإجمالي</span><p><strong>{money(profit.grossProfit)}</strong></p></div>
+              <div><span className="muted small">تكلفة الفاقد</span><p><strong>{money(profit.losses)}</strong></p></div>
               <div><span className="muted small">مصروفات الفترة</span><p><strong>{money(profit.expenses)}</strong></p></div>
               <div><span className="muted small">صافي الربح</span><p><strong className={profit.netProfit < 0 ? 'error' : ''}>{money(profit.netProfit)}</strong></p></div>
             </div>
             <p className="muted small">
-              الربح الإجمالي = البيع ناقص تكلفة البضاعة. صافي الربح = الربح الإجمالي ناقص المصروفات (إيجار، أجور، نقل، فواتير).
+              الربح الإجمالي = البيع ناقص تكلفة البضاعة. صافي الربح = الربح الإجمالي ناقص تكلفة الفاقد ناقص المصروفات (إيجار، أجور، نقل، فواتير).
+              الفاقد هو البضاعة اللي خرجت من الرف بلا بيع: صرف يدوي، عجز جرد، أو بضاعة رجعت من عميل تالفة. مرتجع المورد مش منه — ده رصيد ليك مش خسارة.
               الاتنين رقمين مختلفين، والثاني هو اللي بيقول الشهر كسب ولا خسر.
             </p>
             {/* The honesty line: a margin that covers part of the month must say so. */}
@@ -367,6 +380,27 @@ export default function Purchases({ timezone }: { timezone?: string }) {
                 من إجمالي {money(profit.revenue)} بيع، فيه {money(profit.unpricedRevenue)} من أصناف ما اتسجلش لها
                 سعر شراء، فمش داخلة في الربح محسوبة كصفر تكلفة. سجّل مشترياتها عشان تبقى الأرقام كاملة.
               </p>
+            )}
+            {/* The same honesty for goods that left without a sale: silence would read as «cost nothing». */}
+            {profit.unpricedLossMovements > 0 && (
+              <p className="notice">
+                فيه {profit.unpricedLossMovements} حركة صرف من غير سعر شراء مسجّل، فتكلفة الفاقد اللي فوق أقل من الحقيقة.
+                سجّل مشترياتها عشان الخسارة تتحسب كاملة.
+              </p>
+            )}
+            {profit.losses > 0 && (
+              <div className="kpi-table-wrap">
+                <table className="kpi-table">
+                  <thead><tr><th>سبب الفاقد</th><th>حركات</th><th>التكلفة</th></tr></thead>
+                  <tbody>{profit.lossesBySource.map(row => (
+                    <tr key={row.source}>
+                      <td>{LOSS_LABELS[row.source] ?? row.source}</td>
+                      <td>{row.count}</td>
+                      <td>{money(row.total)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
             )}
             {profit.revenue === 0 ? <p className="muted">مفيش مبيعات مؤكدة في الفترة.</p> : (
               <p className="muted small">

@@ -457,6 +457,30 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS supplier_returns_v1_time ON supplier_returns_v1(created_at DESC);
+      -- «تكلفة الفاقد»: what stock was worth when it left the shelf without a sale.
+      --
+      -- Sold goods carry a cost line, so their margin is real. Goods that left another way — written
+      -- off, counted missing, or moved to the damaged shelf — carried nothing at all, so their cost
+      -- simply vanished from the books. The shop paid for that crate; the money is gone whether or
+      -- not an invoice explains it. Without a row here, «الربح» is a number about the goods that sold
+      -- and says nothing about the goods that were lost, which is the half of the story an owner
+      -- most wants.
+      --
+      -- source names what took it: a stocktake difference, a manual write-off, or goods sent back
+      -- to a supplier and written down as damaged. movement_id is the inventory movement that
+      -- caused it, so the loss screen and the warehouse history point at the same event.
+      CREATE TABLE IF NOT EXISTS inventory_loss_values_v1 (
+        movement_id TEXT PRIMARY KEY REFERENCES inventory_movements(id) ON DELETE CASCADE,
+        product_id TEXT NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        warehouse_id TEXT NOT NULL REFERENCES warehouses(id) ON DELETE RESTRICT,
+        milli_qty INTEGER NOT NULL CHECK(milli_qty > 0),
+        unit_cost_milli_piasters INTEGER NOT NULL CHECK(unit_cost_milli_piasters >= 0),
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters >= 0),
+        source TEXT NOT NULL CHECK(source IN ('stocktake','manual','supplier_return','damaged')),
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS inventory_loss_values_v1_time ON inventory_loss_values_v1(created_at DESC);
+      CREATE INDEX IF NOT EXISTS inventory_loss_values_v1_product ON inventory_loss_values_v1(product_id, created_at);
       -- What goods sent back to a supplier were worth.
       --
       -- A return is not just stock leaving: it is a credit against what the shop owes that supplier.

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { capLotsToShelf, shrinkLotsTo, takeFromLot } from './stockLots.js';
+import { recordInventoryLoss } from './inventoryLoss.js';
 import { z } from 'zod';
 import type { Store } from './db.js';
 
@@ -123,7 +124,21 @@ export function createStockRouter(store: Store) {
             Math.abs(diff), data.reason, actor.id, actor.name, Date.now());
           // A shortfall is usually a write-off a person made in the aisle. The batches have to come
           // down with the shelf, or the next sale would take goods that no longer exist.
-          if (diff < 0) shrinkLotsTo(store, data.warehouseId, data.productId, -diff, data.id);
+          if (diff < 0) {
+            shrinkLotsTo(store, data.warehouseId, data.productId, -diff, data.id);
+            /*
+             * A shortfall is money, not just a smaller number.
+             *
+             * Until this, the goods left the shelf and their cost left the books with them — nothing
+             * recorded what the shop had paid for them, so the loss screen could not exist and the
+             * profit report only ever described the goods that sold. A count that finds more stock
+             * is not a loss and gets no row.
+             */
+            recordInventoryLoss(store, {
+              movementId: data.id, productId: data.productId, warehouseId: data.warehouseId,
+              milliQty: -diff, source: 'stocktake',
+            });
+          }
         }
         store.run(`INSERT INTO stocktakes_v1(id,warehouse_id,product_id,count_milli_qty,book_milli_qty,diff_milli_qty,reason,actor_id,actor_name,created_at,request_json)
           VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
@@ -209,6 +224,16 @@ export function createStockRouter(store: Store) {
           const amount = Math.round(unitCostMilli * moveMilli / 1_000_000);
           store.run('INSERT INTO supplier_return_values_v1(return_id,unit_cost_milli_piasters,amount_piasters) VALUES(?,?,?)',
             data.id, unitCostMilli, amount);
+          /*
+           * A return is a credit, not a loss — the supplier owes it back — so it does not go on the
+           * loss screen. But the cost still leaves the shelf, so the *stock* value falls by the same
+           * amount, and the loss report subtracts the credit from what it calls «goods that left
+           * without a sale»: the two must not both claim the same crate.
+           */
+          recordInventoryLoss(store, {
+            movementId: data.id, productId: data.productId, warehouseId: data.warehouseId,
+            milliQty: moveMilli, source: 'supplier_return', unitCostMilli,
+          });
         }
         store.audit(actor.id, 'warehouse.supplier_return', {
           returnId: data.id, warehouseId: data.warehouseId, productId: data.productId, qty: data.qty, supplier: data.supplier,
