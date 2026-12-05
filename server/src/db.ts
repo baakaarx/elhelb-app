@@ -107,6 +107,11 @@ export class Store {
       -- Retention now keeps a year of fixes; without this the hourly cleanup scans the whole
       -- table, and it is the only query that filters on time alone.
       CREATE INDEX IF NOT EXISTS locations_recorded ON locations(recorded_at);
+      -- Retention also asks «does this shift still have fixes?» once per candidate shift, and
+      -- without this it answers by scanning the whole locations table — one row per fix per
+      -- engineer. A year of history turns a daily cleanup into repeated full scans. The index also
+      -- covers the foreign-key cascade when a shift is deleted.
+      CREATE INDEX IF NOT EXISTS locations_shift ON locations(shift_id);
       CREATE INDEX IF NOT EXISTS shifts_user_start ON shifts(user_id, started_at);
       CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
       CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
@@ -1052,6 +1057,7 @@ export class Store {
   private ensureIndexes() {
     const defs: Array<{ table: string; index: string; stmt: string; needs: string[] }> = [
       { table: 'visits', index: 'visits_customer', stmt: 'CREATE INDEX IF NOT EXISTS visits_customer ON visits(customer_id)', needs: ['customer_id'] },
+      { table: 'locations', index: 'locations_shift', stmt: 'CREATE INDEX IF NOT EXISTS locations_shift ON locations(shift_id)', needs: ['shift_id'] },
       { table: 'price_tiers', index: 'price_tiers_name', stmt: 'CREATE UNIQUE INDEX IF NOT EXISTS price_tiers_name ON price_tiers(name COLLATE NOCASE)', needs: ['name'] },
       { table: 'price_tiers', index: 'price_tiers_active', stmt: 'CREATE INDEX IF NOT EXISTS price_tiers_active ON price_tiers(active, position)', needs: ['active', 'position'] },
       { table: 'products', index: 'products_active_category', stmt: 'CREATE INDEX IF NOT EXISTS products_active_category ON products(active, category, name COLLATE NOCASE)', needs: ['active', 'category', 'name'] },

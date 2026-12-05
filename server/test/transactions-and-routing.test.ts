@@ -169,3 +169,21 @@ test('a committed receipt survives a power cut', async () => {
     assert.ok(store.get('SELECT id FROM customers WHERE id=?', 'durable'));
   } finally { cleanup(); }
 });
+
+test('the daily cleanup does not scan the whole locations table', async () => {
+  // `locations` is the largest table in the database — one row per GPS fix per engineer, a year of
+  // it. Retention asks «does this shift still have fixes?» for every candidate shift. Without an
+  // index on `shift_id` that question is answered by scanning the entire table, so a cleanup that is
+  // supposed to be hourly gets slower every day the system runs. This asserts the plan, not a
+  // duration: a timing test on a loaded runner is a flake, a plan is a fact.
+  const { store, cleanup } = tempStore();
+  try {
+    const plan = store.all(
+      `EXPLAIN QUERY PLAN SELECT id FROM shifts WHERE ended_at IS NOT NULL AND ended_at < ?
+       AND NOT EXISTS (SELECT 1 FROM locations WHERE locations.shift_id = shifts.id)`, 0,
+    ) as Array<{ detail: string }>;
+    const details = plan.map(row => row.detail).join(' | ');
+    assert.doesNotMatch(details, /SCAN locations/, `الاحتفاظ بيمسح جدول المواقع كله: ${details}`);
+    assert.match(details, /SEARCH locations USING (COVERING )?INDEX/, `متوقع فهرس على shift_id: ${details}`);
+  } finally { cleanup(); }
+});
