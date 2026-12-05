@@ -457,6 +457,18 @@ export class Store {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS supplier_returns_v1_time ON supplier_returns_v1(created_at DESC);
+      -- What goods sent back to a supplier were worth.
+      --
+      -- A return is not just stock leaving: it is a credit against what the shop owes that supplier.
+      -- Without a value on the row, the supplier's balance counted the delivery and not the return,
+      -- so a shop that returned half a delivery went on showing the whole debt — the figure an owner
+      -- picks up the phone about. The value is the product's average cost at the moment of the
+      -- return, and it is recorded, not recomputed: what a crate was worth in October is a fact.
+      CREATE TABLE IF NOT EXISTS supplier_return_values_v1 (
+        return_id TEXT PRIMARY KEY REFERENCES supplier_returns_v1(id) ON DELETE RESTRICT,
+        unit_cost_milli_piasters INTEGER NOT NULL CHECK(unit_cost_milli_piasters >= 0),
+        amount_piasters INTEGER NOT NULL CHECK(amount_piasters >= 0)
+      );
       -- Confirmed sales and customer balances are independent of priced orders and old collection reports.
       CREATE TABLE IF NOT EXISTS office_sales_v1 (
         id TEXT PRIMARY KEY, order_id TEXT UNIQUE, customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE RESTRICT,

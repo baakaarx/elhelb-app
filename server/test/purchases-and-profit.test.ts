@@ -268,3 +268,25 @@ test('an expense of zero, or a made-up category, is refused', async () => {
   assert.equal((await client.post('/api/stock/expenses').set(office).send({ id: randomUUID(), category: 'rent', amount: 0, spentOn: '2026-10-01' })).status, 400);
   assert.equal((await client.post('/api/stock/expenses').set(office).send({ id: randomUUID(), category: 'bribes', amount: 10, spentOn: '2026-10-01' })).status, 400);
 });
+
+test('goods returned to a supplier reduce what is owed, instead of leaving the whole delivery on the bill', async () => {
+  /*
+   * The gap this closes was real and open for a few hours: a supplier return takes the crate off the
+   * shelf but, before this, left the supplier's balance counting the delivery in full — so a shop
+   * that sent half a delivery back went on appearing to owe all of it.
+   */
+  const before = (await client.get('/api/stock/suppliers').set(office)).body.suppliers.find((x: any) => x.supplier === 'شركة السماد');
+  const shelf = (await client.get(`/api/warehouse/stock?warehouseId=${warehouse}`).set(office)).body.stock.find((x: any) => x.id === product).qty;
+  const returnedAtCost = averageOf(product);
+  const returned = await client.post('/api/stock/supplier-returns').set(office)
+    .send({ id: randomUUID(), warehouseId: warehouse, productId: product, qty: 2, supplier: 'شركة السماد', reason: 'أكياس مقطوعة' });
+  assert.equal(returned.status, 201, JSON.stringify(returned.body));
+  assert.equal(await stockOf(), shelf - 2, 'and the goods still leave the shelf exactly as before');
+
+  const after = (await client.get('/api/stock/suppliers').set(office)).body.suppliers.find((x: any) => x.supplier === 'شركة السماد');
+  // Two units at the average cost they were carried at, in piasters.
+  const credit = Math.round(returnedAtCost * 2000 / 1_000_000) / 100;
+  assert.equal(after.credited, credit, 'the credit is the cost of what went back');
+  assert.equal(after.owed, before.owed - credit, 'and it reduces the balance by exactly that');
+  assert.equal((await client.get('/api/stock/suppliers').set(office)).body.suppliers[0].unpricedReturns, 0);
+});

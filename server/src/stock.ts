@@ -193,6 +193,23 @@ export function createStockRouter(store: Store) {
           `${data.supplier} · ${data.reason}`, actor.id, actor.name, Date.now());
         store.run('INSERT INTO supplier_returns_v1(id,warehouse_id,product_id,milli_qty,supplier,reason,actor_id,actor_name,created_at,request_json) VALUES(?,?,?,?,?,?,?,?,?,?)',
           data.id, data.warehouseId, data.productId, moveMilli, data.supplier, data.reason, actor.id, actor.name, Date.now(), request);
+        /*
+         * What the returned goods were worth, at the cost they were carried at.
+         *
+         * A return is a credit note waiting to be applied: the shop paid for the crate and sent it
+         * back, so it owes the supplier less than the delivery says. Recording the value here — from
+         * the product's average cost *at the moment of return*, the same number its cost of sale
+         * uses — is what lets the supplier's balance subtract it. A product whose cost was never
+         * recorded gets no value row, and the balance screen counts the return as «غير مسعّر»
+         * instead of quietly valuing it at zero.
+         */
+        const cost = store.get('SELECT avg_cost_milli_piasters AS cost FROM products WHERE id=?', data.productId);
+        if (cost && cost.cost !== null && cost.cost !== undefined) {
+          const unitCostMilli = Number(cost.cost);
+          const amount = Math.round(unitCostMilli * moveMilli / 1_000_000);
+          store.run('INSERT INTO supplier_return_values_v1(return_id,unit_cost_milli_piasters,amount_piasters) VALUES(?,?,?)',
+            data.id, unitCostMilli, amount);
+        }
         store.audit(actor.id, 'warehouse.supplier_return', {
           returnId: data.id, warehouseId: data.warehouseId, productId: data.productId, qty: data.qty, supplier: data.supplier,
         });

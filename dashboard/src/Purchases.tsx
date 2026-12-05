@@ -23,7 +23,10 @@ type Purchase = {
   note: string; createdAt: number; warehouseId: string; warehouseName: string; productId: string; productName: string;
   unit: string; unitSize: string; actorName: string;
 };
-type Supplier = { supplier: string; total: number; paid: number; owed: number; receipts: number; lastPaidAt: number | null };
+type Supplier = {
+  supplier: string; total: number; paid: number; owed: number; receipts: number;
+  lastPaidAt: number | null; credited: number; unpricedReturns: number;
+};
 type ProfitRow = {
   productId: string; productName: string; unit: string; unitSize: string; qty: number; revenue: number;
   cost: number | null; grossProfit: number; unpricedRevenue: number;
@@ -286,12 +289,13 @@ export default function Purchases({ timezone }: { timezone?: string }) {
         {suppliers.length === 0 ? <p className="muted">مفيش مشتريات مسجلة لسه.</p> : (
           <div className="kpi-table-wrap">
             <table className="kpi-table">
-              <thead><tr><th>المورد</th><th>إجمالي المشتريات</th><th>المدفوع</th><th>المتبقي عليه</th><th>عدد الفواتير</th><th>آخر دفعة</th></tr></thead>
+              <thead><tr><th>المورد</th><th>إجمالي المشتريات</th><th>المدفوع</th><th>مرتجعات</th><th>المتبقي عليه</th><th>عدد الفواتير</th><th>آخر دفعة</th></tr></thead>
               <tbody>{suppliers.map(row => (
                 <tr key={row.supplier}>
                   <td>{row.supplier}</td>
                   <td>{money(row.total)}</td>
                   <td>{money(row.paid)}</td>
+                  <td>{row.credited > 0 ? money(row.credited) : <span className="muted">—</span>}</td>
                   <td>{row.owed > 0 ? money(row.owed) : row.owed === 0 ? 'مسدد' : `دفعة زيادة ${money(-row.owed)}`}</td>
                   <td>{row.receipts}</td>
                   <td>{row.lastPaidAt ? dateTimeText(row.lastPaidAt, timezone) : <span className="muted">—</span>}</td>
@@ -300,7 +304,13 @@ export default function Purchases({ timezone }: { timezone?: string }) {
             </table>
           </div>
         )}
-        <p className="muted small">المتبقي = قيمة المشتريات ناقص اللي اتدفع عليها في الفاتورة أو بعدها. الأرقام دي عن اللي اشتريته، مش عن كل تاريخ المورد معاك.</p>
+        <p className="muted small">المتبقي = قيمة المشتريات ناقص اللي اتدفع عليها في الفاتورة أو بعدها، ناقص قيمة البضاعة اللي رجعت للمورد بتكلفتها. الأرقام دي عن اللي اشتريته، مش عن كل تاريخ المورد معاك.</p>
+        {suppliers.some(x => x.unpricedReturns > 0) && (
+          <p className="notice">
+            فيه مرتجعات لموردين أصنافها ما اتسجلش لها سعر شراء، فمش متنزّلة من المتبقي.
+            المتبقي الظاهر أعلى من الحقيقة بالكمية دي — سجّل مشتريات الأصناف دي عشان الرقم يظبط.
+          </p>
+        )}
         {suppliers.length > 0 && (
           <form className="work-form" onSubmit={paySupplierNow} style={{ marginTop: 12 }}>
             <label className="field"><span>المورد</span>

@@ -212,7 +212,13 @@ export function createPurchasesRouter(store: Store) {
         SUM(p.paid_piasters) AS paidPiasters,
         (SELECT COALESCE(SUM(sp.amount_piasters),0) FROM supplier_payments_v1 sp WHERE sp.supplier=p.supplier) AS laterPiasters,
         COUNT(*) AS receipts,
-        (SELECT MAX(sp.created_at) FROM supplier_payments_v1 sp WHERE sp.supplier=p.supplier) AS lastPaidAt
+        (SELECT MAX(sp.created_at) FROM supplier_payments_v1 sp WHERE sp.supplier=p.supplier) AS lastPaidAt,
+        -- Goods sent back are a credit against the same account: the crate was paid for on the
+        -- receipt and then returned, so counting the delivery and not the return overstates the debt.
+        (SELECT COALESCE(SUM(v.amount_piasters),0) FROM supplier_return_values_v1 v
+          JOIN supplier_returns_v1 r ON r.id=v.return_id WHERE r.supplier=p.supplier) AS creditedPiasters,
+        (SELECT COUNT(*) FROM supplier_returns_v1 r WHERE r.supplier=p.supplier
+          AND NOT EXISTS(SELECT 1 FROM supplier_return_values_v1 v WHERE v.return_id=r.id)) AS unpricedReturns
       FROM purchase_receipts_v1 p GROUP BY p.supplier ORDER BY totalPiasters DESC`) as Array<Record<string, any>>;
     res.json({
       suppliers: rows.map(row => {
@@ -225,9 +231,15 @@ export function createPurchasesRouter(store: Store) {
           // Positive means the shop owes the supplier. The route caps `paid` at the receipt total, so
           // this cannot go negative through it — and it is not clamped here either, because a
           // hand-entered row that does not balance must be visible, not hidden behind a zero.
-          owed: (total - paid) / 100,
+          // Purchases minus what was paid minus what went back. Never clamped to zero: a supplier who
+          // is owed more than the account says must be visible, not hidden.
+          credited: Number(row.creditedPiasters) / 100,
+          owed: (total - paid - Number(row.creditedPiasters)) / 100,
           receipts: Number(row.receipts),
           lastPaidAt: row.lastPaidAt === null ? null : Number(row.lastPaidAt),
+          // Returns whose product had no recorded cost: the balance above does not subtract them,
+          // and the screen has to say so rather than presenting a number that is quietly too high.
+          unpricedReturns: Number(row.unpricedReturns),
         };
       }),
     });
@@ -268,11 +280,15 @@ export function createPurchasesRouter(store: Store) {
           outcome = String(previous.actor_id) === actor.id && String(previous.request_json ?? '') === request ? 'replay' : 'conflict';
           return;
         }
+        // The same arithmetic as `GET /suppliers`, in the same order. Two formulas for one balance
+        // is how a payment screen and a list start disagreeing by a credit note.
         const balance = store.get(`SELECT
             COALESCE((SELECT SUM(unit_cost_piasters * milli_qty / 1000) FROM purchase_receipts_v1 WHERE supplier=?),0)
             - COALESCE((SELECT SUM(paid_piasters) FROM purchase_receipts_v1 WHERE supplier=?),0)
-            - COALESCE((SELECT SUM(amount_piasters) FROM supplier_payments_v1 WHERE supplier=?),0) AS owed`,
-          data.supplier, data.supplier, data.supplier) as Record<string, any> | undefined;
+            - COALESCE((SELECT SUM(amount_piasters) FROM supplier_payments_v1 WHERE supplier=?),0)
+            - COALESCE((SELECT SUM(v.amount_piasters) FROM supplier_return_values_v1 v
+                JOIN supplier_returns_v1 r ON r.id=v.return_id WHERE r.supplier=?),0) AS owed`,
+          data.supplier, data.supplier, data.supplier, data.supplier) as Record<string, any> | undefined;
         const current = Math.round(Number(balance?.owed ?? 0));
         owed = current;
         // A supplier with no purchases is not a supplier this system knows; paying them here would
