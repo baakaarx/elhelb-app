@@ -19,9 +19,17 @@ import { signInAsManager } from './helpers';
  * rest of the suite does it, so an ICU build with a different numeral set fails for the right reason.
  */
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
-/** Arabic-Indic digits and the Arabic thousands separator, back to plain ASCII digits. */
+/**
+ * Arabic-Indic digits, the Arabic thousands separator and the Arabic decimal separator, back to plain
+ * ASCII.
+ *
+ * «١٬١٥٠» and «٢٠٢٫٣٨» are both correct renderings for an Egyptian reader. A helper that strips the
+ * thousands separator but leaves «٫» in place turns 202.38 into «202٫38», which then fails a
+ * `toContain('202.38')` on a screen that is right — the exact mistake this suite must not make twice.
+ */
 const digits = (text: string) => text
   .replace(/[٬,\s\u066c\u02bc]/g, '')
+  .replace(/\u066b/g, '.')
   .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
 
 async function seed() {

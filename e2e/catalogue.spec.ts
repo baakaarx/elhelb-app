@@ -31,7 +31,8 @@ const tierRow = (page: Page, name: string): Locator =>
  * guessed at: hardcoding «١١٥٠» would make this suite fail on the ICU build, not on the product.
  */
 const cellNumber = async (cell: Locator) =>
-  (await cell.innerText()).replace(/[٬,\s\u066c\u02bc]/g, '').replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
+  (await cell.innerText()).replace(/[٬,\s\u066c\u02bc]/g, '').replace(/\u066b/g, '.')
+    .replace(/[٠-٩]/g, digit => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
 /** Retries while the cell repaints after a save, which is what `toContainText` would have done. */
 const expectNumber = (cell: Locator, value: string) => expect.poll(() => cellNumber(cell)).toBe(value);
 
