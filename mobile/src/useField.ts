@@ -165,7 +165,9 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       && getSessionGeneration() === generation && refreshRequestRef.current === request;
     try {
       const [state, nextSummary, nextVisits] = await Promise.all([
-        shiftState(await outboxCounts(user.id)),
+        // `null` when the queue cannot be read: the request then carries no counts at all and the
+        // office reads «unknown» rather than «nothing to send». See `outboxCounts`.
+        shiftState(await outboxCounts(user.id) ?? undefined),
         mySummary(),
         myVisits(),
       ]);

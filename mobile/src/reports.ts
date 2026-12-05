@@ -9,6 +9,7 @@ import { deliverOrderSafely, type OrderDelivery } from './orderDelivery';
 import { deliverReportSafely, type ReportDelivery } from './reportDelivery';
 import { deliverVisitSafely, type VisitDelivery } from './visitDelivery';
 import { deliverCheckoutSafely, type CheckoutDelivery } from './checkoutDelivery';
+import { outboxCounts as countOutbox } from './outboxCounts';
 import { getActiveUserId, getOutboxOwner, getGpsSaveWarning, hasActiveOfflineSession, setGpsSaveWarning, setActiveUserId } from './storage';
 import type { DailyReportInput, GeoPoint, OutboxItem, ReportInput, VisitInput } from './types';
 
@@ -92,23 +93,8 @@ export async function outboxOwnerStatus(userId: string | null): Promise<{ blocke
  * thousands of them and they are the normal state of a phone that has been out of coverage, so
  * counting them would make every offline hour look like an incident.
  */
-export async function outboxCounts(userId: string | null): Promise<{ pending: number; rejected: number }> {
-  try {
-    const queue = await outbox();
-    const snapshot = await queue.snapshot(await getOutboxOwner(), 0, true);
-    // Another account's rows are not this engineer's to report.
-    if (!outboxOwnership(snapshot.owner, userId, snapshot.count).allowed) return { pending: 0, rejected: 0 };
-    let pending = 0, rejected = 0;
-    for (const item of snapshot.items) {
-      if (item.kind === 'location') continue;
-      if (item.rejected) rejected += 1; else pending += 1;
-    }
-    return { pending, rejected };
-  } catch {
-    // Never let a storage problem break the poll the app depends on; the office reads «unknown».
-    return { pending: 0, rejected: 0 };
-  }
-}
+/** Delegates to `outboxCounts`, which can be tested without a native runtime. */
+export const outboxCounts = (userId: string | null) => countOutbox(outbox, getOutboxOwner, userId);
 
 /** Local visits remain actionable until their start and result have reached the server. */
 export async function queuedVisitState(userId: string): Promise<{ starts: Array<VisitInput & {recordedAt:number}>; finished: string[] }> {
