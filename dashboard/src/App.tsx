@@ -670,7 +670,13 @@ function impactText(impact: RepImpact): string {
     impact.locations ? `${formatNumber(impact.locations)} نقطة موقع` : '',
     impact.shifts ? `${formatNumber(impact.shifts)} وردية` : '',
   ].filter(Boolean);
-  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه وردية مفتوحة هتتقفل.' : ''} الطلبيات ${formatNumber(impact.orders)} هتفضل محفوظة باسم المهندس${impact.pendingOrders ? `، منها ${formatNumber(impact.pendingOrders)} مستنية فاتورة` : ''}.`;
+  // A collection receipt is money in the monthly register. It used to be counted as «تقرير»
+  // and erased with the account; the server now refuses the deletion, and this line says why
+  // before the manager clicks rather than after.
+  const money = impact.collectionReceipts
+    ? ` فيه ${formatNumber(impact.collectionReceipts)} إيصال تحصيل بقيمة ${formatNumber(impact.collectionAmount)} ج.م — ده فلوس في السجل المالي، والحذف هيتوقف عندها.`
+    : '';
+  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه وردية مفتوحة هتتقفل.' : ''} الطلبيات ${formatNumber(impact.orders)} هتفضل محفوظة باسم المهندس${impact.pendingOrders ? `، منها ${formatNumber(impact.pendingOrders)} مستنية فاتورة` : ''}.${money}`;
 }
 
 function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; onChange: () => void | Promise<void>; timezone?: string; onAddWarehouseStaff: () => void }) {

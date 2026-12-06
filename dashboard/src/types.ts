@@ -334,7 +334,12 @@ export interface RepImpact {
   openVisits: number;
   orders: number;
   pendingOrders: number;
+  /** Field reports only — a collection receipt is counted below, not here. */
   reports: number;
+  /** `reports` rows with type='collection' and money: a receipt, not a report. */
+  collectionReceipts: number;
+  /** Those receipts in pounds. Deleting the account is refused while this is above zero. */
+  collectionAmount: number;
   dailyReports: number;
   idleReports: number;
   /** True while he has an open shift on a phone — deleting closes it. */
