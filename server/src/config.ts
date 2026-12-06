@@ -12,6 +12,15 @@ const EXAMPLE_ADMIN_EMAILS = new Set([EXAMPLE_ADMIN_EMAIL, 'manager@your-company
 /** Minimum length of an administrator password; enforced at every start, not only in production. */
 export const MIN_ADMIN_PASSWORD_LENGTH = 12;
 /**
+ * Minimum length of an engineer's password.
+ *
+ * It was the literal `10` in three schemas and in every screen that collected one — the mobile
+ * settings screen, the new-engineer form and the reset dialog each printed their own copy. The
+ * admin threshold already had a name and a route that published it; this one had neither, so a
+ * change here would have left four screens quoting a number the server no longer used.
+ */
+export const MIN_REP_PASSWORD_LENGTH = 10;
+/**
  * One threshold for "we lost the engineer's signal", shared by the manager alerts and the
  * dashboard status text. Three minutes was too trigger-happy (a phone indoors misses a
  * beat), thirty minutes hid a real gap; ten minutes is the compromise.

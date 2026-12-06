@@ -10,9 +10,21 @@ export async function login(email: string, password: string, code?: string) {
   setToken(res.token);
   return res.user;
 }
+/**
+ * Password lengths the server will accept, published with the session.
+ *
+ * `null` means the answer did not arrive. Callers render their own fallback text rather than a
+ * number, because a screen that prints a stale minimum is exactly what this replaced.
+ */
+export interface PasswordPolicy { minimumLength: number; adminMinimumLength: number; repMinimumLength: number }
+export let passwordPolicy: PasswordPolicy | null = null;
 export async function me(): Promise<User | null> {
   if (!getToken()) return null;
-  try { return (await api<{ user: User }>('/api/auth/me')).user; }
+  try {
+    const result = await api<{ user: User; passwordPolicy?: PasswordPolicy }>('/api/auth/me');
+    passwordPolicy = result.passwordPolicy && Number.isInteger(result.passwordPolicy.minimumLength) ? result.passwordPolicy : null;
+    return result.user;
+  }
   catch { return null; }
 }
 export async function logout(): Promise<boolean> {

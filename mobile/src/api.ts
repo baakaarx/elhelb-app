@@ -181,8 +181,19 @@ export async function login(email: string, password: string) {
   for (const listener of sessionExpiryListeners) listener(res.expiresAt, savedSession?.expiresAtMonotonicMs ?? null);
   return res.user;
 }
+/**
+ * Password lengths the server will accept, learned from the session.
+ *
+ * The mobile settings screen printed «١٠ أحرف» as a literal while the server owned the rule.
+ * `null` means it has not been read yet, and the screen says so instead of quoting a number it
+ * cannot check.
+ */
+export interface PasswordPolicy { minimumLength: number; adminMinimumLength: number; repMinimumLength: number }
+let passwordPolicy: PasswordPolicy | null = null;
+export const getPasswordPolicy = (): PasswordPolicy | null => passwordPolicy;
 export async function me() {
-  const result = await request<{ user: User }>('/api/auth/me', { method: 'GET' }, undefined, { readDeadlineMs: 5000 });
+  const result = await request<{ user: User; passwordPolicy?: PasswordPolicy }>('/api/auth/me', { method: 'GET' }, undefined, { readDeadlineMs: 5000 });
+  passwordPolicy = result.passwordPolicy && Number.isInteger(result.passwordPolicy.minimumLength) ? result.passwordPolicy : null;
   const token = await getToken();
   if (token && lastVerifiedSession?.token === token) {
     try { await updateOfflineSessionUser(token, result.user); }

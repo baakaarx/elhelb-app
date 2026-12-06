@@ -11,7 +11,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
 import { z } from 'zod';
 import { AUTO_CLOSED_OUTCOME, DELETED_REP_ID, runCleanup, runReclaim, Store } from './db.js';
-import { MIN_ADMIN_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
+import { MIN_ADMIN_PASSWORD_LENGTH, MIN_REP_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
 import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, setSessionExpiryHeaders, SESSION_MS } from './auth.js';
 import { dayBounds, distanceMeters, haversine, identicalRun, implausibleMove, localDate, type GeoPoint } from './geo.js';
 import { classifySilence, LOW_BATTERY_PERCENT, PRESENT_FRESH_MS, stationaryMinutes } from './fieldStatus.js';
@@ -61,7 +61,7 @@ const oauthLogin = z.object({
 });
 const newRep = z.object({
   name: z.string().trim().min(2).max(80), email: z.email().max(254).transform(x => x.toLowerCase().trim()),
-  password: z.string().min(10).max(200), phone: z.string().trim().max(30).default(''), region: z.string().trim().min(1).max(80),
+  password: z.string().min(MIN_REP_PASSWORD_LENGTH).max(200), phone: z.string().trim().max(30).default(''), region: z.string().trim().min(1).max(80),
 });
 /**
  * Each engineer needs their own colour: the live map draws one pin per account, and every
@@ -1001,12 +1001,27 @@ export function createApp(overrides: Partial<Config> = {}) {
     invalidateKpis(); broadcast();
     res.json({ user: publicUser(store.get('SELECT * FROM users WHERE id=?', user.id)!) });
   });
-  app.get('/api/auth/me', auth, (_req, res) => { res.json({ user: publicUser(res.locals.user) }); });
+  /*
+   * The password rules travel with the session, not with one screen.
+   *
+   * `GET /api/staff` published the admin minimum and «حسابات المكتب» used it, but the answers for
+   * an engineer's password — and for the manager's own — were three separate literals in three
+   * screens. A deployment that changed the rule would have had one screen quoting the server and
+   * three quoting the old number, which is what the operator would notice first.
+   *
+   * Sent as the rule that applies to *this* caller: a manager is held to a longer password than
+   * an engineer, and the screen he is typing into should say so before he submits.
+   */
+  app.get('/api/auth/me', auth, (_req, res) => {
+    const user = res.locals.user;
+    const required = user.role === 'admin' ? MIN_ADMIN_PASSWORD_LENGTH : MIN_REP_PASSWORD_LENGTH;
+    res.json({ user: publicUser(user), passwordPolicy: { minimumLength: required, adminMinimumLength: MIN_ADMIN_PASSWORD_LENGTH, repMinimumLength: MIN_REP_PASSWORD_LENGTH } });
+  });
   // The manager creates accounts with a password they chose; the owner must be able to replace
   // it without asking anyone to edit the database by hand.
   const passwordChangeSchema = z.object({
     currentPassword: z.string().min(1).max(200),
-    newPassword: z.string().min(10).max(200),
+    newPassword: z.string().min(Math.min(MIN_REP_PASSWORD_LENGTH, MIN_ADMIN_PASSWORD_LENGTH)).max(200),
   }).strict();
   app.post('/api/me/password', auth, (req, res) => {
     const parsed = passwordChangeSchema.safeParse(req.body ?? {});
@@ -3192,7 +3207,7 @@ export function createApp(overrides: Partial<Config> = {}) {
    * the sign-in screen told the engineer to "ask the manager", who had no such button.
    * All of that account's sessions are dropped with the change.
    */
-  const repPasswordSchema = z.object({ password: z.string().min(10).max(200) }).strict();
+  const repPasswordSchema = z.object({ password: z.string().min(MIN_REP_PASSWORD_LENGTH).max(200) }).strict();
   app.post('/api/reps/:id/password', adminOnly, (req, res) => {
     const parsed = repPasswordSchema.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json({ error: 'كلمة المرور الجديدة قصيرة — ١٠ أحرف على الأقل.', code: 'PASSWORD_TOO_SHORT' }); return; }
