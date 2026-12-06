@@ -1,0 +1,106 @@
+name: Android AAB
+
+# Builds the Google Play upload bundle (.aab) on a runner that already has the JDK and the
+# Android SDK — no local Gradle download, no Android Studio, no locked-file EBUSY.
+#
+# `.github/workflows/android-apk.yml` already builds an installable APK. This one is for the
+# store: Play refuses a bundle that is not signed with the operator's own upload key, and that
+# key must never sit in the repository (`.gitignore` keeps `*.keystore` out). It arrives from
+# repository secrets, is decoded into the build, and is deleted when the job ends.
+on:
+  workflow_dispatch:
+    inputs:
+      api_url:
+        description: 'API base URL baked into the app (https://… or http://IP:3000)'
+        required: true
+        default: 'https://tracking.example.com'
+      version_code:
+        description: 'versionCode for Play. Play rejects a code already used — raise it every release.'
+        required: false
+        default: '1'
+
+# Reads the repository and uploads an artifact; nothing here writes to the repo.
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    name: build aab
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      # The SDK ships on the runner image; this just makes the path explicit.
+      - name: Android SDK
+        run: echo "ANDROID_HOME=${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Both are required; a half-configured key produces a confusing Gradle error instead.
+      - name: Decode the upload key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error title=Missing upload key::Add ANDROID_KEYSTORE_BASE64 (the .keystore file, base64) in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          if [ -z "${KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error title=Missing key password::Add ANDROID_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > mobile/elhelp-release.keystore
+          # The plugin reads these four lines; the alias defaults to the one `npm run keystore` writes.
+          {
+            echo "storeFile=elhelp-release.keystore"
+            echo "storePassword=${KEYSTORE_PASSWORD}"
+            echo "keyAlias=${KEY_ALIAS:-elhelp}"
+            echo "keyPassword=${KEYSTORE_PASSWORD}"
+          } > mobile/keystore.properties
+          ls -l mobile/elhelp-release.keystore mobile/keystore.properties
+
+      - name: Build release AAB
+        env:
+          API_URL: ${{ inputs.api_url }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          if [ -z "${API_URL:-}" ]; then
+            echo "::error title=API URL missing::Set the api_url input — the app bakes this address in at build time."
+            exit 1
+          fi
+          npm run build:aab -- "${API_URL%/}" --version-code="$VERSION_CODE"
+          # The script regenerates mobile/android; re-assert the key so a stale copy cannot ship.
+          test -f mobile/elhelp-release.keystore
+
+      - name: Collect the AAB
+        run: |
+          mkdir -p out
+          cp mobile/dist-android/*.aab "out/elhelp-engineer-${GITHUB_REF_NAME//\//-}.aab"
+          ls -lh out
+
+      # The key was written to disk for the build; the runner is disposable, but the artifact
+      # must not carry it. Never upload the keystore, only the bundle.
+      - name: Remove the key from the workspace
+        if: always()
+        run: rm -f mobile/elhelp-release.keystore mobile/keystore.properties
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: elhelp-aab
+          path: out/*.aab
+          if-no-files-found: error
