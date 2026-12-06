@@ -117,6 +117,33 @@ export function clientHint(req: Request): ClientRole | undefined {
   const hint = req.headers['x-mandoub-client'] ?? req.query.client;
   return hint === 'admin' || hint === 'rep' ? hint : undefined;
 }
+/**
+ * A rejected request is worth one line — it says which credential was tried and why it failed,
+ * which is what a support call needs. It is not worth one line *per request*: an expired page
+ * polling every few seconds, or a scanner walking the API, wrote a line each time and buried
+ * every other message in the log. The first refusal per path per minute is reported in full;
+ * the rest are counted and reported as a total when the minute closes.
+ */
+const rejectedAuthLog = new Map<string, { count: number; timer: ReturnType<typeof setTimeout> }>();
+function logRejectedAuth(req: Request, hadCandidate: boolean) {
+  const path = req.path.slice(0, 80);
+  const seen = rejectedAuthLog.get(path);
+  if (seen) { seen.count++; return; }
+  const entry = { count: 0, timer: setTimeout(() => {
+    const total = rejectedAuthLog.get(path)?.count ?? 0;
+    rejectedAuthLog.delete(path);
+    if (total > 0) console.warn('[auth] 401', path, `${total} more refused in the last minute`);
+  }, 60_000) };
+  if (typeof entry.timer.unref === 'function') entry.timer.unref();
+  rejectedAuthLog.set(path, entry);
+  console.warn('[auth] 401', req.method, req.path, JSON.stringify({
+    reason: hadCandidate ? 'rejected' : 'missing',
+    bearer: !!req.headers.authorization, customHeader: !!req.headers['x-mandoub-token'],
+    cookie: !!req.headers.cookie, fetchSite: req.headers['sec-fetch-site'] ?? null,
+    ua: String(req.headers['user-agent'] ?? '').slice(0, 80),
+  }));
+}
+
 /** Cookie credentials are a fallback only. They must never enable cross-site writes. */
 export function cookieRequestAllowed(req: Request): boolean {
   const site = req.headers['sec-fetch-site'];
@@ -187,12 +214,7 @@ export function requireAuth(store: Store, role?: ClientRole) {
       if (user) { matched = token; break; }
     }
     if (!user || !matched) {
-      console.warn('[auth] 401', req.method, req.path, JSON.stringify({
-        reason: candidates.length ? 'rejected' : 'missing',
-        bearer: !!req.headers.authorization, customHeader: !!req.headers['x-mandoub-token'],
-        cookie: !!req.headers.cookie, fetchSite: req.headers['sec-fetch-site'] ?? null,
-        ua: String(req.headers['user-agent'] ?? '').slice(0, 80),
-      }));
+      logRejectedAuth(req, candidates.length > 0);
       res.status(401).json({ error: 'انتهت الجلسة أو بيانات الدخول غير صحيحة.' }); return;
     }
     const hint = clientHint(req);

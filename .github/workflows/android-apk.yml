@@ -12,6 +12,10 @@ on:
   push:
     tags: ['v*']
 
+# The APK job reads the repository and uploads an artifact; it never writes to the repo.
+permissions:
+  contents: read
+
 jobs:
   apk:
     name: build apk
