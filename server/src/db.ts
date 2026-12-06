@@ -1555,7 +1555,20 @@ export class Store {
     }
     this.run('DELETE FROM mock_location_events WHERE created_at < ?', cutoff);
     this.run('DELETE FROM shifts WHERE ended_at IS NOT NULL AND ended_at < ? AND NOT EXISTS (SELECT 1 FROM locations WHERE locations.shift_id = shifts.id)', cutoff);
-    this.run('DELETE FROM reports WHERE created_at < ?', cutoff);
+    /*
+     * A report that carries money is a financial record, not a location trail.
+     *
+     * The field-collection screen is retired (`FIELD_COLLECTION_DISABLED`), but the rows it wrote are
+     * still read as money in three places: the monthly register's «مبالغ ميدانية قديمة», the
+     * engineer's performance card, and the per-rep KPI row. Sweeping them on RETENTION_DAYS made a
+     * month's collections shrink to zero in the register thirty days after it was filed — the money
+     * was never refunded, it just stopped being counted. The register is what the company files; a
+     * receipt does not expire because the GPS trail beside it did.
+     *
+     * Everything else in this table is operational and still goes: a note, an expense, a visit
+     * report with no amount follows the retention window as before.
+     */
+    this.run("DELETE FROM reports WHERE created_at < ? AND (type<>'collection' OR amount IS NULL OR amount=0)", cutoff);
     this.run('DELETE FROM daily_reports WHERE created_at < ?', cutoff);
     this.run('DELETE FROM visits WHERE created_at < ?', cutoff);
     // Stillness justifications carry a GPS fix and a free-text reason, so they are covered by
