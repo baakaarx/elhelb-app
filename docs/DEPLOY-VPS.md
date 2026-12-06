@@ -247,6 +247,25 @@ BASE=http://127.0.0.1:3114 ADMIN_EMAIL=admin@smoke.test \
 النسخة الويب لا تملك تتبعًا في الخلفية مكافئًا لتطبيق Android الأصلي؛ اختبرها على iPhone فعلي
 قبل اعتماد سير العمل الميداني. شاشة بدء الوردية تعرض هذا القيد أيضًا.
 
+## ١٠٫٥) ربط التطبيق بالسيرفر (خطوة تُنسى فتُفشل البناء)
+
+الدومين اللي ظبطته في القسم ٦ هو **نفسه** اللي لازم يتحرق في التطبيق. `app.config.ts` يرفض
+بناء production بأي عنوان غير `https://` وغير `localhost`:
+
+> `Production EAS builds require an HTTPS EXPO_PUBLIC_API_URL that is not localhost.`
+
+`mobile/.env` مستثنى من Git، فبناء EAS السحابي **لا يراه**. بدون هذه الخطوة يفشل البناء في أول
+ثلاثين ثانية — بعد أن تكون السيرفر والشهادة جاهزين، فيظهر كأنه عطل في الإعدادات لا في العنوان.
+
+```bash
+cd mobile
+npx eas-cli env:create --name EXPO_PUBLIC_API_URL \
+  --value https://tracking.your-company.com --environment production --visibility plaintext
+```
+
+**لا يُقبل عنوان IP.** شهادة Let's Encrypt تحتاج دومين، و`http://` يكشف الجلسات؛ الاثنان مرفوضان
+صراحة. تفاصيل EAS الكاملة في [`PUBLISH.md`](PUBLISH.md).
+
 ## ١١) تطبيق Android (APK)
 
 الدليل الكامل في [`BUILD-APK.md`](BUILD-APK.md). أسرع طريق:
