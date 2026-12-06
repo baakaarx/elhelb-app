@@ -10,7 +10,7 @@ import { createServer } from 'node:http';
 import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
 import { z } from 'zod';
-import { AUTO_CLOSED_OUTCOME, DELETED_REP_ID, runCleanup, Store } from './db.js';
+import { AUTO_CLOSED_OUTCOME, DELETED_REP_ID, runCleanup, runReclaim, Store } from './db.js';
 import { MIN_ADMIN_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
 import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, setSessionExpiryHeaders, SESSION_MS } from './auth.js';
 import { dayBounds, distanceMeters, haversine, identicalRun, implausibleMove, localDate, type GeoPoint } from './geo.js';
@@ -3684,9 +3684,22 @@ export function createApp(overrides: Partial<Config> = {}) {
     cleanupFailed = !runCleanup(store, config.retentionDays);
   }, 3600000);
   cleanupTimer.unref();
+  /*
+   * Compaction on its own, slower timer.
+   *
+   * The sweep deletes rows but never shrinks the file; without this the database grows by the
+   * GPS trails of every day it ever recorded and the free space stays inside it forever. It is
+   * not folded into the hourly sweep because `VACUUM` rewrites the whole file under an exclusive
+   * lock: hourly, every request would queue behind a full rewrite once an hour. Daily, with the
+   * threshold inside `reclaim`, a normal installation rewrites nothing until the emptied pages
+   * are actually worth reclaiming.
+   */
+  const reclaimTimer = setInterval(() => { runReclaim(store, 32 * 1024 * 1024); }, 86400000);
+  reclaimTimer.unref();
   async function close() {
     closing = true;
     clearInterval(cleanupTimer);
+    clearInterval(reclaimTimer);
     if (broadcastTimer) clearTimeout(broadcastTimer);
     await new Promise<void>(resolve => io.close(() => resolve()));
     if (httpServer.listening) await new Promise<void>(resolve => httpServer.close(() => resolve()));
