@@ -1,7 +1,7 @@
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { getToken, setToken, clearTokenIfMatches, getOfflineSession, saveOfflineSession, updateOfflineSessionExpiry, updateOfflineSessionUser } from './storage';
-import { canUseOfflineSession, isOfflineSessionExpired } from './offlineSessionPolicy';
+import { isOfflineSessionExpired } from './offlineSessionPolicy';
 import { getBootInfo } from '../modules/offline-boot-identity';
 import { isConfirmedOrderResponse } from './orderDelivery';
 import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedIdleReport, confirmedReport } from './actionConfirmation';

@@ -7,7 +7,7 @@ import { captureOnce, locationIssueMessage } from './location';
 import { sendReportWithOutbox, flushOutbox } from './reports';
 import { randomUUID } from './tracking';
 import { colors, fonts, radius, space } from './theme';
-import { Body, Button, Card, Field, Pill, Row, SectionTitle } from './ui';
+import { Button, Card, Field, Pill, Row, SectionTitle } from './ui';
 import type { DailyReportInput, DailyVisitInput, User } from './types';
 
 const emptyVisit = (): DailyVisitInput => ({
