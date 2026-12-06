@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces.js';
 import type { Row } from './db.js';
 import { customerRef, type SalesPeriodReport } from './salesPeriodReport.js';
+import { repairPdfkitText } from './pdfText.js';
 
 const require=createRequire(import.meta.url);
 const PdfPrinter=require('pdfmake') as new (fonts:Record<string,Record<string,string>>)=>{
@@ -120,7 +121,7 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
   info:{title:`Invoice ${String(r.invoiceNumber)}`,subject:'Company sales invoice'},
   footer:(page:number,pages:number)=>({text:`${page} / ${pages}`,alignment:'center',fontSize:9,color:'#71857a',margin:[0,12,0,0]}),content};
  return new Promise((resolve,reject)=>{
-  const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];
+  const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];repairPdfkitText(stream);
   stream.on('data',(chunk:Buffer)=>chunks.push(chunk));stream.on('end',()=>resolve(Buffer.concat(chunks)));stream.on('error',reject);stream.end();
  });
 }
@@ -154,5 +155,5 @@ export function salesPeriodPdf(report:SalesPeriodReport):Promise<Buffer> {
  const doc:TDocumentDefinitions={pageSize:'A4',pageMargins:[38,30,38,42],defaultStyle:{font:'Cairo',fontSize:10,lineHeight:1.15},
   info:{title:`Sales ${report.period}`,subject:'Confirmed sales report'},
   footer:(page:number,pages:number)=>({text:`${page} / ${pages}`,alignment:'center',fontSize:9,color:'#71857a',margin:[0,12,0,0]}),content};
- return new Promise((resolve,reject)=>{const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];stream.on('data',(chunk:Buffer)=>chunks.push(chunk));stream.on('end',()=>resolve(Buffer.concat(chunks)));stream.on('error',reject);stream.end();});
+ return new Promise((resolve,reject)=>{const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];repairPdfkitText(stream);stream.on('data',(chunk:Buffer)=>chunks.push(chunk));stream.on('end',()=>resolve(Buffer.concat(chunks)));stream.on('error',reject);stream.end();});
 }
