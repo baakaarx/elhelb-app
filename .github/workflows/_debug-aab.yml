@@ -1,0 +1,32 @@
+name: _debug-aab
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: 'npm' }
+      - uses: actions/setup-java@v4
+        with: { distribution: 'temurin', java-version: '17' }
+      - run: npm ci
+      - name: Decode key
+        env:
+          B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$B64" | base64 -d > mobile/elhelp-release.keystore
+          echo "storeFile=elhelp-release.keystore" > mobile/keystore.properties
+          echo "storePassword=$PW" >> mobile/keystore.properties
+          echo "keyAlias=elhelp" >> mobile/keystore.properties
+          echo "keyPassword=$PW" >> mobile/keystore.properties
+          echo "--- keystore size: $(stat -c%s mobile/elhelp-release.keystore) ---"
+          keytool -list -keystore mobile/elhelp-release.keystore -storepass "$PW" 2>&1 | head -5
+      - name: Build with full log
+        env:
+          EXPO_PUBLIC_API_URL: http://55.0.55.70:3000
+        run: |
+          npm run build:aab -- http://55.0.55.70:3000 --version-code=1 2>&1 | tail -60 || true
+          echo "=== EXIT: $? ==="

@@ -83,7 +83,17 @@ jobs:
             echo "::error title=API URL missing::Set the api_url input — the app bakes this address in at build time."
             exit 1
           fi
-          npm run build:aab -- "${API_URL%/}" --version-code="$VERSION_CODE"
+          # A failing Gradle build prints a wall of text; the last error with its cause is what
+          # answers "why". Tee it so the log survives even when the step exits non-zero.
+          npm run build:aab -- "${API_URL%/}" --version-code="$VERSION_CODE" 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::group::last 40 lines of the build log"
+            tail -40 build.log
+            echo "::endgroup::"
+            echo "::error title=AAB build failed::See the grouped log above; the cause line is usually 'What went wrong'."
+            exit "$status"
+          fi
           # The script regenerates mobile/android; re-assert the key so a stale copy cannot ship.
           test -f mobile/elhelp-release.keystore
 
