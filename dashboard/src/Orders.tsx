@@ -8,6 +8,8 @@ interface OrderLine { productId:string;productName:string;unit:string;unitSize:s
 interface OrderRow {
   id:string;customerName:string;customerPhone:string;customerActive:boolean;repName:string;repColor:string;
   status:'draft'|'sent'|'priced';sold:boolean;notes:string;recommendation:string;sentAt:number|null;recordedOffline:boolean;lines:OrderLine[];
+  /** Taken out of the queue by a manager: the customer changed his mind, or it went to the wrong one. */
+  cancelled:boolean;cancelReason:string;cancelledAt:number|null;
 }
 type Filter='sent'|'all';
 
@@ -55,12 +57,13 @@ export default function Orders({timezone,version,onInvoice,onCancelled}:{timezon
     {error&&<div><p className="error" role="alert">{error}</p><button className="btn ghost sm" disabled={loading} onClick={()=>void load()}>حاول تاني</button></div>}
     {!ready&&!error?<p className="empty">جارٍ تحميل الطلبيات…</p>:!ready?null:orders.length===0?<p className="empty">{search?'لا توجد طلبيات مطابقة للبحث.':filter==='sent'?'مفيش طلبية مستنية فاتورة حاليًا.':'مفيش طلبيات مسجلة لحد دلوقتي.'}</p>:<div hidden={collapsed}><p className="muted small">{formatNumber(orders.length)} طلبية في الصفحة{orders.length>10&&!showAll?' · المعروض ١٠':''}</p><div className="order-cards">
       {(showAll?orders:orders.slice(0,10)).map(order=><article className="order-card" key={order.id}>
-        <div className="order-card-head"><div><strong>{order.customerName}</strong>{order.customerPhone&&<small> · {order.customerPhone}</small>}</div><span className={order.sold?'pill ok':'pill warn'}>{order.sold?'اتسجلت لها فاتورة':'مستنية فاتورة'}</span></div>
+        <div className="order-card-head"><div><strong>{order.customerName}</strong>{order.customerPhone&&<small> · {order.customerPhone}</small>}</div><span className={order.sold?'pill ok':order.cancelled?'pill':'pill warn'}>{order.sold?'اتسجلت لها فاتورة':order.cancelled?'ملغية':'مستنية فاتورة'}</span></div>
         {!order.customerActive && !order.sold && <p className="notice">العميل موقوف؛ لا يمكن تسجيل فاتورة للطلبية حتى يعيد المكتب تفعيله.</p>}
         <p className="muted small">المهندس: {order.repName} · {order.sentAt?dateTimeText(order.sentAt,timezone):'—'}{order.recordedOffline?' · اتبعتت بعد رجوع الشبكة':''}</p>
         {order.recommendation?<p style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}><strong>ترشيح المهندس:</strong> {order.recommendation}</p>:<ul>{order.lines.map(line=><li key={line.productId}><strong>{line.productName}</strong> · ترشيح {recommendationQty(line.qty)} {line.unit} {line.unitSize}{line.notes?` · ${line.notes}`:''}</li>)}</ul>}
         {order.notes&&<p className="muted small">ملاحظة المهندس: {order.notes}</p>}
-        {!order.sold&&<div className="confirm-pair"><button type="button" className="btn primary sm" disabled={!order.customerActive} onClick={()=>onInvoice(order.id)}>تسجيل فاتورة للطلبية</button>
+        {order.cancelled&&<p className="notice">اتلغت{order.cancelledAt?` في ${dateTimeText(order.cancelledAt,timezone)}`:''}{order.cancelReason?` — ${order.cancelReason}`:''}. مش هتتسجل لها فاتورة؛ لو العميل رجع في كلامه اعمل طلبية جديدة.</p>}
+        {!order.sold&&!order.cancelled&&<div className="confirm-pair"><button type="button" className="btn primary sm" disabled={!order.customerActive} onClick={()=>onInvoice(order.id)}>تسجيل فاتورة للطلبية</button>
           <button type="button" className="btn ghost sm" disabled={!!cancelBusy} onClick={()=>void cancel(order)}>{cancelBusy===order.id?'جارٍ الإلغاء…':'إلغاء الطلبية'}</button></div>}
       </article>)}
     </div>{orders.length>10&&<button type="button" className="btn ghost sm list-more" onClick={()=>setShowAll(v=>!v)}>{showAll?'عرض أقل':'عرض كل طلبات الصفحة'}</button>}</div>}

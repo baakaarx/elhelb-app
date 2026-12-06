@@ -163,3 +163,31 @@ test('a cancelled order cannot be invoiced afterwards', async () => {
   assert.equal(invoice.body.code, 'ORDER_CANCELLED');
   assert.match(invoice.body.error, /طلبية جديدة/, 'and the refusal says what to do instead');
 });
+
+test('the "all" list marks a cancelled order instead of showing it as still waiting', async () => {
+  /*
+   * The queue excludes a cancelled order, but the «الكل» tab still lists it — and every row in that
+   * list carried `sold: false` and nothing else. The screen drew «مستنية فاتورة» from that, so a
+   * cancelled order looked exactly like a live one and the office kept trying to invoice it (which
+   * the sale route then refused with ORDER_CANCELLED, a dead end on a screen that offered the
+   * button). The row has to say what it is, and why.
+   */
+  const rep = await createRep(5);
+  const customerId = await createCustomer(rep.id, 5);
+  const orderId = await sentOrder(rep.auth, customerId);
+
+  const before = (await client.get('/api/orders?limit=50').set(office)).body.orders.find((row: { id: string }) => row.id === orderId);
+  assert.equal(before.cancelled, false, 'a live order is not marked cancelled');
+  assert.equal(before.cancelReason, '', 'and carries no cancellation reason');
+
+  const reason = 'العميل طلب تأجيل لشهر جاي';
+  const cancelled = await client.post(`/api/orders/${orderId}/cancel`).set(office).send({ reason });
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body));
+
+  const after = (await client.get('/api/orders?limit=50').set(office)).body.orders.find((row: { id: string }) => row.id === orderId);
+  assert.ok(after, 'the order stays in the history: it was an agreement someone made');
+  assert.equal(after.cancelled, true, 'but the row says it was cancelled');
+  assert.equal(after.cancelReason, reason, 'and carries the reason the manager signed');
+  assert.ok(after.cancelledAt, 'and when');
+  assert.equal(after.sold, false, 'a cancelled order never became a sale');
+});
