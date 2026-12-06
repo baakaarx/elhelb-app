@@ -2508,6 +2508,9 @@ export function createApp(overrides: Partial<Config> = {}) {
       COALESCE(u.name,o.rep_name_snapshot) AS repName, COALESCE(u.color,'#28745b') AS repColor,
       o.status, o.notes, o.recommendation, o.total, o.recorded_offline AS recordedOffline,
       EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AS sold,
+      EXISTS(SELECT 1 FROM cancelled_orders_v1 x WHERE x.order_id=o.id) AS cancelled,
+      (SELECT x.reason FROM cancelled_orders_v1 x WHERE x.order_id=o.id) AS cancelReason,
+      (SELECT x.created_at FROM cancelled_orders_v1 x WHERE x.order_id=o.id) AS cancelledAt,
       o.created_at AS createdAt, o.updated_at AS updatedAt, o.sent_at AS sentAt,
       o.priced_at AS pricedAt, pb.name AS pricedByName
     FROM orders o
@@ -2525,7 +2528,8 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!row) return undefined;
     const withPrices = audience === 'office';
     const shaped: Record<string, any> = {
-      id: row.id, customerId: row.customerId, visitId: row.visitId ?? null, status: row.status, sold:Boolean(row.sold), notes: row.notes,
+      id: row.id, customerId: row.customerId, visitId: row.visitId ?? null, status: row.status, sold:Boolean(row.sold),
+      cancelled:Boolean(row.cancelled), cancelReason: row.cancelReason ?? '', cancelledAt: row.cancelledAt ?? null, notes: row.notes,
       recommendation: row.recommendation,
       customerName: row.customerName, recordedOffline: Boolean(row.recordedOffline),
       createdAt: row.createdAt, sentAt: row.sentAt ?? null,
