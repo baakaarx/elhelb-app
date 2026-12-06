@@ -7,33 +7,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '22', cache: 'npm' }
-      - uses: actions/setup-java@v4
-        with: { distribution: 'temurin', java-version: '17' }
-      - run: npm ci
-      - name: Decode key
-        env:
-          B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      # No setup-node, no npm ci. Just: can Gradle find an SDK and a JDK on this image?
+      - name: What is on the runner
         run: |
-          echo "$B64" | base64 -d > mobile/elhelp-release.keystore
-          printf 'storeFile=elhelp-release.keystore\nstorePassword=%s\nkeyAlias=elhelp\nkeyPassword=%s\n' "$PW" "$PW" > mobile/keystore.properties
-          echo "keystore bytes: $(stat -c%s mobile/elhelp-release.keystore)"
-          keytool -list -keystore mobile/elhelp-release.keystore -storepass "$PW" 2>&1 | head -4
-      # The log endpoint is unreachable from the caller, so the reason is pushed into an
-      # annotation, which is served by a different API and does come back.
-      - name: Build and report
-        env:
-          EXPO_PUBLIC_API_URL: http://55.0.55.70:3000
-        run: |
-          set +e
-          npm run build:aab -- http://55.0.55.70:3000 --version-code=1 > build.log 2>&1
-          S=$?
-          echo "exit=$S"
-          if [ "$S" -ne 0 ]; then
-            MSG=$(grep -A3 -iE "what went wrong|error:|FAILURE" build.log | head -c 900 | tr '\n' '|')
-            echo "::error title=BUILD FAILED::$MSG"
-            exit "$S"
-          fi
-          echo "::notice title=BUILD OK::$(ls -l mobile/dist-android/*.aab 2>/dev/null | head -c 200)"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-unset}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-unset}"
+          echo "JAVA_HOME=${JAVA_HOME:-unset}"
+          java -version 2>&1 | head -2
+          ls "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}" 2>&1 | head -5
+          echo "--- gradlew present? ---"
+          ls mobile/android 2>&1 | head -3 || echo "mobile/android absent in the repo (ignored, as documented)"
