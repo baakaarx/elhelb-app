@@ -45,6 +45,26 @@ export function runCleanup(store: Pick<Store, 'cleanup'>, retentionDays: number)
   catch (error) { console.error('[cleanup] the sweep failed, the server keeps running:', error); return false; }
 }
 
+/**
+ * Hand the disk back what the sweep freed.
+ *
+ * `cleanup` deletes rows; SQLite marks their pages free *inside* the file and never shrinks it.
+ * A year of GPS trails therefore leaves a database that is almost entirely empty pages: a probe
+ * with 100,000 fixes reached 37.5 MB, the sweep emptied it, and 36.6 MB of that — 97.6% — was
+ * still on disk. On a VPS with a fixed volume the file only ever grows, and the day it fills is
+ * the day the whole installation stops writing.
+ *
+ * Deliberately not part of the sweep: `VACUUM` rewrites the entire database into a new file and
+ * holds an exclusive lock for the whole rewrite, so a sweep every hour would stall every request
+ * behind a job that gets slower as the file grows. This runs on its own slower cadence, only when
+ * there is something worth reclaiming, and — like the sweep — a failure is logged rather than
+ * thrown: a full disk must not take the server down with it.
+ */
+export function runReclaim(store: Pick<Store, 'reclaim'>, minimumFreeBytes: number): boolean {
+  try { store.reclaim(minimumFreeBytes); return true; }
+  catch (error) { console.error('[reclaim] compaction skipped, the server keeps running:', error); return false; }
+}
+
 export class Store {
   db: DatabaseSync;
   /**
@@ -1528,6 +1548,29 @@ export class Store {
   cleanup(retentionDays: number) {
     try { this.sweep(retentionDays); }
     finally { this.onSweep?.(); }
+  }
+  /**
+   * Shrink the file back down to the rows that are actually in it.
+   *
+   * Guarded on purpose: below the threshold the rewrite costs more than the disk it returns, and
+   * an in-memory database has no file to shrink. `freeBytes` counts the pages the sweep emptied,
+   * so a database with nothing deleted is left alone instead of being rewritten hour after hour.
+   */
+  reclaim(minimumFreeBytes = 32 * 1024 * 1024): boolean {
+    if (this.path === ':memory:') return false;
+    const { freeBytes } = this.storage();
+    if (freeBytes < minimumFreeBytes) return false;
+    // `VACUUM` cannot run inside a transaction, and this call is deliberately outside one.
+    this.db.exec('VACUUM');
+    /*
+     * Then hand the write-ahead log back too. On its own `VACUUM` rewrites the main file and
+     * leaves the -wal holding every page it moved — measured at 20.6 MB main + 20.7 MB wal with
+     * the table already empty. Without this the reclaim merely moves the bloat from one file to
+     * the next, and the disk is exactly as full as before. `TRUNCATE` is the checkpoint mode that
+     * also shrinks the file, not just the pages inside it.
+     */
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    return true;
   }
   private sweep(retentionDays: number) {
     const cutoff = Date.now() - retentionDays * 86400000;
