@@ -21,7 +21,7 @@ import Purchases from './Purchases';
 import Staff from './Staff';
 import SearchableList from './SearchableList';
 import { orderChime } from './orderSound';
-import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, Report, RouteResponse, User, Visit } from './types';
+import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, RouteResponse, User, Visit } from './types';
 import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
 import StockSettlements from './StockSettlements';

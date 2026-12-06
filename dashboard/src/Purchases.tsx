@@ -274,7 +274,7 @@ export default function Purchases({ timezone }: { timezone?: string }) {
             <input value={supplierInvoice} onChange={e => setSupplierInvoice(e.target.value)} maxLength={80} placeholder="رقم الفاتورة كما هو مكتوب" />
           </label>
           <label className="field"><span>سعر الوحدة (ج.م)</span>
-            <input value={unitCost} onChange={e => setUnitCost(e.target.value)} inputMode="decimal" required placeholder="سعر {selected?.unit ?? 'الوحدة'} الواحدة" />
+            <input value={unitCost} onChange={e => setUnitCost(e.target.value)} inputMode="decimal" required placeholder={`سعر ${selected?.unit ?? 'الوحدة'} الواحدة`} />
           </label>
           <label className="field"><span>الكمية ({selected?.unit ?? 'وحدة'})</span>
             <input value={qty} onChange={e => setQty(e.target.value)} inputMode="decimal" required placeholder="الكمية الداخلة" />

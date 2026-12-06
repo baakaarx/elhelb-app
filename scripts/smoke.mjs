@@ -89,7 +89,12 @@ if (!admin) {
 section('the server stands up');
 const health = await get('/api/health');
 check('health answers', health.status === 200 && typeof health.body?.ok === 'boolean', JSON.stringify(health.body).slice(0, 80));
-check('the idle threshold is a number of minutes', Number.isFinite(health.body?.idleReasonMinutes), String(health.body?.idleReasonMinutes));
+// `/api/health` answers a stranger with `{ ok }` only; the operator's settings ride an
+// authenticated call, so the smoke asks with the manager's token it already holds. Asking without
+// one returned `undefined`, and the check that follows stopped the run.
+const healthDetail = await get('/api/health', admin);
+check('the idle threshold is a number of minutes', Number.isFinite(healthDetail.body?.idleReasonMinutes), String(healthDetail.body?.idleReasonMinutes));
+check('a stranger learns nothing but that the server is up', health.body?.idleReasonMinutes === undefined && health.body?.timezone === undefined);
 
 section('the public pages the stores require');
 const privacy = await get('/privacy', null, 'web');
@@ -138,9 +143,18 @@ const points = Array.from({ length: 3 }, (_, index) => ({ id: crypto.randomUUID(
 const pushed = await post('/api/locations', rep, { points }, 'rep');
 check('a batch inside the shift is accepted', pushed.status === 200 && pushed.body?.accepted === 3, JSON.stringify(pushed.body).slice(0, 80));
 check('the same batch again is counted as duplicates', (await post('/api/locations', rep, { points }, 'rep')).body?.duplicates === 3);
+// A point outside the shift is refused *by name* while the rest of the batch is stored — the phone
+// used to lose a whole batch, and a day of driving, over one stale fix (`gps-batch-refusal.test.ts`).
+// So the answer is a 200 carrying `refused[]`, not a 422 for the batch.
 const beforeShift = await post('/api/locations', rep, { points: [{ ...points[0], id: crypto.randomUUID(), recordedAt: recent - 3 * 86400000 }] }, 'rep');
-check('a fix from before the shift is refused as a batch', beforeShift.status === 422, JSON.stringify(beforeShift.body).slice(0, 80));
-check('and from the future too', (await post('/api/locations', rep, { points: [{ ...points[0], id: crypto.randomUUID(), recordedAt: recent + 3600000 }] }, 'rep')).status === 422);
+check('a fix from before the shift is refused by name, not whole-batch', beforeShift.status === 200
+  && beforeShift.body?.accepted === 0
+  && beforeShift.body?.refused?.some(row => row.code === 'LOCATION_OUTSIDE_SHIFT'), JSON.stringify(beforeShift.body).slice(0, 90));
+// A clock an hour ahead is not a point outside the shift: it is a phone whose clock is wrong, and
+// the server says so by name (CLOCK_SKEW, 422) instead of filing a fix that never happened.
+const fromFuture = await post('/api/locations', rep, { points: [{ ...points[0], id: crypto.randomUUID(), recordedAt: recent + 3600000 }] }, 'rep');
+check('and a phone clock an hour ahead is refused as a clock problem', fromFuture.status === 422
+  && fromFuture.body?.code === 'CLOCK_SKEW', JSON.stringify(fromFuture.body).slice(0, 90));
 
 section('a visit is booked on the customer book, not on a typed name');
 /*
@@ -420,7 +434,10 @@ try {
   const first = await waitFor(handler => nextOverview.push(handler));
   check('a manager socket receives the board on connect', Boolean(first?.reps), 'no overview event');
   const afterIdle = waitFor(handler => nextOverview.push(handler));
-  await post('/api/shifts/idle', rep, { reason: 'وقفة قصيرة للتفتيش', location: fix(), deviceId: 'brand-new-phone' }, 'rep');
+  // The engineer's phone: the shift was opened on `smoke-device-1`, and an idle report from any
+  // other device is refused with DEVICE_MISMATCH before it is recorded — so naming a fresh phone
+  // here checked the device rule instead of the push, and failed every run.
+  await post('/api/shifts/idle', rep, { reason: 'وقفة قصيرة للتفتيش', location: fix(), deviceId: 'smoke-device-1' }, 'rep');
   check('and an event when an engineer moves', Boolean(await afterIdle), 'no live update after the idle report');
 
   repSocket = io(BASE, { auth: { token: rep }, transports: ['websocket'], reconnection: false });
