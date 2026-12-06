@@ -75,7 +75,12 @@ export interface FieldBundle {
   resumeTracking: (options: { background: boolean }) => Promise<void>;
   finishShift: () => Promise<void>;
   checkIn: (input: VisitInput) => Promise<void>;
-  checkOut: (id: string, input: CheckOutInput) => Promise<void>;
+  /**
+   * `'sent'` only when the server confirmed the result. `'queued'` means the phone holds it —
+   * offline, session expired, or the office refused it — and the caller must say so instead of
+   * closing the sheet as if the visit were finished.
+   */
+  checkOut: (id: string, input: CheckOutInput) => Promise<'sent' | 'queued'>;
   /** ابعث الطلبية — أو احفظها على الهاتف تبعت لوحدها، بنفس طابور الزيارة بالظبط. */
   submitOrder: (input: OrderInput) => Promise<'sent' | 'queued'>;
 }
@@ -598,11 +603,13 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (!user?.id) throw new Error('انتهت الجلسة؛ سجّل الدخول قبل إنهاء الزيارة.');
       const requestCapturedAt = Date.now();
       const result = await sendCheckoutWithOutbox(id, { ...input, requestId: randomUUID(), requestCapturedAt }, user.id);
-      if (!isCurrent()) return;
+      // A session swap mid-flight means this sheet no longer owns the answer: the row is saved
+      // under the id, but the human must not be told «تم» for a phone that changed hands.
+      if (!isCurrent()) return 'queued' as const;
       if (result.status === 'queued') {
         // Never reopen a fresh form just because a read after a successful save failed.
         await refreshQueuedVisits().catch(() => undefined);
-        if (!isCurrent()) return;
+        if (!isCurrent()) return 'queued' as const;
         setPending(value => value + 1);
         setOfflineNotice(result.reason === 'dependency'
           ? 'نتيجة الزيارة محفوظة على الهاتف وتنتظر مزامنة بداية الزيارة. لا تكررها.'
@@ -614,9 +621,10 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
                 ? 'نتيجة الزيارة محفوظة لكن تعذر التأكد من وصولها أو تحديث المزامنة؛ راجع المكتب ولا تكررها.'
                 : 'نتيجة الزيارة محفوظة على الهاتف ولم نتأكد من وصولها. سيحاول التطبيق مزامنتها أثناء فتحه؛ لا تكررها.');
         if (result.reason === 'session') onSessionExpired();
-        return;
+        return 'queued' as const;
       }
       await refresh();
+      return 'sent' as const;
     } catch (e) { if (isCurrent()) setError((e as Error).message); throw e; }
     finally { if (isCurrent()) setBusy(false); }
   }, [refresh, user?.id, refreshQueuedVisits, onSessionExpired]);

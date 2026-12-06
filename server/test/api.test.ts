@@ -365,7 +365,9 @@ test('legacy field amounts stay visible as non-accounting history while new amou
   const today = localDate('Africa/Cairo');
   const res = await admin.get(`/api/kpis?from=${today}&to=${today}`).set(auth(adminToken));
   assert.equal(res.status, 200);
-  assert.ok(res.body.rows.find((row: any) => row.repId === repId).collected >= 2500);
+  // The register answers in pounds («ج.م»), like the CSV/.xlsx it feeds. 2500 piasters is 25 EGP;
+  // asserting the piaster value here is how a hundredfold display error stayed invisible.
+  assert.equal(res.body.rows.find((row: any) => row.repId === repId).collected, 25);
 });
 
 test('the representative cannot read another representative\'s route', async () => {
@@ -609,7 +611,8 @@ test('KPIs aggregate visits, distance and collections per representative', async
   assert.ok(mine);
   assert.ok(mine.visits >= 2);
   assert.ok(mine.visitsCompleted >= 2);
-  assert.ok(mine.collected >= 1250);
+  // Pounds, not piasters — see the note on the monthly register above.
+  assert.ok(mine.collected >= 12.5);
   assert.ok(mine.distanceMeters >= 0);
   assert.equal(typeof mine.daysWithData, 'number');
 });

@@ -1164,7 +1164,11 @@ export function createApp(overrides: Partial<Config> = {}) {
       openVisits: count("SELECT COUNT(*) AS c FROM visits WHERE user_id=? AND status='open'", user.id),
       orders: count('SELECT COUNT(*) AS c FROM orders WHERE user_id=?', user.id),
       pendingOrders: count("SELECT COUNT(*) AS c FROM orders o WHERE o.user_id=? AND o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AND NOT EXISTS(SELECT 1 FROM cancelled_orders_v1 c WHERE c.order_id=o.id)", user.id),
-      reports: count('SELECT COUNT(*) AS c FROM reports WHERE user_id=?', user.id),
+      reports: count("SELECT COUNT(*) AS c FROM reports WHERE user_id=? AND NOT (type='collection' AND amount>0)", user.id),
+      // Money rows are not «تقارير»: the confirm step must name them, or the manager agrees to
+      // a smaller number than he removes.
+      collectionReceipts: count("SELECT COUNT(*) AS c FROM reports WHERE user_id=? AND type='collection' AND amount>0", user.id),
+      collectionAmount: Number(store.get("SELECT COALESCE(SUM(amount),0) AS s FROM reports WHERE user_id=? AND type='collection' AND amount>0", user.id)?.s || 0) / 100,
       dailyReports: count('SELECT COUNT(*) AS c FROM daily_reports WHERE user_id=?', user.id),
       idleReports: count('SELECT COUNT(*) AS c FROM idle_reports WHERE user_id=?', user.id),
       trackingNow: !!openShift,
@@ -1205,7 +1209,8 @@ export function createApp(overrides: Partial<Config> = {}) {
       shifts: Number(store.get('SELECT COUNT(*) AS c FROM shifts WHERE user_id=?', user.id)?.c || 0),
       visits: Number(store.get('SELECT COUNT(*) AS c FROM visits WHERE user_id=?', user.id)?.c || 0),
       orders: 0,
-      reports: Number(store.get('SELECT COUNT(*) AS c FROM reports WHERE user_id=?', user.id)?.c || 0),
+      reports: Number(store.get("SELECT COUNT(*) AS c FROM reports WHERE user_id=? AND NOT (type='collection' AND amount>0)", user.id)?.c || 0),
+      collectionReceipts: Number(store.get("SELECT COUNT(*) AS c FROM reports WHERE user_id=? AND type='collection' AND amount>0", user.id)?.c || 0),
       dailyReports: Number(store.get('SELECT COUNT(*) AS c FROM daily_reports WHERE user_id=?', user.id)?.c || 0),
       // Counted here so the manager sees it before confirming: this used to be erased by a CASCADE
       // the preview never mentioned, so the number he agreed to was smaller than what he removed.
@@ -1216,10 +1221,19 @@ export function createApp(overrides: Partial<Config> = {}) {
     // the office can deactivate the account («أوقف الحساب»), which keeps that history.
     const approvedCollections = Number(store.get(
       "SELECT COUNT(*) AS c FROM field_collections_v1 WHERE rep_id=? AND status='approved'", user.id)?.c || 0);
-    if (approvedCollections > 0) {
+    // A `reports` row with type='collection' and a positive amount is a receipt, not a field
+    // log. It is money the office files in the monthly register and hands to the accountant.
+    // The endpoint that wrote these was closed (FIELD_COLLECTION_DISABLED), but production
+    // databases still carry the rows — and `reports.user_id` is ON DELETE CASCADE, so deleting
+    // the account erased the money silently. The deletion preview counted them as «تقارير»
+    // and never said a pound was attached. Same rule as the approved field collections above:
+    // refuse and offer «أوقف الحساب», which keeps the ledger intact.
+    const legacyCollections = Number(store.get(
+      "SELECT COUNT(*) AS c FROM reports WHERE user_id=? AND type='collection' AND amount>0", user.id)?.c || 0);
+    if (approvedCollections > 0 || legacyCollections > 0) {
       res.status(409).json({
-        error: `الحساب ده وراه ${approvedCollections} طلب تحصيل معتمد وبيمثل إيصالات في الخزنة. أوقف الحساب بدل حذفه عشان السجل المالي يفضل سليم.`,
-        code: 'REP_HAS_APPROVED_COLLECTIONS', approvedCollections,
+        error: `الحساب ده وراه ${approvedCollections + legacyCollections} إيصال تحصيل بيمثل فلوس في السجل المالي. أوقف الحساب بدل حذفه عشان السجل يفضل سليم.`,
+        code: 'REP_HAS_APPROVED_COLLECTIONS', approvedCollections, legacyCollections,
       });
       return;
     }
@@ -3257,7 +3271,11 @@ export function createApp(overrides: Partial<Config> = {}) {
         SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) AS closed,
         AVG(CASE WHEN status='closed' AND auto_closed=0 THEN duration_seconds END) AS avgDuration
         FROM visits WHERE user_id=? AND checked_in_at>=? AND checked_in_at<?`, rep.id, start, end)!;
-      const reportsRow = store.get("SELECT COUNT(*) AS c, COALESCE(SUM(CASE WHEN type='collection' THEN amount ELSE 0 END),0) AS collected FROM reports WHERE user_id=? AND created_at>=? AND created_at<?", rep.id, start, end)!;
+      // «تقارير ميدانية» must not count a receipt. `type='collection'` rows are money written by
+      // an older build (the endpoint is closed now), and they were being added to both this
+      // column and the «مبالغ ميدانية قديمة» column beside it — the same row counted twice, an
+      // expense report inflating a count of reports. They still carry their amount below.
+      const reportsRow = store.get("SELECT COUNT(*) FILTER (WHERE NOT (type='collection' AND amount>0)) AS c, COALESCE(SUM(CASE WHEN type='collection' THEN amount ELSE 0 END),0) AS collected FROM reports WHERE user_id=? AND created_at>=? AND created_at<?", rep.id, start, end)!;
       // The daily report belongs to the day it *covers* (`report_date`), not the moment it was
       // sent. An engineer who writes Monday's form on Tuesday morning — or whose shift runs past
       // midnight — used to move that report into the next day, and a report sent on the 1st for
@@ -3272,7 +3290,13 @@ export function createApp(overrides: Partial<Config> = {}) {
         // `0` is a real average (a visit closed in the same second), not "no visits": testing
         // it for truthiness turned it into `null`, and the table printed "—" instead of "أقل من دقيقة".
         avgVisitSeconds: visits.avgDuration == null ? null : Math.round(Number(visits.avgDuration)),
-        reports: Number(reportsRow.c || 0), collected: Number(reportsRow.collected || 0),
+        reports: Number(reportsRow.c || 0),
+        // Pounds, like every other money field this API sends and like the header the CSV and
+        // the .xlsx print («مبالغ ميدانية قديمة (ج.م)»). It was sent in piasters while both
+        // screens and both exports labelled it «ج.م», so an engineer who collected 500 read
+        // «50,000» — a hundredfold error in the register the company files with its accountant,
+        // and in the file it hands over.
+        collected: Number(reportsRow.collected || 0) / 100,
         dailyReports: Number(dailyRow.c || 0), daysWithData,
         lastFixAt: lastRow.at ? Number(lastRow.at) : null,
       };

@@ -72,7 +72,8 @@ test('the monthly register and the engineer card keep counting it', async () => 
    */
   const userId = await makeRep(2);
   const daysAgo = 35;
-  oldCollection(userId, 750, daysAgo);
+  // 750 EGP, stored the way the table stores money: piasters.
+  oldCollection(userId, 75000, daysAgo);
   store.cleanup(30);
 
   // The month the collection was filed in, not today's month: the point is that the register keeps
@@ -83,6 +84,8 @@ test('the monthly register and the engineer card keep counting it', async () => 
   assert.equal(monthly.status, 200, JSON.stringify(monthly.body));
   const row = (monthly.body.rows as Array<{ repId: string; collected: number }>).find(r => r.repId === userId);
   assert.ok(row, 'the engineer has a row in the month');
+  // The register prints pounds («ج.م»), so it must answer in pounds. It used to hand back the
+  // piaster value and the screen multiplied the error by a hundred.
   assert.equal(row!.collected, 750, 'and the register still carries the money, thirty-five days later');
 });
 

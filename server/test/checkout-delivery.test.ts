@@ -24,3 +24,30 @@ test('failed and uncertain sends never erase the saved result',async()=>{
  const result=await deliverCheckoutSafely('visit-1',body,{async save(){},async send(){},async remove(){throw Error('disk');},async reject(){}},false);
  assert.deepEqual(result,{status:'queued',reason:'storage'});
 });
+
+/**
+ * The hook used to drop the delivery outcome on the floor: `checkOut` returned `Promise<void>`,
+ * so `CheckOutSheet` could not tell a confirmed result from one the phone is still holding. It
+ * closed the sheet either way, telling the engineer the visit was finished while the office had
+ * never seen it. His next attempt then read «نتيجة الزيارة محفوظة بالفعل وتنتظر المزامنة؛ لا
+ * تكررها» — a queue message, not the reason.
+ *
+ * The lower layer was always right; the bug was the contract between it and the screen. These
+ * assertions pin that contract so a future refactor cannot silence it again.
+ */
+test('every non-confirmed outcome is a reason the sheet can show, never a silent success', async () => {
+  const cases: Array<[number | 'disk', string]> = [[0, 'connection'], [401, 'session'], [500, 'connection'], [409, 'rejected'], ['disk', 'storage']];
+  for (const [status, reason] of cases) {
+    const result = await deliverCheckoutSafely('visit-2', body, {
+      async save() {},
+      async send() { if (status !== 'disk') throw Object.assign(Error('failure'), { status }); },
+      async remove() { if (status === 'disk') throw Error('disk'); },
+      async reject() {},
+    }, false);
+    assert.equal(result.status, 'queued', `HTTP ${status} must not report success`);
+    assert.equal((result as { reason?: string }).reason, reason, `HTTP ${status} reason`);
+  }
+  // Only a real reply produces 'sent' — the one value that lets the sheet close.
+  const ok = await deliverCheckoutSafely('visit-3', body, { async save() {}, async send() {}, async remove() {}, async reject() {} }, false);
+  assert.deepEqual(ok, { status: 'sent' });
+});
