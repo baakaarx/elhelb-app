@@ -1416,6 +1416,10 @@ export function createApp(overrides: Partial<Config> = {}) {
     store.run('INSERT INTO idle_reports(id,user_id,shift_id,lat,lng,accuracy,reason,duration_minutes,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
       id, res.locals.user.id, shift?.id ?? null, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, parsed.data.reason, idleMinutes, parsed.data.deviceId, now);
     store.audit(res.locals.user.id, 'shift.idle_report', { idleMinutes });
+    // The same push the identified branch above makes, and for the same reason: the manager's
+    // «سكون بدون تبرير» alert is derived from the overview, so a stop filed without an ID used to
+    // clear the alert on the phone while the office kept showing it until someone reloaded.
+    invalidateKpis(); broadcast();
     res.status(201).json({ id, idleMinutes, duplicate });
   });
   app.post('/api/shifts/stop', repOnly, (req, res) => {
