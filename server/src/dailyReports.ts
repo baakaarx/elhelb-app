@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Store } from './db.js';
 import { dayBounds, localDate } from './geo.js';
+import { isCalendarDate } from './businessDate.js';
 
 export const DAILY_REPORT_VERSION = 1;
 const text = (max: number) => z.string().trim().max(max);
@@ -20,7 +21,7 @@ export const newDailyReportSchema = z.object({
   version: z.literal(DAILY_REPORT_VERSION),
   id: z.uuid(),
   engineerName: text(120).min(2, 'اسم المهندس مطلوب.'),
-  reportDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'التاريخ بصيغة YYYY-MM-DD.'),
+  reportDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'التاريخ بصيغة YYYY-MM-DD.').refine(isCalendarDate, 'التاريخ غير موجود في التقويم.'),
   leftAt: z.union([clock, z.literal('')]).default(''),
   returnedAt: z.union([clock, z.literal('')]).default(''),
   circumstances: text(1000).default(''),
