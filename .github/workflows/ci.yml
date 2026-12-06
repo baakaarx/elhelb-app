@@ -6,7 +6,11 @@ on:
   pull_request:
   workflow_dispatch:
 
-
+# Read-only on purpose: the workflow checks out, tests and builds. Nothing here writes to the
+# repository or the API, so the token must not be able to. Without this block the job inherits
+# the repository default, which can be read-write.
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}

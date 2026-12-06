@@ -53,6 +53,13 @@ function addDays(date: string, days: number): string {
 export function createStockLotsRouter(store: Store, timezone: string) {
   const router = Router();
   const isAdmin = (res: any) => res.locals.user.role === 'admin';
+  /*
+   * Office only — and the message used to say «للمكتب والمخازن فقط» while the check refused
+   * warehouse accounts. `requireAuth` confines a warehouse-scope session to /api/warehouse/*,
+   * so /api/stock/lots and /api/stock/expiring answer 403 for it before this line is reached.
+   * The dashboard hides the whole screen from that account, so nobody hits it today; the lie
+   * only became visible to whoever widens the screen next. The copy now matches the check.
+   */
 
   const shape = (row: any, today: string) => ({
     id: row.id,
@@ -77,7 +84,7 @@ export function createStockLotsRouter(store: Store, timezone: string) {
    * claim goods that the warehouse does not hold.
    */
   router.post('/lots', (req, res) => {
-    if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
+    if (!isAdmin(res)) { res.status(403).json({ error: 'تشغيلات المخزون لموظفي المكتب فقط.' }); return; }
     const parsed = receiveBody.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات التشغيلة: الصنف ورقم التشغيلة والتاريخ والكمية.' }); return; }
     const data = parsed.data, receiveMilli = milli(data.qty), actor = res.locals.user;
@@ -135,7 +142,7 @@ export function createStockLotsRouter(store: Store, timezone: string) {
    * amount is capped by the unbatched remainder — the shelf minus what the batches already claim.
    */
   router.post('/lots/assign', (req, res) => {
-    if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
+    if (!isAdmin(res)) { res.status(403).json({ error: 'تشغيلات المخزون لموظفي المكتب فقط.' }); return; }
     const parsed = z.object({
       id: z.uuid(),
       warehouseId: z.string().trim().min(1).max(64),
@@ -209,7 +216,7 @@ export function createStockLotsRouter(store: Store, timezone: string) {
   });
 
   router.get('/lots', (req, res) => {
-    if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
+    if (!isAdmin(res)) { res.status(403).json({ error: 'تشغيلات المخزون لموظفي المكتب فقط.' }); return; }
     const where: string[] = [];
     const params: any[] = [];
     if (typeof req.query.warehouseId === 'string' && req.query.warehouseId) { where.push('l.warehouse_id=?'); params.push(req.query.warehouseId); }
@@ -228,7 +235,7 @@ export function createStockLotsRouter(store: Store, timezone: string) {
    * default). Expired stock is not deleted and not silently written off — an operator decides.
    */
   router.get('/expiring', (req, res) => {
-    if (!isAdmin(res)) { res.status(403).json({ error: 'التشغيلات للمكتب والمخازن فقط.' }); return; }
+    if (!isAdmin(res)) { res.status(403).json({ error: 'تشغيلات المخزون لموظفي المكتب فقط.' }); return; }
     const days = Math.min(365, Math.max(1, Math.floor(Number(req.query.days) || 30)));
     const today = officeToday(timezone);
     // Filter before the limit. Selecting 500 rows and dropping the far-future ones afterwards

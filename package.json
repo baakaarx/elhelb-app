@@ -35,7 +35,8 @@
     "@expo/fingerprint": {
       "minimatch": "11.0.8"
     },
-    "cross-spawn": "7.1.0",
-    "engine.io": "6.6.12"
+    "ws": "^8.23.1",
+    "engine.io": "^6.6.13",
+    "cross-spawn": "^7.1.2"
   }
 }
