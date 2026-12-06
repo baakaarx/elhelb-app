@@ -3290,7 +3290,13 @@ export function createApp(overrides: Partial<Config> = {}) {
         // `0` is a real average (a visit closed in the same second), not "no visits": testing
         // it for truthiness turned it into `null`, and the table printed "—" instead of "أقل من دقيقة".
         avgVisitSeconds: visits.avgDuration == null ? null : Math.round(Number(visits.avgDuration)),
-        reports: Number(reportsRow.c || 0), collected: Number(reportsRow.collected || 0),
+        reports: Number(reportsRow.c || 0),
+        // Pounds, like every other money field this API sends and like the header the CSV and
+        // the .xlsx print («مبالغ ميدانية قديمة (ج.م)»). It was sent in piasters while both
+        // screens and both exports labelled it «ج.م», so an engineer who collected 500 read
+        // «50,000» — a hundredfold error in the register the company files with its accountant,
+        // and in the file it hands over.
+        collected: Number(reportsRow.collected || 0) / 100,
         dailyReports: Number(dailyRow.c || 0), daysWithData,
         lastFixAt: lastRow.at ? Number(lastRow.at) : null,
       };

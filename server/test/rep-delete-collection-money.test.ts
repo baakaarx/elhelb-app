@@ -103,7 +103,13 @@ test('the monthly register counts a receipt as money, not as a field report', as
   assert.equal(res.status, 200);
   const row = (res.body.rows as Array<{ repId: string; reports: number; collected: number }>).find(r => r.repId === repId);
   assert.ok(row, 'the rep must have a row in this month');
-  // One note is one report; the 500 EGP is collected, not a report. `collected` is in piasters.
+  // One note is one report; the 500 EGP is collected, not a report.
   assert.equal(row.reports, 1, 'the receipt was counted as a report');
-  assert.equal(row.collected, 50000, 'the receipt must still show as money, in piasters');
+  /*
+   * Pounds. The register's column header says «(ج.م)», the CSV and the .xlsx print the same
+   * header, and both screens append «ج.م» to the number — but the API used to hand over the
+   * piaster value, so an engineer who collected 500 read «50,000». A hundredfold error in the
+   * file the company gives its accountant.
+   */
+  assert.equal(row.collected, 500, 'money must be pounds, not piasters');
 });

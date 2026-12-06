@@ -172,9 +172,10 @@ export function CheckOutSheet({ visit, onClose, field }: { visit: Visit | null; 
   const [outcome, setOutcome] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState('');
+  const [held, setHeld] = useState('');
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => { setOutcome(''); setNotes(''); setError(''); }, [visit?.id]);
+  useEffect(() => { setOutcome(''); setNotes(''); setError(''); setHeld(''); }, [visit?.id]);
 
   if (!visit) return null;
   // A visit the system closed (the shift ended, or the phone died) never got its result. The
@@ -190,12 +191,19 @@ export function CheckOutSheet({ visit, onClose, field }: { visit: Visit | null; 
       const location = await captureOnce();
       const locationError = locationIssueMessage();
       if (locationError) throw new Error(locationError);
-      await field.checkOut(visit!.id, {
+      const delivery = await field.checkOut(visit!.id, {
         outcome: outcome.trim(), notes: notes.trim(), amount: null,
         location: location ? { lat: location.lat, lng: location.lng, accuracy: location.accuracy } : null,
       });
       haptic();
-      onClose();
+      if (delivery === 'sent') { onClose(); return; }
+      /*
+       * Held on the phone, not delivered. Closing the sheet here told the engineer the visit was
+       * finished while the office had never seen it — and his next attempt hit «نتيجة الزيارة
+       * محفوظة بالفعل وتنتظر المزامنة؛ لا تكررها», which names the queue but not the reason.
+       * Stay open and show the reason the hook already computed; the worker closes it.
+       */
+      setHeld(field.offlineNotice || 'نتيجة الزيارة محفوظة على الهاتف ولم نتأكد من وصولها للورقة. سيحاول التطبيق مزامنتها؛ لا تكررها.');
     } catch (e) { setError((e as Error).message); }
     finally { setSaving(false); }
   }
@@ -205,7 +213,10 @@ export function CheckOutSheet({ visit, onClose, field }: { visit: Visit | null; 
       <Field label="نتيجة الزيارة *" value={outcome} onChangeText={setOutcome} multiline placeholder="اتفقنا على توريد ٢٠ كرتونة الأسبوع القادم" style={{ minHeight: 80 }} />
       <Field label="ملاحظات إضافية" value={notes} onChangeText={setNotes} multiline style={{ minHeight: 60 }} />
       {error ? <Text style={styles.error}>{error}</Text> : null}
-      <Button label={saving ? 'جارٍ الحفظ…' : late ? 'حفظ النتيجة' : 'إنهاء الزيارة وإرسال النتيجة'} onPress={submit} loading={saving} />
+      {held ? <Text style={styles.notice}>{held}</Text> : null}
+      {held
+        ? <Button label="تمام، قافل" onPress={onClose} />
+        : <Button label={saving ? 'جارٍ الحفظ…' : late ? 'حفظ النتيجة' : 'إنهاء الزيارة وإرسال النتيجة'} onPress={submit} loading={saving} />}
     </Sheet>
   );
 }
