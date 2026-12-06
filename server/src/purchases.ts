@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Store } from './db.js';
+import { isCalendarDate } from './businessDate.js';
 
 /**
  * «المشتريات» — the leg the ERP was missing.
@@ -128,8 +129,9 @@ export function createPurchasesRouter(store: Store) {
     if (!isAdmin(res)) { res.status(403).json({ error: 'المصروفات للمكتب فقط.' }); return; }
     const from = typeof req.query.from === 'string' ? req.query.from : '';
     const to = typeof req.query.to === 'string' ? req.query.to : '';
-    const date = /^\d{4}-\d{2}-\d{2}$/;
-    if ((from && !date.test(from)) || (to && !date.test(to)) || (from && to && from > to)) {
+    // Shape and existence are different questions: `2026-02-30` matches the regex and is not a day.
+    const validRangeDate = (value: string) => !value || (/^\d{4}-\d{2}-\d{2}$/.test(value) && isCalendarDate(value));
+    if (!validRangeDate(from) || !validRangeDate(to) || (from && to && from > to)) {
       res.status(400).json({ error: 'اختار فترة صحيحة للمصروفات.', code: 'DATE_INVALID' }); return;
     }
     const rows = store.all(`SELECT id, category, amount_piasters AS amount, note, spent_on AS spentOn, method,
@@ -159,7 +161,7 @@ export function createPurchasesRouter(store: Store) {
       category: z.enum(['rent', 'wages', 'transport', 'utilities', 'maintenance', 'other']),
       amount: money,
       // A day, not a timestamp: the office decides which month the money belongs to.
-      spentOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'اختار تاريخ المصروف.'),
+      spentOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'اختار تاريخ المصروف.').refine(isCalendarDate, 'التاريخ غير موجود في التقويم.'),
       note: z.string().trim().max(500).default(''),
       method: z.enum(['cash', 'transfer', 'cheque']).nullish(),
     }).strict().safeParse(req.body);

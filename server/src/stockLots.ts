@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import type { Store } from './db.js';
-import { officeToday } from './businessDate.js';
+import { isCalendarDate, officeToday } from './businessDate.js';
 
 /**
  * «رقم التشغيلة والصلاحية».
@@ -19,7 +19,10 @@ import { officeToday } from './businessDate.js';
  */
 
 const id = z.uuid();
-const dateText = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'التاريخ لازم يكون بصيغة سنة-شهر-يوم.');
+// The regex alone accepted `2026-02-30`, which Date.parse silently rolls to March 2nd — an expiry
+// a month short became a real date a month late, and the alert fired on the wrong day.
+const dateText = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'التاريخ لازم يكون بصيغة سنة-شهر-يوم.')
+  .refine(isCalendarDate, 'التاريخ غير موجود في التقويم.');
 
 const receiveBody = z.object({
   id,
@@ -150,7 +153,7 @@ export function createStockLotsRouter(store: Store, timezone: string) {
       /** An existing batch, or a new one with `batch` and `expiresOn` for an opening balance. */
       lotId: z.string().trim().min(1).max(64).optional(),
       batch: z.string().trim().min(1).max(120).optional(),
-      expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
+      expiresOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(isCalendarDate, 'التاريخ غير موجود في التقويم.').nullish(),
       qty: z.number().finite().positive().max(1_000_000_000),
     }).strict().safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'راجع بيانات الإسناد: المخزن والصنف والكمية، ومعها تشغيلة قائمة أو رقم وتاريخ تشغيلة جديدة.' }); return; }

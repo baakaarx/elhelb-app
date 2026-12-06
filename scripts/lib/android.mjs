@@ -47,6 +47,10 @@ export function resolveAndroidHome() {
     process.env.HOME && join(process.env.HOME, 'Android', 'Sdk'),
     process.env.HOME && join(process.env.HOME, 'Library', 'Android', 'sdk'),
     '/usr/lib/android-sdk',
+    // GitHub's ubuntu runner and standard `sdkmanager` installs put it here. Without this the
+    // build failed on CI in under two minutes with `Android SDK not found` — a path, not a
+    // toolchain problem, and the one place the script could not look.
+    '/usr/local/lib/android/sdk',
   ], 'platform-tools');
 }
 
