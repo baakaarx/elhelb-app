@@ -26,9 +26,8 @@ import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
 import StockSettlements from './StockSettlements';
 import StockLots from './StockLots';
-import StorageReport from './Storage';
 
-type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections' | 'storage' | 'purchases';
+type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections' | 'purchases';
 const tabs: { id: Tab; label: string }[] = [
   { id: 'live', label: 'مركز العمليات' },
   { id: 'monthly', label: 'السجل الشهري' },
@@ -40,7 +39,6 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'purchases', label: 'المشتريات والربح' },
   { id: 'warehouses', label: 'المخازن' },
   { id: 'stocktakes', label: 'الجرد والتسويات' },
-  { id: 'storage', label: 'المساحة' },
   { id: 'staff', label: 'حسابات المكتب' },
   { id: 'team', label: 'فريق الميدان' },
   { id: 'agent', label: 'المساعد الذكي' },
@@ -570,7 +568,6 @@ export default function App() {
           <StockLots />
         </>}
         {tab === 'collections' && <Collections timezone={overview?.timezone} />}
-        {tab === 'storage' && <StorageReport />}
         {tab === 'staff' && <Staff />}
   {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} minimumPasswordLength={passwordPolicy?.repMinimumLength ?? null} />}
         {tab === 'agent' && <AgentPanel alerts={alerts} onNavigate={navigate} timezone={overview?.timezone} />}
