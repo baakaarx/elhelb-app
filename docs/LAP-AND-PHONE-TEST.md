@@ -18,13 +18,14 @@ ipconfig
 ip addr show | grep "inet 192" || ifconfig | grep "inet 192"
 ```
 
-دوّر على حاجة زي: **`192.168.1.37`** تحت `Wi-Fi` أو `Ethernet`.
+دوّر على `IPv4 Address` تحت `Wireless LAN adapter Wi-Fi` — هتلاقي حاجة زي **`55.0.55.70`**.
 
 ⚠️ **متخلطش بين الـadapters:** تجاهل `vEthernet` و`WSL` و`VirtualBox` و`Docker`. هات IP الـWi-Fi الحقيقي.
 
-```
-IP اللاب: 192.168.___.___
-```
+الشبكة الحالية: `55.0.55.0/24` · Gateway: `55.0.55.1` · **IP اللاب: `55.0.55.70`**
+
+> الشبكة دي `/24` — يعني أي جهاز من `55.0.55.2` لـ`55.0.55.254` على نفس الـWi-Fi المفروض يشوف اللاب.
+> **لو التليفون مش شايف اللاب:** جرّب hotspot، أو استخدم `adb reverse` (المرحلة ٧).
 
 ---
 
@@ -57,14 +58,14 @@ Engineer web export is ready at mobile/dist and mounted at /app/.
 cp docs/lap-test.env.example server/.env
 ```
 
-بعدين افتح `server/.env` وبدّل `192.168.1.37` بـIP بتاعك:
+بعدين افتح `server/.env` وبدّل `55.0.55.70` بـIP بتاعك:
 
 ```ini
 PORT=3000
 DB_PATH=./data/lap-test.db
 ADMIN_EMAIL=admin@test.local
 ADMIN_PASSWORD=AdminPassword1234
-ALLOWED_ORIGINS=http://192.168.1.37:3000
+ALLOWED_ORIGINS=http://55.0.55.70:3000
 TIMEZONE=Africa/Cairo
 ```
 
@@ -99,7 +100,7 @@ Advance allowance: 1000000 piastres (10000 EGP)
 افتح في المتصفح:
 
 ```
-http://192.168.1.37:3000
+http://55.0.55.70:3000
 ```
 
 **⚠️ مش `localhost`** — استخدم الـIP نفسه، عشان اللي تشوفه على اللاب يطابق اللي على الموبايل.
@@ -132,7 +133,7 @@ http://192.168.1.37:3000
 من متصفح الموبايل افتح:
 
 ```
-http://192.168.1.37:3000/api/health
+http://55.0.55.70:3000/api/health
 ```
 
 - ✅ طلّع JSON ⇒ تمام، كمّل
@@ -151,7 +152,7 @@ http://192.168.1.37:3000/api/health
 من متصفح الموبايل:
 
 ```
-http://192.168.1.37:3000/app/
+http://55.0.55.70:3000/app/
 ```
 
 سجّل دخول بـ:
@@ -195,7 +196,7 @@ http://192.168.1.37:3000/app/
 ### الطريقة (أ) — GitHub Actions ⭐ الأسهل، من غير Android Studio
 
 1. GitHub ← **Actions** ← **Android APK** ← **Run workflow**
-2. `api_url` = `http://192.168.1.37:3000`
+2. `api_url` = `http://55.0.55.70:3000`
 3. استنى ~١٥ دقيقة
 4. نزّل الـartifact ← `app-release.apk`
 5. ابعته للموبايل (واتساب/كابل) وثبّته
@@ -203,7 +204,7 @@ http://192.168.1.37:3000/app/
 ### الطريقة (ب) — على لابك (محتاج Android Studio)
 
 ```bash
-npm run build:apk -- http://192.168.1.37:3000
+npm run build:apk -- http://55.0.55.70:3000
 ```
 
 **المتطلبات:** `JAVA_HOME` (JDK 17) + `ANDROID_HOME`. السكربت بيلاقيهم تلقائيًا لو Android Studio متثبت.
