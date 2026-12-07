@@ -206,12 +206,25 @@ test('a supplier nobody ever bought from is not a supplier', async () => {
 
 test('replaying a supplier payment does not pay twice', async () => {
   const before = (await client.get('/api/stock/suppliers').set(office)).body.suppliers.find((x: any) => x.supplier === 'شركة السماد');
-  const body = { id: randomUUID(), supplier: 'شركة السماد', amount: before.owed };
-  assert.equal((await client.post('/api/stock/supplier-payments').set(office).send(body)).status, 201);
+  /*
+   * A partial payment, deliberately.
+   *
+   * This test used to pay the whole balance, so the answer after the replay was 0 either way — the
+   * right number for the wrong reason, and it hid a real defect: the replay branch returned before
+   * the balance was computed, so `owed` kept its initial 0 while the supplier still had money
+   * outstanding. Paying half means the remainder and zero are different numbers, and the assertion
+   * can tell them apart.
+   */
+  const half = Math.round(before.owed * 50) / 100;
+  const body = { id: randomUUID(), supplier: 'شركة السماد', amount: half };
+  assert.equal((await client.post('/api/stock/supplier-payments').set(office).send(body)).status, 201, 'the first call pays');
   const again = await client.post('/api/stock/supplier-payments').set(office).send(body);
   assert.equal(again.status, 200);
   assert.equal(again.body.duplicate, true);
-  assert.equal(again.body.owed, 0, 'the second request moved nothing');
+  assert.equal(again.body.owed, before.owed - half, 'a retry reports the balance it left, not zero');
+  assert.ok(again.body.owed > 0, 'and the supplier is still owed the rest');
+  const listed = (await client.get('/api/stock/suppliers').set(office)).body.suppliers.find((x: any) => x.supplier === 'شركة السماد');
+  assert.equal(listed.owed, before.owed - half, 'the list agrees with the retried answer');
 });
 
 test('an expense is recorded on the day the money went out, not the day it was typed', async () => {
