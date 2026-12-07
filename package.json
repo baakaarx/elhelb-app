@@ -25,7 +25,8 @@
     "agent:skills": "npm run agent -w @mandoub/server -- skills",
     "build:apk": "node scripts/build-apk.mjs",
     "build:aab": "node scripts/build-apk.mjs --aab",
-    "keystore": "node scripts/create-keystore.mjs"
+    "keystore": "node scripts/create-keystore.mjs",
+    "local": "node scripts/local.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
