@@ -31,9 +31,21 @@ export function installArabicValidation(): void {
             ? `الحقل مطلوب (${String(issue.expected)}).`
             : `النوع غير صحيح: المطلوب ${issue.expected}.` };
         case 'too_big':
-          return { message: `القيمة أطول من المسموح — الحد ${issue.maximum}.` };
+          /*
+           * «أطول/أقصر» are what these said, and they are words about text.
+           *
+           * Zod raises the same two codes for a number below its minimum and a string under its
+           * length, so an operator who typed `-5` into a cost field read «القيمة أقصر من
+           * المسموح — الحد 0» — a sentence about a word, describing a number. `issue.origin`
+           * carries the distinction, so each kind gets the sentence it deserves.
+           */
+          return { message: issue.origin === 'number'
+            ? `القيمة أكبر من المسموح — الحد الأقصى ${issue.maximum}.`
+            : `القيمة أطول من المسموح — الحد ${issue.maximum} حرفًا.` };
         case 'too_small':
-          return { message: `القيمة أقصر من المسموح — الحد ${issue.minimum}.` };
+          return { message: issue.origin === 'number'
+            ? `القيمة أصغر من المسموح — الحد الأدنى ${issue.minimum}.`
+            : `القيمة أقصر من المسموح — الحد ${issue.minimum} حرفًا.` };
         case 'invalid_value': {
           const allowed = optionsLabel(issue.values);
           return { message: allowed ? `اختَر قيمة من المسموح: ${allowed}.` : 'القيمة غير مسموحة.' };
