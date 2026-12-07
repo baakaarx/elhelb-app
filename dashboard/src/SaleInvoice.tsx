@@ -21,6 +21,14 @@ export default function SaleInvoice({detail,timezone,onBack,onRefresh}:{detail:D
  const [file,setFile]=useState<string>('');
  useEffect(()=>()=>{if(file)URL.revokeObjectURL(file);},[file]);
  const detailPath=`/api/sales/corrections/sale/${encodeURIComponent(detail.record.id)}`;
+ /*
+  * What the returns took off this sale.
+  *
+  * `correctedAmount` is what the correction removed from *this* line; `corrected - returned` is the
+  * part written off without any goods coming back. Both reduce the invoice, so both count — the
+  * invoice total has to fall by exactly what the shelf got back.
+  */
+ const returnedValue=detail.lines.reduce((sum,l)=>sum+l.correctedAmount,0);
  async function refresh(){setBusy(true);setError('');try{onRefresh(await api<Detail>(detailPath));setStale(false);}catch(e){setError(e instanceof Error?e.message:'تعذر تحديث الفاتورة.');}finally{setBusy(false);}}
  async function print(){setBusy(true);setError('');try{
   const latest=await api<Detail>(detailPath);
@@ -43,8 +51,19 @@ export default function SaleInvoice({detail,timezone,onBack,onRefresh}:{detail:D
   {detail.events.length>0&&<p className="notice"><strong>البيعة عليها تصحيحات — التفاصيل بالأسفل.</strong></p>}
   <div className="invoice-meta"><p>رقم الفاتورة: <strong>{r.invoiceNumber}</strong></p><p>تاريخ البيع: {dateTimeText(r.createdAt,timezone)}</p>
   <p>{detail.snapshot?'العميل':'العميل (البيانات الحالية)'}: <strong>{c.customerName}</strong> {c.phone}</p><p>{[c.governorate,c.district,c.village].filter(Boolean).join(' · ')}</p></div>
-  <div className="kpi-table-wrap"><table className="kpi-table"><thead><tr><th>الصنف</th><th>{detail.events.length?'الكمية قبل التصحيح':'الكمية'}</th><th>سعر الوحدة</th><th>{detail.events.length?'القيمة قبل التصحيح':'القيمة'}</th></tr></thead><tbody>{detail.lines.map(l=><tr key={l.id}><td>{l.name} · {l.unit} {l.unitSize}</td><td>{qtyM(l.qty)} {l.unit}</td><td>{cashP(l.price)}</td><td>{cashP(l.amount)}</td></tr>)}</tbody></table></div>
-  <div className="invoice-totals"><div className="invoice-total"><span>{detail.events.length?'الإجمالي قبل التصحيح':'إجمالي الفاتورة'}</span><strong>{cashP(r.total??0)}</strong></div><div className="invoice-total"><span>المدفوع وقت البيع</span><strong>{cashP(r.paid)}</strong></div><div className="invoice-total"><span>الباقي وقت البيع</span><strong>{cashP((r.total??0)-r.paid)}</strong></div></div>
+  <div className="kpi-table-wrap"><table className="kpi-table"><thead><tr><th>الصنف</th><th>{detail.events.length?'الكمية قبل التصحيح':'الكمية'}</th><th>سعر الوحدة</th><th>{detail.events.length?'القيمة قبل التصحيح':'القيمة'}</th></tr></thead><tbody>{detail.lines.flatMap(l=>[
+      <tr key={l.id}><td>{l.name} · {l.unit} {l.unitSize}</td><td>{qtyM(l.qty)} {l.unit}</td><td>{cashP(l.price)}</td><td>{cashP(l.amount)}</td></tr>,
+      /* A return is a line under the item it reduced, not a footnote: the person reading the invoice
+         has to be able to subtract it by eye and reach the total below. */
+      l.returned>0&&<tr key={`${l.id}-ret`} className="invoice-return-row"><td>↳ مرتجع</td><td>{qtyM(l.returned)} {l.unit}</td><td>{cashP(l.price)}</td><td>− {cashP(l.correctedAmount+(l.corrected>l.returned?Math.round((l.corrected-l.returned)*l.price):0))}</td></tr>,
+    ])}</tbody></table></div>
+  <div className="invoice-totals">
+    <div className="invoice-total"><span>إجمالي الفاتورة</span><strong>{cashP(r.total??0)}</strong></div>
+    {returnedValue>0&&<div className="invoice-total invoice-return-total"><span>المرتجع</span><strong>− {cashP(returnedValue)}</strong></div>}
+    {returnedValue>0&&<div className="invoice-total invoice-net-total"><span>الصافي بعد المرتجع</span><strong>{cashP((r.total??0)-returnedValue)}</strong></div>}
+    <div className="invoice-total"><span>المدفوع وقت البيع</span><strong>{cashP(r.paid)}</strong></div>
+    <div className="invoice-total"><span>{returnedValue>0?'الباقي بعد المرتجع':'الباقي وقت البيع'}</span><strong>{cashP((r.total??0)-returnedValue-r.paid)}</strong></div>
+  </div>
   <p>المبالغ تخص وقت البيع؛ الدفعات اللاحقة تُراجع في كشف حساب العميل.</p>
   <CorrectionHistory detail={detail} timezone={timezone} />
   {detail.events.length>0&&<p><strong>قيمة البيعة الحالية بعد تصحيح الأصناف: {cashP((r.total??0)-detail.lines.reduce((sum,l)=>sum+l.correctedAmount,0))}</strong></p>}

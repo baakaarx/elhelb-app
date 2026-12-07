@@ -585,6 +585,14 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
 .invoice-total { border:1px solid #d7e4dc; border-radius:7px; padding:10px 12px; display:flex; flex-direction:column; gap:4px; }
 .invoice-total span { color:#486456; font-size:.88rem; }
 .invoice-total strong { font-size:1.04rem; direction:ltr; text-align:right; }
+/* A return sits under the item it reduced, so the reader can subtract it by eye. */
+.invoice-return-row td { color:#8a5a2b; background:#fdf6ec; font-size:.94rem; }
+.invoice-return-row td:first-child { padding-right:14px; }
+.invoice-return-total { border-color:#e8d2b0; background:#fdf6ec; }
+.invoice-return-total strong { color:#8a5a2b; }
+/* The number the customer actually owes after everything came back. */
+.invoice-net-total { border-color:#2f6b4f; background:#eef6f1; }
+.invoice-net-total strong { color:#1f4c37; font-size:1.12rem; }
 @media screen and (max-width:600px) { .invoice-totals { grid-template-columns:1fr; } }
 @media print { .invoice-total { break-inside:avoid; } }
 /* Invoice columns must fit its panel without hiding prices behind a horizontal scrollbar. */

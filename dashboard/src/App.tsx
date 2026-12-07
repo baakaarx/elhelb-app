@@ -17,7 +17,6 @@ import Customers from './Customers';
 import Sales from './Sales';
 import Collections from './Collections';
 import Warehouses from './Warehouses';
-import Purchases from './Purchases';
 import Staff from './Staff';
 import SearchableList from './SearchableList';
 import { orderChime } from './orderSound';
@@ -25,9 +24,9 @@ import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, RouteResponse,
 import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
 import StockSettlements from './StockSettlements';
-import StockLots from './StockLots';
+import CustomerReturn from './CustomerReturn';
 
-type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections' | 'purchases';
+type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections';
 const tabs: { id: Tab; label: string }[] = [
   { id: 'live', label: 'مركز العمليات' },
   { id: 'monthly', label: 'السجل الشهري' },
@@ -36,7 +35,6 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'customers', label: 'العملاء' },
   { id: 'products', label: 'المبيعات' },
   { id: 'collections', label: 'تحصيل الميدان' },
-  { id: 'purchases', label: 'المشتريات والربح' },
   { id: 'warehouses', label: 'المخازن' },
   { id: 'stocktakes', label: 'الجرد والتسويات' },
   { id: 'staff', label: 'حسابات المكتب' },
@@ -561,11 +559,10 @@ export default function App() {
         {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} onInvoice={id=>{setInvoiceOrderId(id);navigate('products');}} version={reportsVersion} ordersVersion={ordersVersion} openOrdersRequest={openOrdersRequest} sentOrders={overview?.sentOrders ?? 0} timezone={overview?.timezone} />}
         {tab === 'customers' && <Customers timezone={overview?.timezone} />}
         {tab === 'products' && (typeof globalThis.crypto?.randomUUID === 'function' ? <Sales timezone={overview?.timezone} userId={user.id} ordersVersion={ordersVersion} requestedOrderId={invoiceOrderId} onOrderRequestHandled={()=>setInvoiceOrderId(null)} /> : <section className="page"><h2>المبيعات</h2><p className="error" role="alert">المتصفح لا يوفر حماية معرّفات العمليات على هذا الرابط. افتح اللوحة على نفس جهاز السيرفر عبر localhost، أو استخدم رابط HTTPS آمنًا ومتصفحًا حديثًا.</p></section>)}
-        {tab === 'purchases' && <Purchases timezone={overview?.timezone} />}
         {tab === 'warehouses' && <Warehouses userId={user.id} />}
         {tab === 'stocktakes' && <>
+          <CustomerReturn timezone={overview?.timezone} />
           <StockSettlements timezone={overview?.timezone} />
-          <StockLots />
         </>}
         {tab === 'collections' && <Collections timezone={overview?.timezone} />}
         {tab === 'staff' && <Staff />}

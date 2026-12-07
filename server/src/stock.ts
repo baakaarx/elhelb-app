@@ -271,6 +271,24 @@ export function createStockRouter(store: Store) {
     // a manual `out` was the one that moved the balance and trimmed the lots with nothing to explain
     // either. `source` is how this became answerable: `kind` alone could not tell a sale (which also
     // writes `out`) from somebody balancing a shelf by hand.
+    /*
+     * Goods that came back from a customer damaged.
+     *
+     * Sound returns never appear here — they go back on the shelf they left and the invoice explains
+     * them. Damaged ones are the exception: they left a sale and arrived somewhere that cannot sell
+     * them, so this is the only place that says what they were worth and where they went. The
+     * customer-side detail lives in `office_correction_lines_v1`; the destination is in
+     * `damaged_return_lines_v1`.
+     */
+    const damagedReturns = store.all(`SELECT d.correction_id AS correctionId,d.line_id AS lineId,d.milli_qty AS qty,d.warehouse_id AS warehouseId,
+        w.name AS warehouseName,l.product_name AS productName,l.unit,l.unit_size AS unitSize,
+        c.reason,c.actor_name AS actorName,c.created_at AS createdAt
+      FROM damaged_return_lines_v1 d
+      JOIN office_corrections_v1 c ON c.id=d.correction_id
+      JOIN office_sales_lines_v1 l ON l.id=d.line_id
+      LEFT JOIN warehouses w ON w.id=d.warehouse_id
+      ${warehouse ? "WHERE l.sale_id IN (SELECT id FROM office_sales_v1 WHERE warehouse_id=?)" : ''}
+      ORDER BY c.created_at DESC,c.rowid DESC LIMIT ?`, ...(warehouse ? [warehouse, limit] : [limit]));
     const manualOut = store.all(`SELECT m.id,m.from_warehouse_id AS warehouseId,w.name AS warehouseName,
       p.name AS productName,p.unit,p.unit_size AS unitSize,m.milli_qty AS qty,m.note AS reason,
       m.actor_name AS actorName,m.created_at AS createdAt
@@ -285,6 +303,7 @@ export function createStockRouter(store: Store) {
         countQty: Number(row.countQty) / 1000, bookQty: Number(row.bookQty) / 1000, diffQty: Number(row.diffQty) / 1000,
       })),
       returns: returns.map((row: any) => ({ ...row, qty: Number(row.qty) / 1000 })),
+      damagedReturns: damagedReturns.map((row: any) => ({ ...row, qty: Number(row.qty) / 1000 })),
       manualOut: manualOut.map((row: any) => ({ ...row, qty: Number(row.qty) / 1000 })),
     });
   });

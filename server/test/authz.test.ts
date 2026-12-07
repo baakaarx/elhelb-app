@@ -273,7 +273,7 @@ test('every route is either in the contract or declared public', async () => {
     'GET /api/idle-reports.csv', 'GET /api/monthly', 'GET /api/monthly.csv', 'GET /api/monthly.xlsx',
     'GET /api/agent/status', 'GET /api/agent/skills', 'POST /api/agent/refresh',
     'PATCH /api/reports/:id', 'DELETE /api/reports/:id', 'PATCH /api/daily-reports/:id',
-    'GET /api/storage', 'GET /api/customers/areas', 'POST /api/customers/assign-area',
+    'GET /api/customers/areas', 'POST /api/customers/assign-area',
     'POST /api/customers', 'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
     'POST /api/customers/:id/assign', 'POST /api/products', 'PATCH /api/products/:id',
     'PUT /api/products/:id/prices', 'DELETE /api/products/:id', 'POST /api/orders/:id/price',

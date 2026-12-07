@@ -366,6 +366,32 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
   });
   // Search the full invoice history, not just the overview's latest 50. Keep filtering and
   // pagination on the server and use bound parameters; a search never changes accounting.
+  /**
+   * An invoice, by the number written on the paper.
+   *
+   * The return screen asks the person holding the receipt for the number he can read — «فاتورة ١١٥» —
+   * not for a UUID he has never seen. Returns the sale id so the correction endpoints, which work in
+   * ids, can be reached from a number. `null` when no invoice carries it; the screen then says so
+   * instead of guessing, because a return against the wrong invoice moves the wrong money.
+   */
+  router.get('/invoice-by-number/:number', (req,res) => {
+    const raw=String(req.params.number??'').trim();
+    // Invoice numbers are positive integers. Anything else is a typed mistake, not an id.
+    if(!/^[0-9]{1,9}$/.test(raw) || Number(raw)<1){res.status(400).json({error:'رقم الفاتورة أرقام صحيحة موجبة.',code:'NUMBER_INVALID'});return;}
+    // The net total, not the original: an invoice with a return on it is worth what is left of it,
+    // and the screen that opened it is about to record another return against that remainder.
+    const row=store.get(`SELECT s.id AS saleId,n.number AS invoiceNumber,c.name AS customerName,w.name AS warehouseName,
+        (SELECT COALESCE(SUM(l.line_piasters),0) FROM office_sales_lines_net_v1 l WHERE l.sale_id=s.id) AS total,
+        s.total_piasters AS original,s.paid_piasters AS paid,s.created_at AS createdAt
+      FROM office_invoice_numbers_v1 n JOIN office_sales_v1 s ON s.id=n.sale_id
+      JOIN customers c ON c.id=s.customer_id JOIN warehouses w ON w.id=s.warehouse_id
+      WHERE n.number=?`,Number(raw));
+    res.setHeader('Cache-Control','private, no-store');
+    if(!row){res.status(404).json({error:`مفيش فاتورة برقم ${raw}. راجع الرقم اللي على الورقة.`,code:'INVOICE_NOT_FOUND'});return;}
+    res.json({invoice:{saleId:row.saleId,invoiceNumber:Number(row.invoiceNumber),customerName:row.customerName,
+      warehouseName:row.warehouseName,total:Number(row.total)/100,original:Number(row.original)/100,
+      paid:Number(row.paid)/100,createdAt:row.createdAt}});
+  });
   router.get('/invoices', (req,res) => {
     if (req.query.q !== undefined && typeof req.query.q !== 'string') { res.status(400).json({error:'راجع عبارة البحث.'}); return; }
     const query=foldSearch(String(req.query.q ?? ''));
