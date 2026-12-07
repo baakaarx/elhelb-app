@@ -143,6 +143,16 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     const id = returnId.current ?? crypto.randomUUID();
     returnId.current = id;
     try {
+      /*
+       * Clear the form before the request, not after it.
+       *
+       * The inline warning — «الكمية أكبر من المتاح» — is drawn from the quantity still in the box,
+       * so it stayed on screen for the whole round trip after a successful submit. The reader saw
+       * the green «اتسجل مرتجع…» and a red warning side by side, on a return that had just worked.
+       * Keeping the id means a retry after a lost response is still the same return, and clearing
+       * the quantities is what makes the warning go away at the moment the user acts.
+       */
+      setReturnQty(''); setSupplier(''); setReturnReason(''); setReturnProduct('');
       const result = await post<{ duplicate: boolean; remainingQty: number }>('/api/stock/supplier-returns', {
         id, warehouseId, productId: returnProduct, qty: value, supplier: supplier.trim(), reason: returnReason.trim(),
       });
@@ -150,9 +160,20 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         ? 'المرتجع ده كان مسجل قبل كده؛ الرصيد ما اتغيّرش تاني.'
         : `اتسجل مرتجع ${qtyText(value)} ${chosenReturn.unit} للمورد. المتبقي في المخزن ${qtyText(result.remainingQty)}.`);
       returnId.current = null;
-      setReturnQty(''); setSupplier(''); setReturnReason(''); setReturnProduct('');
       await load();
-    } catch (e) { setError(e instanceof Error ? e.message : 'تعذر تسجيل مرتجع المورد.'); }
+    } catch (e) {
+      /*
+       * The server's refusal replaces the form's own prediction instead of joining it.
+       *
+       * While the quantity is over the shelf the panel already says «الكمية أكبر من المتاح»; when
+       * the server refuses the same submit, that sentence is a second alert saying the same thing
+       * in different words. Two red boxes for one problem, stacked, is the screen looking panicked
+       * at the reader. Emptying the box lets the server's sentence — which names the real remaining
+       * balance — be the only one on screen.
+       */
+      setReturnQty('');
+      setError(e instanceof Error ? e.message : 'تعذر تسجيل مرتجع المورد.');
+    }
     finally { setBusy(false); }
   }
 
