@@ -16,11 +16,26 @@ export type CellValue = string | number | null | undefined;
 export interface SheetOptions {
   /** Worksheet name shown on the tab. */
   name?: string;
-  /** How many leading rows are headers (bold + frozen). Default 1. */
+  /**
+   * How many leading rows get the bold header style.
+   *
+   * This no longer freezes anything. Freezing existed to keep a header visible while scrolling a
+   * single long table; the reports put several unrelated blocks on one sheet, so the frozen band
+   * covered the first block and every number below it appeared under the wrong heading.
+   */
   headerRows?: number;
   /** Column widths in Excel units, by column index. */
   widths?: number[];
 }
+
+/** One worksheet inside a multi-sheet workbook. */
+export interface Sheet {
+  name: string;
+  rows: CellValue[][];
+  headerRows?: number;
+  widths?: number[];
+}
+
 
 const CRC_TABLE = (() => {
   const table = new Int32Array(256);
@@ -75,9 +90,11 @@ function sheetXml(rows: CellValue[][], options: SheetOptions): string {
   const cols = widths.length
     ? `<cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`
     : '';
-  const pane = headerRows > 0
-    ? `<pane ySplit="${headerRows}" topLeftCell="A${headerRows + 1}" activePane="bottomLeft" state="frozen"/>`
-    : '';
+  /*
+   * Rows 1..headerRows are bold so a reader sees where the table starts. They are deliberately not
+   * frozen: with several blocks stacked on one sheet the frozen band belongs to the first block and
+   * follows the reader down into the second, where the same cells mean something else.
+   */
   const body = rows.map((row, r) => {
     const cells = row
       .map((value, c) => cellXml(`${columnName(c)}${r + 1}`, value, r < headerRows ? 1 : 0))
@@ -86,7 +103,7 @@ function sheetXml(rows: CellValue[][], options: SheetOptions): string {
   }).join('');
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
     `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-    `<sheetViews><sheetView rightToLeft="1" workbookViewId="0" tabSelected="1">${pane}</sheetView></sheetViews>` +
+    `<sheetViews><sheetView rightToLeft="1" workbookViewId="0" tabSelected="1"/></sheetViews>` +
     `<sheetFormatPr defaultRowHeight="16"/>` +
     cols +
     `<sheetData>${body}</sheetData>` +
@@ -175,48 +192,87 @@ function zip(entries: ZipEntry[]): Buffer {
   return Buffer.concat([...locals, ...centrals, end]);
 }
 
-/** Builds a single-sheet .xlsx workbook. */
-export function buildXlsx(rows: CellValue[][], options: SheetOptions = {}): Buffer {
-  const sheetName = (options.name || 'Sheet1').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Sheet1';
+/**
+ * Builds a .xlsx workbook — one sheet, or several.
+ *
+ * Several sheets are the point: a sales report answers three different questions (what was sold, who
+ * sold it, what was not attributed), and each one is its own table with its own headings. Stacked on a
+ * single sheet they share one column layout, so «رقم المهندس» and «العميل» land in the same column
+ * and the file reads as corrupted even though every value in it is right.
+ */
+export function buildXlsx(rowsOrSheets: CellValue[][] | Sheet[], options: SheetOptions = {}): Buffer {
+  const sheets: Sheet[] = isSheetList(rowsOrSheets)
+    ? rowsOrSheets
+    : [{ name: options.name || 'Sheet1', rows: rowsOrSheets, headerRows: options.headerRows, widths: options.widths }];
+  if (!sheets.length) sheets.push({ name: 'Sheet1', rows: [] });
+
   const files: ZipEntry[] = [
-    {
-      name: '[Content_Types].xml',
-      data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-        `<Default Extension="xml" ContentType="application/xml"/>` +
-        `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
-        `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>` +
-        `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
-        `</Types>`, 'utf8'),
-    },
-    {
-      name: '_rels/.rels',
-      data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
-        `</Relationships>`, 'utf8'),
-    },
-    {
-      name: 'xl/workbook.xml',
-      data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ` +
-        `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-        `<sheets><sheet name="${escapeXml(sheetName)}" sheetId="1" r:id="rId1"/></sheets>` +
-        `</workbook>`, 'utf8'),
-    },
-    {
-      name: 'xl/_rels/workbook.xml.rels',
-      data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-        `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>` +
-        `<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
-        `</Relationships>`, 'utf8'),
-    },
+    { name: '[Content_Types].xml', data: Buffer.from(contentTypesXml(sheets), 'utf8') },
+    { name: '_rels/.rels', data: Buffer.from(rootRelsXml(), 'utf8') },
+    { name: 'xl/workbook.xml', data: Buffer.from(workbookXml(sheets), 'utf8') },
+    { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from(workbookRelsXml(sheets), 'utf8') },
     { name: 'xl/styles.xml', data: Buffer.from(stylesXml(), 'utf8') },
-    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml(rows, options), 'utf8') },
+    ...sheets.map((sheet, i): ZipEntry => ({
+      name: `xl/worksheets/sheet${i + 1}.xml`,
+      data: Buffer.from(sheetXml(sheet.rows, { headerRows: sheet.headerRows, widths: sheet.widths }), 'utf8'),
+    })),
   ];
   return zip(files);
+}
+
+/** A caller passing sheet objects, rather than the bare rows of the single-sheet form. */
+function isSheetList(value: CellValue[][] | Sheet[]): value is Sheet[] {
+  const first = value[0] as unknown;
+  return !!first && typeof first === 'object' && !Array.isArray(first) && 'rows' in (first as object);
+}
+
+/** Excel refuses to open a workbook with two tabs of the same name, so a clash gets a suffix. */
+function sheetNames(sheets: Sheet[]): string[] {
+  const seen = new Map<string, number>();
+  return sheets.map((sheet, i) => {
+    const base = (sheet.name || `Sheet${i + 1}`).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || `Sheet${i + 1}`;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    if (!count) return base;
+    const suffixed = `${base} (${count + 1})`.slice(0, 31);
+    return suffixed;
+  });
+}
+
+function contentTypesXml(sheets: Sheet[]): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+    `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
+    `<Default Extension="xml" ContentType="application/xml"/>` +
+    `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>` +
+    sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('') +
+    `<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>` +
+    `</Types>`;
+}
+
+function rootRelsXml(): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>` +
+    `</Relationships>`;
+}
+
+function workbookXml(sheets: Sheet[]): string {
+  const names = sheetNames(sheets);
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ` +
+    `xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
+    `<sheets>` +
+    names.map((name, i) => `<sheet name="${escapeXml(name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('') +
+    `</sheets></workbook>`;
+}
+
+function workbookRelsXml(sheets: Sheet[]): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
+    `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+    sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('') +
+    `<Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
+    `</Relationships>`;
 }
 
 export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';

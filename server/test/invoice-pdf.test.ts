@@ -42,7 +42,7 @@ test('invoice PDF is private, valid, contains all rows, accurate numbers and spa
   * fault, which is why it went unnoticed — they are Latin and never split. These labels are whole
   * words and must come back whole.
   */
- for (const label of ['المدفوع وقت البيع', 'الباقي وقت البيع', 'مسؤول التسجيل', 'رقم الفاتورة', 'تاريخ البيع'])
+ for (const label of ['المدفوع وقت البيع', 'الباقي على العميل', 'مسؤول التسجيل', 'رقم الفاتورة', 'تاريخ البيع'])
   assert.ok(all.includes(label), `label «${label}» did not survive copying: ${all.slice(0, 300)}`);
  assert.ok(all.includes('فاتورة معتمدة من مجموعة الهلب جروب'));assert.ok(!all.includes('ليست فاتورة'));
  assert.ok(all.includes('1.5'), 'pack size is not reversed');assert.ok(all.includes('1,234.50'));assert.ok(all.includes('-38'));assert.ok(all.includes('2,000.00'));assert.ok(all.includes('1,990.00'));assert.equal(d.record.invoiceNumber,1);assert.ok(!all.replace(/\s/g,'').includes(id));
