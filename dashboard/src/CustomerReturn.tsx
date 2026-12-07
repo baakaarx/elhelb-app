@@ -67,7 +67,11 @@ export default function CustomerReturn({ timezone, onDone }: { timezone?: string
 
   const lines = detail?.lines ?? [];
   /** What is left to come back: sold, minus what was already corrected, minus what already returned. */
-  const open = (line: Detail['lines'][number]) => line.qty * 1000 - Math.max(line.corrected, line.returned) * 1000;
+  /*
+ * `qty`, `corrected` and `returned` all arrive in thousandths of a unit already; `correctedAmount` is
+ * piasters. Multiplying by 1000 again is what printed «١٠٠ عبوة» for a sale of ten.
+ */
+const open = (line: Detail['lines'][number]) => line.qty - Math.max(line.corrected, line.returned);
 
   const chosen = lines
     .map(line => ({
@@ -164,8 +168,10 @@ export default function CustomerReturn({ timezone, onDone }: { timezone?: string
         {lines.map(line => <div className="panel" key={line.id}>
           <strong>{line.name} · {line.unit} {line.unitSize}</strong>
           <p className="muted small">
-            اتباع منها {qty(line.qty * 1000)} · رجع قبل كده {qty(line.returned * 1000)} · المتبقي ليه مرتجع {qty(open(line))}
+            المتبقي ليه مرتجع <strong>{qty(open(line))} {line.unit}</strong>
             {' '}· سعر الوحدة {cash(line.price)}
+            {(line.returned > 0 || line.corrected > 0) &&
+              <span className="muted"> · رجع قبل كده {qty(line.returned)} {line.unit}</span>}
           </p>
           <div className="work-form">
             <label className="field inline"><span>سليم — يرجع للمخزن</span>

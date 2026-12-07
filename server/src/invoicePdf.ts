@@ -89,7 +89,7 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
  const r=data.record;
  const c=data.snapshot??{customerName:r.currentName,phone:r.currentPhone,governorate:r.currentGovernorate,district:r.currentDistrict,village:r.currentVillage,warehouseName:r.currentWarehouse,repName:''};
  const widths=[90,80,70,224]; // PDFMake columns are LTR; the product is on the right.
- const table:Content[][]=[ [hdr(data.events.length?'القيمة قبل التصحيح':'القيمة',widths[0]),hdr('سعر الوحدة',widths[1]),hdr('الكمية',widths[2]),hdr('الصنف والعبوة',widths[3])] ];
+ const table:Content[][]=[ [hdr('القيمة',widths[0]),hdr('سعر الوحدة',widths[1]),hdr('الكمية',widths[2]),hdr('الصنف والعبوة',widths[3])] ];
  for(const l of data.lines){
   table.push([numberCell(cash(l.amount)),numberCell(cash(l.price)),text(`${qty(l.qty)} ${l.unit}`,widths[2]-10,{alignment:'center'}),text([l.name,l.unit,l.unitSize].filter(Boolean).join(' · '),widths[3]-10)]);
   /*
@@ -125,17 +125,22 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
   label('مسؤول التسجيل',r.actorName),
   label(data.snapshot?'العميل':'العميل (البيانات الحالية)',c.customerName),label('الهاتف',c.phone),
   label('العنوان',[c.governorate,c.district,c.village].filter(Boolean).join(' · ')),
-  section(data.events.length?'الأصناف قبل التصحيح':'الأصناف'),
+  section('الأصناف'),
   {table:{headerRows:1,widths,body:table},layout:tableLayout},
+  ...(()=>{
+    const back=data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0);
+    const net=Number(r.total)-back;
+    const rows:Content[]=[label('إجمالي الفاتورة',cash(r.total))];
+    if(back>0){
+      rows.push(label('المرتجع','− '+cash(back)));
+      rows.push(label('الصافي بعد المرتجع',cash(net)));
+    }
+    return rows;
+  })(),
   text('كل الأسعار والقيم بالجنيه المصري',480,{fontSize:9,color:'#597469',margin:[0,4,0,0]}),
   section('ملخص وقت البيع'),
-  label('إجمالي الفاتورة',cash(r.total)),
-  ...(data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0)>0?[
-    label('المرتجع','− '+cash(data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0))),
-    label('الصافي بعد المرتجع',cash(Number(r.total)-data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0))),
-  ]:[]),
   label('المدفوع وقت البيع',cash(r.paid)),
-  label('الباقي وقت البيع',cash(Number(r.total)-data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0)-Number(r.paid))),
+  label('الباقي على العميل',cash(Number(r.total)-data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0)-Number(r.paid))),
   text('المبالغ تخص وقت البيع؛ الدفعات اللاحقة تُراجع في كشف حساب العميل.',480,{fontSize:9,color:'#597469',margin:[0,6,0,0]}),
  ];
  if(data.events.length){
