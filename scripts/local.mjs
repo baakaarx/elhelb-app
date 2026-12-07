@@ -13,7 +13,7 @@
  *
  * Values it writes are a throwaway test account on a local database — never for a real deployment.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +22,21 @@ import { spawn } from 'node:child_process';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const envPath = join(root, 'server', '.env');
 const PORT = process.env.PORT || '3000';
+
+/**
+ * Every regular file under `dir`, recursively. Used only to find the newest source timestamp, so it
+ * stays deliberately small: no filtering, no sorting, and `node_modules` is never under these paths.
+ */
+function newestUnder(dir) {
+  if (!existsSync(dir)) return [];
+  const found = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) found.push(...newestUnder(full));
+    else if (entry.isFile()) found.push(full);
+  }
+  return found;
+}
 
 /** The first real IPv4 this machine has, the one a phone on the same network would dial. */
 function lanAddress() {
@@ -86,6 +101,34 @@ ${bar}
   للإيقاف: Ctrl+C
 `);
 
-const child = spawn(process.execPath, [join(root, 'server', 'dist', 'index.js')], { stdio: 'inherit' });
+/*
+ * Refuse to start a build that is older than the source.
+ *
+ * The failure this prevents is silent and expensive: `git pull` brings new code, `npm run local`
+ * starts the *old* bundle, and the browser shows a screen that no longer matches the repository —
+ * with the new files right there on disk. Comparing the newest source file against the entrypoint
+ * catches it before anything boots.
+ */
+const entry = join(root, 'server', 'dist', 'index.js');
+if (!existsSync(entry)) {
+  console.error('\n✖ مفيش بناء. شغّل الأول:  npm run build\n');
+  process.exit(1);
+}
+const builtAt = statSync(entry).mtimeMs;
+const watched = ['server/src', 'dashboard/src', 'mobile/src'].flatMap(dir => newestUnder(join(root, dir)));
+const newer = watched.find(file => statSync(file).mtimeMs > builtAt);
+if (newer) {
+  console.error(`
+✖ البناء أقدم من الكود.
+
+  أحدث ملف:  ${newer.replace(root + '/', '')}
+  وقت البناء: ${new Date(builtAt).toLocaleString('ar-EG')}
+
+  شغّل:  npm run build
+`);
+  process.exit(1);
+}
+
+const child = spawn(process.execPath, [entry], { stdio: 'inherit' });
 child.on('exit', code => process.exit(code ?? 0));
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => child.kill(signal));
