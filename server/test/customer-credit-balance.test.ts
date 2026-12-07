@@ -212,3 +212,31 @@ test('a refund larger than what is still paid on the invoice is refused', async 
      less the quarter-piaster the touch itself returns. */
   assert.equal(after.due, 899.9, `unexpected debt for the goods he kept: ${after.due}`);
 });
+
+test('a line with nothing left to return cannot take another return', async () => {
+  /*
+   * `open(line)` is what the screen prints and what the form is supposed to respect. A line that
+   * came back whole has nothing open, so a second return would either be refused by quantity — or,
+   * on a line whose quantity happens to allow the arithmetic, move money for goods that are not
+   * there. This pins the refusal at the point the screen depends on.
+   */
+  const who = await newCustomer();
+  const saleId = await paidInvoice(who, 10, 100);
+  const detail = await detailOf(saleId);
+
+  await post(`/api/sales/corrections/sale/${saleId}`, {
+    id: randomUUID(), reason: 'مرتجع كامل', balancePiasters: detail.balancePiasters, revision: detail.revision,
+    lines: [{ lineId: detail.lines[0].id, correctedMilli: 10_000, returnedMilli: 10_000, stockKind: 'returned' }], cash: null,
+  });
+
+  const closed = await detailOf(saleId);
+  assert.equal(closed.lines[0].qty - closed.lines[0].corrected, 0, 'the line is fully returned');
+
+  const again = await client.post(`/api/sales/corrections/sale/${saleId}`).set(auth).send({
+    id: randomUUID(), reason: 'مرتجع تاني على سطر خلص',
+    balancePiasters: closed.balancePiasters, revision: closed.revision,
+    lines: [{ lineId: closed.lines[0].id, correctedMilli: 1, returnedMilli: 1, stockKind: 'returned' }], cash: null,
+  });
+  assert.ok(again.status >= 400, `a second return on a closed line was accepted (${again.status})`);
+  assert.equal(again.body.code, 'QUANTITY', `expected QUANTITY, got ${JSON.stringify(again.body).slice(0, 120)}`);
+});

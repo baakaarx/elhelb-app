@@ -173,14 +173,18 @@ const open = (line: Detail['lines'][number]) => line.qty - Math.max(line.correct
             {(line.returned > 0 || line.corrected > 0) &&
               <span className="muted"> · رجع قبل كده {qty(line.returned)} {line.unit}</span>}
           </p>
-          <div className="work-form">
-            <label className="field inline"><span>سليم — يرجع للمخزن</span>
-              <input inputMode="decimal" value={quantities[line.id] ?? ''} onChange={e => setQuantities(old => ({ ...old, [line.id]: e.target.value }))} placeholder="0" />
-            </label>
-            <label className="field inline"><span>تالف — يتسجل في مخزن التالف</span>
-              <input inputMode="decimal" value={damaged[line.id] ?? ''} onChange={e => setDamaged(old => ({ ...old, [line.id]: e.target.value }))} placeholder="0" />
-            </label>
-          </div>
+          {/* A line that came back whole has nothing left. Offering two empty boxes invites a
+              number the server will refuse, and the refusal reads as a bug in the screen. */}
+          {open(line) === 0
+            ? <p className="notice">الصنف ده رجع كله — مفيش باقي يترجّع.</p>
+            : <div className="work-form">
+              <label className="field inline"><span>سليم — يرجع للمخزن</span>
+                <input inputMode="decimal" value={quantities[line.id] ?? ''} onChange={e => setQuantities(old => ({ ...old, [line.id]: e.target.value }))} placeholder="0" />
+              </label>
+              <label className="field inline"><span>تالف — يتسجل في مخزن التالف</span>
+                <input inputMode="decimal" value={damaged[line.id] ?? ''} onChange={e => setDamaged(old => ({ ...old, [line.id]: e.target.value }))} placeholder="0" />
+              </label>
+            </div>}
           {(() => {
             const good = parseQty(quantities[line.id] ?? '');
             const bad = parseQty(damaged[line.id] ?? '');
