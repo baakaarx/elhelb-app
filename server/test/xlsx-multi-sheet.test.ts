@@ -97,9 +97,15 @@ test('the single-sheet form still works, so callers that have one table are unaf
 });
 
 test('two sheets asking for one name get distinct tabs instead of a rejected workbook', () => {
-  const files = unzip(buildXlsx([{ name: 'الأصناف', rows: [['أ']] }, { name: 'الأصناف', rows: [['ب']] }]));
-  const names = [...files.get('xl/workbook.xml')!.matchAll(/<sheet name="([^"]+)"/g)].map(m => m[1]);
-  assert.equal(new Set(names).size, names.length, `duplicate tab names: ${names.join(', ')}`);
+  const tabNames = (sheets: Array<{ name: string }>) => {
+    const files = unzip(buildXlsx(sheets.map(s => ({ ...s, rows: [['x']] }))));
+    return [...files.get('xl/workbook.xml')!.matchAll(/<sheet name="([^"]+)"/g)].map(m => m[1]);
+  };
+  for (const same of ['الأصناف', 'ا'.repeat(31)]) {
+    const names = tabNames([{ name: same }, { name: same }, { name: same }]);
+    assert.equal(new Set(names).size, names.length, `duplicate tab names for «${same}»: ${JSON.stringify(names)}`);
+    assert.ok(names.every(n => n.length <= 31), `a tab name exceeded Excel's limit: ${JSON.stringify(names)}`);
+  }
 });
 
 test('the numeric column is still a number, so a total in Excel adds up', () => {

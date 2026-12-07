@@ -226,16 +226,33 @@ function isSheetList(value: CellValue[][] | Sheet[]): value is Sheet[] {
   return !!first && typeof first === 'object' && !Array.isArray(first) && 'rows' in (first as object);
 }
 
-/** Excel refuses to open a workbook with two tabs of the same name, so a clash gets a suffix. */
+/**
+ * Excel refuses to open a workbook with two tabs of the same name, so a clash gets a suffix.
+ *
+ * The suffix is appended to a name that has already been cut to 31 characters, and cutting the
+ * result again would delete the suffix itself: three sheets called with a full-length name all came
+ * out identical, which is the corruption this function exists to prevent. The base is shortened
+ * first so the number always survives, and the result is checked against the names already taken
+ * rather than against a counter — two different long names can still collide after shortening.
+ */
 function sheetNames(sheets: Sheet[]): string[] {
-  const seen = new Map<string, number>();
+  const taken = new Set<string>();
   return sheets.map((sheet, i) => {
-    const base = (sheet.name || `Sheet${i + 1}`).replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || `Sheet${i + 1}`;
-    const count = seen.get(base) ?? 0;
-    seen.set(base, count + 1);
-    if (!count) return base;
-    const suffixed = `${base} (${count + 1})`.slice(0, 31);
-    return suffixed;
+    const cleaned = (sheet.name || `Sheet${i + 1}`).replace(/[\\/?*[\]:]/g, ' ').trim() || `Sheet${i + 1}`;
+    if (!taken.has(cleaned.slice(0, 31))) {
+      const name = cleaned.slice(0, 31);
+      taken.add(name);
+      return name;
+    }
+    for (let n = 2; n < 1000; n++) {
+      const suffix = ` (${n})`;
+      const candidate = `${cleaned.slice(0, 31 - suffix.length)}${suffix}`;
+      if (!taken.has(candidate)) { taken.add(candidate); return candidate; }
+    }
+    // Unreachable with a real report; a name that cannot be made unique must not silently repeat.
+    const fallback = `Sheet${i + 1}`.slice(0, 31);
+    taken.add(fallback);
+    return fallback;
   });
 }
 

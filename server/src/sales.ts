@@ -735,6 +735,16 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       if(current.balancePiasters!==data.balancePiasters || current.revision!==data.revision)throw Error('STALE');
       if(new Set(data.lines.map(l=>l.lineId)).size!==data.lines.length || (type==='receipt'&&data.lines.length))throw Error('LINES');
       if(!data.cash&&!data.lines.some(l=>l.correctedMilli||l.returnedMilli))throw Error('EMPTY');
+      /*
+       * The cash ceiling is what is still recorded as paid on this operation.
+       *
+       * A refund is not a free-standing payment: it gives back money the customer already handed
+       * over, so the invoice stops being settled for that amount and the balance rises again. That
+       * is why a refund larger than what remains paid is refused — there is no more of his money in
+       * the till to give. A refund larger than the *return* is a different thing and is allowed: the
+       * customer keeps goods he still owes for, and the balance records the debt. Both directions
+       * are pinned in customer-credit-balance.test.ts.
+       */
       if(data.cash && data.cash.amountPiasters>current.cashRemaining)throw Error('CASH');
       const calculated=data.lines.map(x=>{
         const line=current.lines.find(l=>l.id===x.lineId);if(!line || (!x.correctedMilli&&!x.returnedMilli) || (!!x.returnedMilli !== !!x.stockKind))throw Error('LINES');
