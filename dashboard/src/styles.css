@@ -593,6 +593,9 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
 .invoice-total-row td:last-child, .invoice-net-row td:last-child { direction:ltr; text-align:right; }
 .invoice-net-row td { background:#eef6f1; border-top:1px solid #b9d2c3; }
 .invoice-net-row td strong { color:#1f4c37; font-size:1.06rem; }
+/* Money we hold for the customer. Distinct from money he owes us, which is the default card. */
+.invoice-credit { border-color:#2f6b4f; background:#eef6f1; }
+.invoice-credit strong { color:#1f4c37; }
 @media screen and (max-width:600px) { .invoice-totals { grid-template-columns:1fr; } }
 @media print { .invoice-total { break-inside:avoid; } }
 /* Invoice columns must fit its panel without hiding prices behind a horizontal scrollbar. */

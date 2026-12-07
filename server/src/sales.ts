@@ -601,10 +601,22 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
          FROM office_correction_lines_v1 cl JOIN office_sales_lines_v1 l ON l.id=cl.line_id
          LEFT JOIN damaged_return_lines_v1 d ON d.correction_id=cl.correction_id AND d.line_id=cl.line_id
          LEFT JOIN warehouses w ON w.id=d.warehouse_id WHERE cl.correction_id=? ORDER BY l.rowid`,e.id)}));
+    /*
+     * `stockKind` is the kind of the return already recorded on a line.
+     *
+     * The correction route requires it on every line that returns quantity and refuses the whole
+     * request otherwise. Without the column a caller rebuilding a correction from this response has
+     * the returned quantity but no kind and no way to learn one, so the correction cannot be
+     * submitted at all — and the screen reports a validation error about the lines rather than a
+     * field the API never sent. The newest correction's kind wins, because a correction is replayed
+     * against the state it was read from.
+     */
     const lines=sale?store.all(`SELECT l.id,l.product_name AS name,l.unit,l.unit_size AS unitSize,l.milli_qty AS qty,l.price_piasters AS price,l.line_piasters AS amount,
       COALESCE((SELECT SUM(corrected_milli) FROM office_correction_lines_v1 cl WHERE cl.line_id=l.id),0) AS corrected,
       COALESCE((SELECT SUM(returned_milli) FROM office_correction_lines_v1 cl WHERE cl.line_id=l.id),0) AS returned,
-      COALESCE((SELECT SUM(amount_piasters) FROM office_correction_lines_v1 cl WHERE cl.line_id=l.id),0) AS correctedAmount
+      COALESCE((SELECT SUM(amount_piasters) FROM office_correction_lines_v1 cl WHERE cl.line_id=l.id),0) AS correctedAmount,
+      (SELECT cl.stock_kind FROM office_correction_lines_v1 cl
+        WHERE cl.line_id=l.id AND cl.stock_kind IS NOT NULL ORDER BY cl.rowid DESC LIMIT 1) AS stockKind
       FROM office_sales_lines_v1 l WHERE l.sale_id=? ORDER BY l.rowid`,targetId):[];
     const snapshot=sale?store.get('SELECT customer_name AS customerName,phone,governorate,district,village,warehouse_name AS warehouseName,rep_name AS repName FROM office_invoice_snapshots_v1 WHERE sale_id=?',targetId):null;
     const version=createHash('sha256').update(JSON.stringify({record,snapshot:snapshot??null,lines,events})).digest('hex');

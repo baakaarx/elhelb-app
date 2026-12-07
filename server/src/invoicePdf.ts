@@ -140,7 +140,12 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
   text('كل الأسعار والقيم بالجنيه المصري',480,{fontSize:9,color:'#597469',margin:[0,4,0,0]}),
   section('ملخص وقت البيع'),
   label('المدفوع وقت البيع',cash(r.paid)),
-  label('الباقي على العميل',cash(Number(r.total)-data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0)-Number(r.paid))),
+  ...(()=>{
+    const balance=Number(r.total)-data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0)-Number(r.paid);
+    /* Negative means the customer paid more than the goods come to. Naming the direction is the
+       difference between an invoice and a demand for money we do not owe. */
+    return [balance<0?label('رصيد لصالح العميل',cash(-balance)):label('الباقي على العميل',cash(balance))];
+  })(),
   text('المبالغ تخص وقت البيع؛ الدفعات اللاحقة تُراجع في كشف حساب العميل.',480,{fontSize:9,color:'#597469',margin:[0,6,0,0]}),
  ];
  if(data.events.length){
