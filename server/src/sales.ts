@@ -130,6 +130,19 @@ const bodyEntry = z.object({id,customerId:entityId,amount:money,method:z.enum(PA
 const openingCorrectionBody=z.object({id,reason:z.string().trim().min(5).max(500),balancePiasters:z.number().int().safe(),revision:z.number().int().nonnegative(),
   amountPiasters:z.number().int().refine(value=>value!==0,{message:'اكتب فرق المديونية.'})}).strict();
 
+/**
+ * A correction carries *how much is being taken off*, not what the line becomes.
+ *
+ * `correctedMilli` of `3000` on a line of `10000` means three units came back, leaving seven —
+ * not «the invoice is now three units». It is applied as `corrected = line.corrected + 3000` and
+ * refused with `QUANTITY` once the running total passes the line's own quantity, so corrections
+ * are additive and each one only has to describe itself.
+ *
+ * The distinction is easy to read backwards, and reading it backwards is silent: a caller who
+ * sent the remaining quantity would see a smaller refund than intended — `7000` off a line of
+ * `10000` leaves `3000` on the invoice where `7000` was meant, and nothing errors. It was written
+ * the other way round in a review of this file before this paragraph existed.
+ */
 const correctionBody=z.object({id,reason:z.string().trim().min(5).max(500),balancePiasters:z.number().int().safe(),revision:z.number().int().nonnegative(),
   lines:z.array(z.object({lineId:entityId,correctedMilli:z.number().int().nonnegative().max(100_000_000),returnedMilli:z.number().int().nonnegative().max(100_000_000),damagedMilli:z.number().int().nonnegative().max(100_000_000).optional(),stockKind:z.enum(['returned','error']).nullable()}).strict()).max(100),
   cash:z.object({kind:z.enum(['error','refund']),amountPiasters:z.number().int().positive().max(100_000_000_000)}).strict().nullable()}).strict();
