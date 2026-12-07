@@ -8,7 +8,11 @@ on:
       api_url:
         description: 'API base URL the installed app should talk to (https://… or http://IP:3000)'
         required: true
-        default: 'https://tracking.example.com'
+        # No default on purpose. A default here is the one value nobody edits, and the APK bakes
+        # it in at build time — so an app built from a run where the box was left alone installs
+        # cleanly, opens, and can never reach a server. The step below refuses an empty value
+        # with a message naming the input, which is a much better failure than a dead APK.
+        default: ''
   push:
     tags: ['v*']
 

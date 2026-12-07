@@ -56,7 +56,11 @@ jobs:
               echo "storeFile=${PWD}/mobile/elhelp-release.keystore"
               echo "storePassword=${KEYSTORE_PASSWORD}"
               echo "keyAlias=${KEY_ALIAS}"
-              echo "keyPassword=${KEY_PASSWORD}"
+              # Falls back to the store password, the same way `npm run keystore` does when
+              # KEY_PASSWORD is unset. Without the fallback, an operator who made their key with
+              # a single password — the documented default — gets an empty keyPassword here and
+              # a release that fails after the whole build.
+              echo "keyPassword=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
             } > mobile/keystore.properties
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
@@ -70,6 +74,13 @@ jobs:
       - name: Build the Play bundle
         if: steps.signing.outputs.enabled == 'true'
         run: npm run build:aab -- "${API_URL%/}"
+
+      # The key was written to disk for the build; the runner is disposable, but the step that
+      # publishes assets runs after this one and must not be able to pick it up. `android-aab.yml`
+      # has always removed its copy; this workflow created one and never did.
+      - name: Remove the key from the workspace
+        if: always()
+        run: rm -f mobile/elhelp-release.keystore mobile/keystore.properties
 
       - name: Publish the release
         run: |

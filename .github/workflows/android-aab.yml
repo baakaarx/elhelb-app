@@ -13,7 +13,10 @@ on:
       api_url:
         description: 'API base URL baked into the app (https://… or http://IP:3000)'
         required: true
-        default: 'https://tracking.example.com'
+        # No default: see android-apk.yml. A bundle signed and uploaded with the template address
+        # would ship a build that cannot reach a server, and Play would keep it until the next
+        # upload — a wrong build reaching the store is the most expensive version of this mistake.
+        default: ''
       version_code:
         description: 'versionCode for Play. Play rejects a code already used — raise it every release.'
         required: false
@@ -27,6 +30,10 @@ jobs:
   bundle:
     name: build aab
     runs-on: ubuntu-latest
+    # Every other job in this repository is bounded; this one silently was not, which means a
+    # Gradle download that hangs holds a runner for the six-hour default. An unbounded job is not
+    # a longer build, it is a build that never reports.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
 
@@ -53,6 +60,7 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -z "${KEYSTORE_BASE64:-}" ]; then
@@ -65,11 +73,18 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > mobile/elhelp-release.keystore
           # The plugin reads these four lines; the alias defaults to the one `npm run keystore` writes.
+          #
+          # The key password is NOT the store password. `npm run keystore` creates the key with
+          # KEY_PASSWORD and falls back to the store password only when that is unset — so on any
+          # key made with a distinct key password, writing the store password here produced a
+          # keystore.properties that Gradle accepts and then fails to open. This workflow had no
+          # KEY_PASSWORD input at all, which made that the only possible outcome for such a key.
+          # `release.yml` already read all four; this now matches it instead of half-matching it.
           {
             echo "storeFile=elhelp-release.keystore"
             echo "storePassword=${KEYSTORE_PASSWORD}"
             echo "keyAlias=${KEY_ALIAS:-elhelp}"
-            echo "keyPassword=${KEYSTORE_PASSWORD}"
+            echo "keyPassword=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
           } > mobile/keystore.properties
           ls -l mobile/elhelp-release.keystore mobile/keystore.properties
 
@@ -77,12 +92,20 @@ jobs:
         env:
           API_URL: ${{ inputs.api_url }}
           VERSION_CODE: ${{ inputs.version_code }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           if [ -z "${API_URL:-}" ]; then
             echo "::error title=API URL missing::Set the api_url input — the app bakes this address in at build time."
             exit 1
           fi
+          # Keep the secrets out of the failure tail below.
+          #
+          # Gradle is free to echo whatever it likes when a build dies, and this step then prints
+          # 40 more lines of it into a log GitHub keeps for 90 days. Masking costs nothing and
+          # makes that tail safe to paste into an issue or hand to someone else. Masking does not
+          # alter what the build itself can read — the properties file still holds the real value.
+          if [ -n "${KEYSTORE_PASSWORD:-}" ]; then echo "::add-mask::$KEYSTORE_PASSWORD"; fi
           # A failing Gradle build prints a wall of text; the last error with its cause is what
           # answers "why". Tee it so the log survives even when the step exits non-zero.
           npm run build:aab -- "${API_URL%/}" --version-code="$VERSION_CODE" 2>&1 | tee build.log
