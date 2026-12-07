@@ -156,8 +156,15 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     finally { setBusy(false); }
   }
 
-  return <section className="panel" aria-label="الجرد وتسويات المخزن">
-    <h3>الجرد وتسويات المخزن</h3>
+  /*
+   * The name says «ومرتجع المورد» because the panel now holds that form.
+   *
+   * It was added here after the «المشتريات والربح» tab was removed, and the accessible name is what
+   * a screen reader announces and what the browser test navigates by. A region whose name omits the
+   * thing inside it is wrong for both readers at once.
+   */
+  return <section className="panel" aria-label="الجرد والتسويات ومرتجع المورد">
+    <h3>الجرد والتسويات ومرتجع المورد</h3>
     <p className="muted small">الجرد بيسجّل الكمية الفعلية اللي عدّيتها جانب الكمية الدفترية، والفرق بس هو اللي بيتحرك. «إرجاع لمورد» بيسحب بضاعة من المخزن ويرجّعها للمورد — ده غير مرتجع العميل اللي بيرجّع بضاعة للمخزن.</p>
     {error && <p className="error" role="alert">{error}</p>}
     {message && <p className="ok-text" role="status">{message}</p>}
@@ -189,8 +196,8 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         {chosenCount && Number.isFinite(parseQty(counted)) && <p className="muted small">هيتسجل فرق {diffText(parseQty(counted) - chosenCount.qty!)} {chosenCount.unit} عن الدفتري.</p>}
       </form>
 
-      <form className="work-form" role="form" onSubmit={submitSupplierReturn} aria-label="مرتجع لمورد">
-        <h4>مرتجع لمورد</h4>
+      <form className="work-form" role="form" onSubmit={submitSupplierReturn} aria-label="مرتجع مورد">
+        <h4>مرتجع مورد</h4>
         <label className="field inline"><span>الصنف</span>
           <select required value={returnProduct} onChange={e => setReturnProduct(e.target.value)}>
             <option value="">اختار الصنف</option>
