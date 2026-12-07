@@ -91,7 +91,16 @@ export async function createQueue(): Promise<Outbox> {
     async countRejectedLocations() { return read().filter(item => item.kind === 'location' && item.rejected).length; },
     async remove(key: string) { await mutate(() => write(read().filter(item => item.key !== key))); },
     async bump(key: string) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, attempts: item.attempts + 1 } : item)))); },
-    async reject(key: string) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, rejected: true } : item)))); },
+    async reject(key: string, code?: string) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, rejected: true, rejectedCode: code } : item)))); },
+    async rejectedLocationReasons() {
+      const counts = new Map<string, number>();
+      for (const item of read()) {
+        if (item.kind !== 'location' || !item.rejected) continue;
+        const code = item.rejectedCode ?? 'UNKNOWN';
+        counts.set(code, (counts.get(code) ?? 0) + 1);
+      }
+      return [...counts].map(([code, count]) => ({ code, count })).sort((a, b) => b.count - a.count);
+    },
     async replacePayload(key: string, payload: unknown) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, payload: JSON.stringify(payload) } : item)))); },
     async unreject(key: string) { await mutate(() => write(read().map(item => (item.key === key ? { ...item, rejected: false } : item)))); },
     async count(kind?: OutboxKind) { return kind ? read().filter(item => item.kind === kind).length : read().length; },

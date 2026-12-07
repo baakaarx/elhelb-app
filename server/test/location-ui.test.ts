@@ -45,20 +45,36 @@ test('a local deletion failure is not mistaken for a server rejection',async()=>
  assert.deepEqual(removed,['one']);assert.deepEqual(rejected,[]);
 });
 
-test('one refused point costs one point, not the batch',async()=>{
- const removed:string[]=[],rejected:string[]=[],sentBatches:number[]=[];
+test('one refused point costs one point, not the batch — and keeps the reason',async()=>{
+ const removed:string[]=[],rejected:Array<{id:string;code?:string}>= [],sentBatches:number[]=[];
  const queue=[
   {id:'ok1'},{id:'ok2'},{id:'bad'},{id:'ok3'},
  ] as GeoPoint[];
- // Mirrors the server's new per-point verdict: three stored, one refused by name.
+ // Mirrors the server's new per-point verdict: three stored, one refused by name and by cause.
  const delivered=await sendLocationChunks(queue,async points=>{
   sentBatches.push(points.length);
-  return points.filter(p=>p.id==='bad').map(p=>p.id);
- },async id=>{removed.push(id);},async id=>{rejected.push(id);});
+  return points.filter(p=>p.id==='bad').map(p=>({id:p.id,code:'LOCATION_OUTSIDE_SHIFT'}));
+ },async id=>{removed.push(id);},async (id,code)=>{rejected.push({id,code});});
  assert.equal(delivered,3,'three points reached the server');
- assert.deepEqual(rejected,['bad'],'only the refused point is marked');
+ assert.deepEqual(rejected,[{id:'bad',code:'LOCATION_OUTSIDE_SHIFT'}],'the refused point is marked with its cause');
  assert.deepEqual(removed,['ok1','ok2','ok3'],'the good points left the queue');
  assert.deepEqual(sentBatches,[4],'one request, no bisect');
+});
+
+test('a point refused during a bisect still carries why it was refused',async()=>{
+ // A 422 on a batch means one of its points is unpublishable and the server did not say which. The
+ // chunk is halved until the offender stands alone, and that last refusal has to keep the code as
+ // well: without it the same «نقطة لم يقبلها السيرفر» returns, which is what the engineer could
+ // not act on.
+ const rejected:Array<{id:string;code?:string}>= [];
+ const delivered=await sendLocationChunks([{id:'a'},{id:'bad'},{id:'c'}] as GeoPoint[],
+  async points=>{
+    if (points.length > 1) throw Object.assign(new Error('refused'),{status:422,code:'LOCATION_IMPLAUSIBLE'});
+    if (points[0].id === 'bad') throw Object.assign(new Error('refused'),{status:422,code:'LOCATION_IMPLAUSIBLE'});
+    return [];
+  },async()=>{},async (id,code)=>{rejected.push({id,code});});
+ assert.equal(delivered,2);
+ assert.deepEqual(rejected,[{id:'bad',code:'LOCATION_IMPLAUSIBLE'}]);
 });
 
 test('an unaccounted reply leaves the queue untouched for the next retry',async()=>{

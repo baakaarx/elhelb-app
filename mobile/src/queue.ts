@@ -10,9 +10,17 @@ export interface Outbox {
   /** All field actions in FIFO order, plus a bounded batch of GPS points. */
   listForReplay(locationLimit?: number, includeRejectedLocations?: boolean): Promise<OutboxItem[]>;
   countRejectedLocations(): Promise<number>;
+  /**
+   * Why the points were refused, grouped by cause.
+   *
+   * A count alone told the engineer that something was wrong and nothing about what to do. The
+   * causes need different answers — a shifted clock is fixed in the phone's settings, a point
+   * outside the shift means the office closed it early — so the reason has to survive on the row.
+   */
+  rejectedLocationReasons(): Promise<Array<{ code: string; count: number }>>;
   remove(key: string): Promise<void>;
   bump(key: string): Promise<void>;
-  reject(key: string): Promise<void>;
+  reject(key: string, code?: string): Promise<void>;
   /**
    * Rewrite a queued payload in place, keeping its id, order and attempts.
    *
