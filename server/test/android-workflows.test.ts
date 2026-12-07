@@ -31,20 +31,82 @@ const read = (name: string) => readFileSync(`${root}/.github/workflows/${name}`,
 
 const ANDROID_WORKFLOWS = ['android-apk.yml', 'android-aab.yml', 'release.yml'] as const;
 
-test('every Android job is bounded by a timeout', () => {
-  for (const name of ANDROID_WORKFLOWS) {
-    const source = read(name);
-    // One `timeout-minutes` per job that declares `runs-on`.
-    const jobs = source.match(/^\s{2}[a-z][\w-]*:\s*$/gm) ?? [];
-    const timeouts = source.match(/^\s{4}timeout-minutes:/gm) ?? [];
-    assert.ok(source.includes('runs-on:'), `${name} declares no job`);
-    assert.ok(timeouts.length > 0,
-      `${name} has ${jobs.length} job block(s) and no timeout-minutes — an unbounded job never reports`);
+/**
+ * Every job in a workflow file, with its own `timeout-minutes` — read from the file's structure.
+ *
+ * The first version of this test counted `timeout-minutes:` lines in the whole file and asserted
+ * the count was above zero. That passes on one bounded job and one unbounded job in the same
+ * workflow, which is exactly the defect it exists to catch: it was verified by adding a second,
+ * unbounded job to android-apk.yml and watching the test stay green.
+ *
+ * No YAML parser is used on purpose. The only one in the tree is `js-yaml`, which arrives through
+ * expo — a transitive dependency of the mobile app, not something this suite can rely on, and a
+ * test that breaks because expo changed its bundler is a test nobody trusts. Workflow files are
+ * flat: jobs are 2-space keys under `jobs:`, and everything a job owns is indented past that.
+ */
+function jobsOf(source: string): Array<{ name: string; timeout: number | null; runsOn: boolean }> {
+  const lines = source.split('\n');
+  const start = lines.findIndex(line => /^jobs:\s*$/.test(line));
+  if (start < 0) return [];
+  const jobs: Array<{ name: string; timeout: number | null; runsOn: boolean }> = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*$/.test(line) || /^\s*#/.test(line)) continue;
+    if (!/^\s/.test(line)) break; // left the jobs block
+    const header = line.match(/^ {2}([A-Za-z0-9_-]+):\s*$/);
+    if (!header) continue;
+    const block: string[] = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j];
+      if (/^ {2}[A-Za-z0-9_-]+:\s*$/.test(next)) break;
+      if (!/^\s/.test(next) && next.trim()) break;
+      block.push(next);
+    }
+    const body = block.join('\n');
+    const timeout = body.match(/^ {4}timeout-minutes:\s*(\d+)\s*$/m);
+    jobs.push({ name: header[1], timeout: timeout ? Number(timeout[1]) : null, runsOn: /^ {4}runs-on:/m.test(body) });
   }
-  // The AAB job specifically: it was the one with no bound. Comments may sit between the job
-  // header and its `timeout-minutes`, so this looks for the line itself rather than for a shape.
-  assert.match(read('android-aab.yml'), /^\s{4}timeout-minutes: \d+/m,
-    'the AAB job needs its own timeout, not only the workflow-level default');
+  return jobs;
+}
+
+test('every job is bounded by a timeout, counted per job rather than per file', () => {
+  for (const name of ANDROID_WORKFLOWS) {
+    const jobs = jobsOf(read(name));
+    assert.ok(jobs.length > 0, `${name} declares no job`);
+    for (const job of jobs) {
+      assert.ok(job.runsOn, `${name} job «${job.name}» declares no runner`);
+      // An unbounded job is not a longer build, it is a build that never reports: a hung Gradle
+      // download holds a runner for the six-hour default. This is the defect the AAB job had.
+      assert.ok(job.timeout !== null,
+        `${name} job «${job.name}» has no timeout-minutes`);
+      assert.ok(job.timeout! > 0 && job.timeout! <= 120,
+        `${name} job «${job.name}» timeout ${job.timeout} is outside 1..120 minutes`);
+    }
+  }
+});
+
+test('the job scanner reads a two-job file as two jobs', () => {
+  // The scanner is the one piece of this suite with logic of its own, so it is tested directly.
+  // A two-job workflow where only one is bounded must come back as one bounded and one not —
+  // a count of `timeout-minutes:` lines cannot tell the difference, and that was the bug.
+  const fixture = [
+    'name: x',
+    'on:',
+    '  push:',
+    'jobs:',
+    '  first:',
+    '    runs-on: ubuntu-latest',
+    '    timeout-minutes: 15',
+    '    steps:',
+    '      - run: echo one',
+    '  second:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: echo two',
+    '',
+  ].join('\n');
+  const jobs = jobsOf(fixture);
+  assert.deepEqual(jobs.map(job => [job.name, job.timeout]), [['first', 15], ['second', null]]);
 });
 
 test('any workflow that writes the upload key also removes it', () => {

@@ -4,16 +4,23 @@ import { dateTimeText } from './dates';
 import { normalizeDecimal } from './decimal';
 
 /**
- * «الجرد وتسويات المخزن».
+ * «الجرد والتسويات ومرتجع المورد».
  *
  * Before this screen, correcting a shelf meant recording an ordinary movement with a note, so the
  * history could not say what the counter actually found — only what somebody decided to write. Here
  * the office enters the counted quantity and the server records both numbers: the book and the
  * shelf. The difference is the movement, and a count that matches changes nothing at all.
  *
- * Goods going back to a supplier are *not* here: that direction belongs to the purchases screen,
- * where the supplier's account already lives. What looked like it belonged was a second «مرتجع»
- * that pulled stock off the shelf and confused the two directions.
+ * Goods going back to a supplier are here, beside the stocktake, and the two are opposite
+ * directions: a stocktake corrects what the book says about a shelf, a supplier return takes the
+ * goods off the shelf and puts the supplier's name on the reason. They sat apart once, on the
+ * purchases screen, and that screen was removed — leaving `POST /api/stock/supplier-returns`
+ * reachable and unreachable at the same time, with this very comment still claiming the operation
+ * belonged somewhere else. It lives beside the shelf it changes, because the person who discovers
+ * a bad delivery is the person already looking at the stock.
+ *
+ * «مرتجع العميل» is the third direction and is not on this screen: it puts goods *back* and is
+ * filed against the invoice, on `CustomerReturn`.
  */
 type Stock = { id: string; name: string; unit: string; unitSize: string; active: boolean; qty: number | null };
 type Count = {
