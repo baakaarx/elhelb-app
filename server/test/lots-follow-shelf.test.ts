@@ -51,48 +51,6 @@ const allLotsOf = async (productId: string) =>
   (await client.get(`/api/stock/lots?productId=${productId}&warehouseId=${warehouse}`).set(office)).body.lots as Array<{ id: string; qty: number; expiresOn: string | null }>;
 const batchTotal = async (productId: string) => (await lotsOf(productId)).reduce((sum, lot) => sum + Number(lot.qty), 0);
 
-test('a returned expired lot does not block the next sale', async () => {
-  const product = await item('صنف مرتجع للمورد');
-  assert.equal((await init(product)).status, 201);
-
-  // Yesterday's delivery, expiring today: exactly what a storekeeper sends back.
-  const delivered = await receive(product, 10, day(0));
-  assert.equal(delivered.status, 201, JSON.stringify(delivered.body));
-  assert.equal(await shelf(product), 10);
-  assert.equal(await batchTotal(product), 10);
-
-  const returned = await client.post('/api/stock/supplier-returns').set(office).send({
-    id: randomUUID(), warehouseId: warehouse, productId: product, qty: 10, supplier: 'المورد', reason: 'منتهي',
-  });
-  assert.equal(returned.status, 201, JSON.stringify(returned.body));
-  assert.equal(await shelf(product), 0);
-
-  // Before the fix the expired lot still claimed its 10 against a shelf of zero: the product read as
-  // «out of stock» and «has an expired batch» at the same time, and every sale hit the expired one.
-  assert.equal(await batchTotal(product), 0, 'the batches followed the shelf down');
-
-  // A count now finds nothing to correct, because the book was never wrong — only the batches were.
-  const counted = await client.post('/api/stock/counts').set(office).send({
-    id: randomUUID(), warehouseId: warehouse, productId: product, countedQty: 0, reason: 'جرد بعد المرتجع',
-  });
-  assert.equal(counted.status, 201, JSON.stringify(counted.body));
-  assert.equal(Number(counted.body.stocktake.diffQty), 0, 'the shelf already matched the count');
-  assert.equal(await batchTotal(product), 0, 'and the count did not resurrect the returned lot');
-
-  // Deliver a fresh, valid batch: selling it must not trip over the returned one.
-  const fresh = await receive(product, 5, day(180));
-  assert.equal(fresh.status, 201, JSON.stringify(fresh.body));
-  assert.equal(await shelf(product), 5);
-  const onShelf = await lotsOf(product);
-  assert.equal(onShelf.length, 1, 'only the fresh delivery is on the shelf');
-  assert.equal(onShelf[0].qty, 5);
-  assert.ok(onShelf[0].expiresOn !== null && onShelf[0].expiresOn > day(0), 'and it is the unexpired one');
-  // The returned batch is history, not stock: still visible in the unfiltered list with nothing left.
-  const history = await allLotsOf(product);
-  assert.equal(history.length, 2, 'the returned delivery is still explained');
-  assert.equal(history.filter(lot => Number(lot.qty) === 0).length, 1, 'with nothing left of it');
-});
-
 test('a manual write-off also drags the batches down', async () => {
   const product = await item('صنف شطب يدوي');
   assert.equal((await init(product)).status, 201);

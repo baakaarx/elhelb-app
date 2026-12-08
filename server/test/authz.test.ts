@@ -313,9 +313,9 @@ test('every route is either in the contract or declared public', async () => {
     'POST /api/field-collections/', 'GET /api/field-collections/', 'GET /api/field-collections/mine',
     'GET /api/field-collections/:id/image', 'PATCH /api/field-collections/:id',
     'DELETE /api/field-collections/:id',
-    // Stock and warehouse: engineers count and read; the settlement and supplier-return screens are
-    // manager-only, checked inside `stock.ts` where the routes are declared.
-    'POST /api/stock/counts', 'POST /api/stock/supplier-returns', 'GET /api/stock/settlements',
+    // Stock and warehouse: engineers count and read; the settlement screen is manager-only,
+    // checked inside `stock.ts` where the routes are declared.
+    'POST /api/stock/counts', 'GET /api/stock/settlements',
     'POST /api/stock/lots', 'POST /api/stock/lots/assign', 'GET /api/stock/lots',
     'GET /api/stock/expiring', 'GET /api/warehouse/products', 'POST /api/warehouse/products',
     'GET /api/warehouse/warehouses', 'POST /api/warehouse/warehouses', 'GET /api/warehouse/stock',
