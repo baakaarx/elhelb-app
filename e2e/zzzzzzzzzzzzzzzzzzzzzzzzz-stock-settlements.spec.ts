@@ -4,11 +4,12 @@ import { submitLogin } from './helpers';
 import { E2E_ADMIN } from './fixtures';
 
 /**
- * «الجرد والتسويات ومرتجع المورد» from the office screen.
+ * «الجرد والتسويات» from the office screen.
  *
  * The number the owner reads afterwards is the point: a stocktake must leave the book equal to what
- * the counter found, not to what the book already said, and a supplier return must show up as stock
- * that left — with the supplier's name on it — in the same history the warehouse already has.
+ * the counter found, not to what the book already said.
+ *
+ * Customer returns are not here — they are filed against an invoice, on the sales screen.
  *
  * Signs in for real: this file runs late in the suite, after the shared setup token can expire.
  */
@@ -39,7 +40,7 @@ test('الجرد بيساوي الدفتري بالفعلي، والفرق بس 
   // Its own tab: on the warehouses page these fields would have collided with the movement form's
   // 「الصنف」 and 「الكمية」, which the rest of the suite addresses by that name.
   await page.getByRole('button', { name: 'الجرد والتسويات', exact: true }).click();
-  const panel = page.getByRole('region', { name: 'الجرد والتسويات ومرتجع المورد' });
+  const panel = page.getByRole('region', { name: 'الجرد والتسويات' });
   await expect(panel).toBeVisible();
   // The panel's own warehouse picker, not the one inside a form: its label text is exactly «المخزن».
   const picker = panel.locator('label.field').filter({ has: page.getByText('المخزن', { exact: true }) }).locator('select');
@@ -71,42 +72,3 @@ test('الجرد بيساوي الدفتري بالفعلي، والفرق بس 
   expect(movements.filter((m: { kind: string }) => m.kind === 'count')).toHaveLength(1);
 });
 
-test('مرتجع المورد بياخد من المخزن وبيوقف عند الرصيد المتاح', async ({ page }) => {
-  const { headers, send } = await office(page);
-  const stamp = Date.now();
-  const warehouse = (await send('/api/warehouse/warehouses', { name: `مخزن مرتجع ${stamp}` })).warehouse.id;
-  const product = (await send('/api/warehouse/products', { name: `صنف مرتجع ${stamp}`, category: 'other', unit: 'كيس' })).product.id;
-  await send('/api/warehouse/movements', { id: randomUUID(), kind: 'opening', productId: product, toWarehouseId: warehouse, qty: 5 });
-  const stockOf = async () =>
-    (await (await page.request.get(`/api/warehouse/stock?warehouseId=${warehouse}`, { headers })).json()).stock.find((x: { id: string }) => x.id === product).qty;
-
-  // Its own tab: on the warehouses page these fields would have collided with the movement form's
-  // 「الصنف」 and 「الكمية」, which the rest of the suite addresses by that name.
-  await page.getByRole('button', { name: 'الجرد والتسويات', exact: true }).click();
-  const panel = page.getByRole('region', { name: 'الجرد والتسويات ومرتجع المورد' });
-  // The panel's own warehouse picker, not the one inside a form: its label text is exactly «المخزن».
-  const picker = panel.locator('label.field').filter({ has: page.getByText('المخزن', { exact: true }) }).locator('select');
-  await picker.selectOption(warehouse);
-  const form = panel.getByRole('form', { name: 'مرتجع مورد' });
-  await expect(form).toBeVisible();
-  await expect(form.getByRole('combobox', { name: 'الصنف' })).toContainText('المتاح ٥');
-  await form.getByRole('combobox', { name: 'الصنف' }).selectOption(product);
-  await form.getByRole('textbox', { name: 'المورد' }).fill('مورد الأسمدة');
-  await form.getByRole('textbox', { name: 'كمية المرتجع' }).fill('2');
-  await form.getByRole('textbox', { name: 'السبب' }).fill('بضاعة معيبة');
-  await form.getByRole('button', { name: 'تسجيل المرتجع' }).click();
-  await expect(form.getByRole('status')).toContainText('المتبقي في المخزن ٣');
-  expect(await stockOf()).toBe(3);
-
-  // More than the shelf holds is refused, and the message says so instead of a silent failure.
-  await form.getByRole('combobox', { name: 'الصنف' }).selectOption(product);
-  await form.getByRole('textbox', { name: 'المورد' }).fill('مورد الأسمدة');
-  await form.getByRole('textbox', { name: 'كمية المرتجع' }).fill('50');
-  await form.getByRole('textbox', { name: 'السبب' }).fill('بضاعة معيبة');
-  await form.getByRole('button', { name: 'تسجيل المرتجع' }).click();
-  // One alert, and it is this form's: the quantity is still in the box so the form's own warning
-  // is suppressed by its own error — not by a shared one that a stocktake could also have set.
-  await expect(form.getByRole('alert')).toContainText('أكبر من الرصيد');
-  await expect(panel.getByRole('alert')).toHaveCount(1);
-  expect(await stockOf()).toBe(3);
-});
