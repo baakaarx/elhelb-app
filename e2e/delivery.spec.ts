@@ -28,9 +28,25 @@ import { expect, test } from '@playwright/test';
  */
 const base = process.env.DELIVERY_BASE_URL;
 const inDeliveryRun = process.env.DELIVERY_RUN === '1' && Boolean(base);
-const skip = inDeliveryRun ? false : 'runs only under `npm run test:delivery` (DELIVERY_RUN=1)';
+/*
+ * `test.skip` at file scope, not `{ skip }` in each test's options.
+ *
+ * The second form is `node:test`'s, and Playwright does not read it: it accepts the object, ignores
+ * the key, and runs the body. A file written that way looks opted out and is not — it ran inside
+ * the normal suite and read `/@vite/client` out of Vite's HTML. This was found by writing a test
+ * whose body always fails and marking it `{ skip: true }`: it failed. `test.skip(condition)` in
+ * file scope produces a real skip: the run reports it as `-` and it is counted as skipped, not passed.
+ */
+test.skip(!inDeliveryRun, 'runs only under `npm run test:delivery` (DELIVERY_RUN=1)');
 
-test.use({ baseURL: inDeliveryRun ? base : undefined });
+/*
+ * `test.use` with a `baseURL` is applied even when the test skips — and applying it cancels the
+ * skip, so the test runs against whatever the outer config's `baseURL` was. That is how this file
+ * ended up executing inside the normal suite and reading `/@vite/client` out of Vite's HTML: the
+ * skip said «do not run», `test.use` overrode it, and the failure named a dev-only script rather
+ * than the mistake. Guarding the call is what makes the skip mean «do not run».
+ */
+if (inDeliveryRun) test.use({ baseURL: base });
 
 /** Every request the page made that the server refused. A single 404 is a broken deploy. */
 function collectFailedRequests(page: import('@playwright/test').Page): string[] {
@@ -41,7 +57,7 @@ function collectFailedRequests(page: import('@playwright/test').Page): string[] 
   return failed;
 }
 
-test('the built dashboard opens with no console error and no failed request', { skip }, async ({ page }) => {
+test('the built dashboard opens with no console error and no failed request', async ({ page }) => {
   const errors: string[] = [];
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   page.on('pageerror', error => errors.push(`uncaught: ${error.message}`));
@@ -60,7 +76,7 @@ test('the built dashboard opens with no console error and no failed request', { 
   expect(failed, `the page requested files the server did not serve: ${failed.join(' | ')}`).toEqual([]);
 });
 
-test('the built dashboard renders Arabic, not empty boxes', { skip }, async ({ page }) => {
+test('the built dashboard renders Arabic, not empty boxes', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('#root')).not.toBeEmpty();
 
@@ -92,7 +108,7 @@ test('the built dashboard renders Arabic, not empty boxes', { skip }, async ({ p
   expect(faces, `the 700 weight is missing; loaded: ${faces}`).toMatch(/Elhelb Naskh 700/);
 });
 
-test('the served HTML is the built HTML, and it says so', { skip }, async ({ page }) => {
+test('the served HTML is the built HTML, and it says so', async ({ page }) => {
   /*
    * The page must be the bundle, not a dev server's module graph. Vite in dev serves `/src/main.tsx`
    * and a client script; a build serves one hashed file under `/assets`. This asserts on the shape
