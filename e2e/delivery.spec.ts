@@ -1,6 +1,4 @@
 import { expect, test } from '@playwright/test';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 
 /**
  * The browser, on the files the office receives.
@@ -77,8 +75,16 @@ test('the served HTML is the built HTML, and it says so', { skip }, async ({ pag
    * and a client script; a build serves one hashed file under `/assets`. This asserts on the shape
    * of the delivered HTML, so a run pointed at the wrong server fails instead of passing green
    * while testing Vite.
+   *
+   * The HTML is read from the running server, not from `dashboard/dist`. `npm run test:delivery`
+   * builds first, but the CI browser job runs `test:e2e`, which exports only the engineer client —
+   * so the directory is not on that disk, and an earlier version of this test failed with ENOENT
+   * while the server was serving the shell perfectly. The response the browser received is the
+   * artifact under test, and it exists wherever a delivery server is running.
    */
-  const html = readFileSync(resolve(process.cwd(), 'dashboard/dist/index.html'), 'utf8');
+  const response = await page.request.get('/');
+  expect(response.ok()).toBe(true);
+  const html = await response.text();
   const builtScript = html.match(/<script[^>]+src="([^"]+)"/)?.[1];
   expect(builtScript, 'dashboard/dist/index.html has no script tag').toBeTruthy();
   expect(builtScript).toMatch(/^\/assets\/.+-[A-Za-z0-9_-]{8}\.js$/);
