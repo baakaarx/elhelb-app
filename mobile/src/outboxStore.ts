@@ -289,8 +289,18 @@ export async function readQueue(migrate: (legacy: string) => string | null): Pro
       if (legacyText !== null && legacyText !== record.echo) {
         const imported = legacyText.trim() === '[]' ? null : migrate(legacyText);
         if (imported === null && legacyText.trim() !== '[]') throw new StoreUnavailable(UNREADABLE_LEGACY);
+        /*
+         * The owner is imported with the rows, not left behind.
+         *
+         * Rows without their owner are rows the queue refuses to send: `outboxOwnership` sees a
+         * saved owner of `null` against a signed-in engineer and reports the queue as belonging to
+         * someone else. Importing the rows alone therefore produced a queue that held the fixes,
+         * showed nothing, and sent nothing — worse than either outcome by itself.
+         */
+        const owner = ownerRow?.value ?? legacyOwner ?? null;
         ctx.put({ id: QUEUE_ID, items: imported ?? '[]', echo: legacyText } satisfies QueueRecord);
-        return { items: imported ?? '[]', owner: ownerRow?.value ?? null };
+        if (owner !== ownerRow?.value) ctx.put({ id: OWNER_ID, value: owner } satisfies OwnerRecord);
+        return { items: imported ?? '[]', owner };
       }
       return { items: record.items, owner: ownerRow?.value ?? null };
     }

@@ -219,3 +219,23 @@ test('corrupt content written to the compatibility key is refused, not read as e
   await assert.rejects(queue.snapshot(null), /تعذّر قراءة البيانات المعلّقة/);
   assert.equal(local.get('mandoub.outbox'), '{broken', 'refusing must not rewrite the bytes');
 });
+
+/*
+ * Rows imported from the old key must arrive with their owner.
+ *
+ * Without it the queue holds the engineer's fixes and refuses to send them: `outboxOwnership` sees
+ * a saved owner of `null` against a signed-in engineer and reports the queue as someone else's. The
+ * e2e test for rejected GPS points writes rows and an owner together, reloads, and expects the
+ * server's refusal to come back as a notice — it saw nothing, because the sync never ran.
+ */
+test('rows imported from the old key bring their owner with them', async () => {
+  const local = browser();
+  local.set('mandoub.outbox', JSON.stringify([
+    { key: 'fix-1', kind: 'location', payload: '{"id":"fix-1"}', createdAt: 1, attempts: 0, rejected: false },
+  ]));
+  local.set('mandoub_outbox_owner', 'user-1');
+  const queue = await freshQueue();
+  const snapshot = await queue.snapshot('user-1');
+  assert.equal(snapshot.count, 1, 'the row was not imported');
+  assert.equal(snapshot.owner, 'user-1', 'the row arrived without its owner, so the queue refuses to send it');
+});
