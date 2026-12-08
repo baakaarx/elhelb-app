@@ -189,3 +189,33 @@ test('without IndexedDB the queue refuses rather than falling back to the unsafe
   await assert.rejects(() => queue.add('report', { id: 'unsafe' }), /تخزينًا آمنًا/);
   assert.deepEqual(JSON.parse(local.get('mandoub.outbox') ?? '[]'), [], 'nothing was written to the unsafe store');
 });
+
+/*
+ * The compatibility key is written by things other than this build.
+ *
+ * The old build wrote it, the support tooling writes it, and three e2e specs write it after the
+ * queue has loaded — one of them deliberately corrupt, to check that account deletion refuses to
+ * run. Treating the database as the only writer made those writes invisible: the view said
+ * «corrupt», the database said «empty», and the deletion path saw a clean queue and went ahead.
+ */
+test('a write to the compatibility key after load is imported, not ignored', async () => {
+  const local = browser();
+  const queue = await freshQueue();
+  await queue.add('location', { id: 'before' });
+  assert.equal(await queue.count(), 1);
+
+  local.set('mandoub.outbox', JSON.stringify([
+    { key: 'after', kind: 'location', payload: '{"id":"after"}', createdAt: 1, attempts: 0, rejected: false },
+  ]));
+  assert.deepEqual((await queue.list()).map(row => row.key), ['after'], 'the external write was ignored');
+});
+
+test('corrupt content written to the compatibility key is refused, not read as empty', async () => {
+  const local = browser();
+  const queue = await freshQueue();
+  await queue.add('location', { id: 'saved' });
+
+  local.set('mandoub.outbox', '{broken');
+  await assert.rejects(queue.snapshot(null), /تعذّر قراءة البيانات المعلّقة/);
+  assert.equal(local.get('mandoub.outbox'), '{broken', 'refusing must not rewrite the bytes');
+});

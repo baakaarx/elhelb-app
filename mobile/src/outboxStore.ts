@@ -61,6 +61,15 @@ interface QueueRecord {
   id: string;
   /** The item array, serialized. Parsing is the caller's job: it owns what a valid row is. */
   items: string;
+  /**
+   * The text this build last wrote to the compatibility key.
+   *
+   * Stored with the rows rather than kept in memory so that a disagreement can be told apart from
+   * a write that this build already knows about — after a reload, or from another tab, the memory
+   * copy is gone. Absent on records written before this field existed; those compare as unequal
+   * and import once, which is correct: the view is the only copy at that point.
+   */
+  echo?: string;
 }
 
 interface OwnerRecord {
@@ -263,7 +272,28 @@ export async function readQueue(migrate: (legacy: string) => string | null): Pro
   const state = await transaction('readwrite', async ctx => {
     const record = await ctx.get<QueueRecord>(QUEUE_ID);
     const ownerRow = await ctx.get<OwnerRecord>(OWNER_ID);
-    if (record) return { items: record.items, owner: ownerRow?.value ?? null };
+    if (record) {
+      /*
+       * The compatibility key is a view, and something else may still write it.
+       *
+       * The old build wrote `localStorage['mandoub.outbox']` directly, and so does the support
+       * tooling and the e2e specs — including one that deliberately writes a corrupt value after
+       * the queue has loaded, to check that account deletion refuses to run. Treating the database
+       * as the only writer made those writes invisible here: the view said «corrupt», the database
+       * said «empty», and the deletion path saw a clean queue and proceeded.
+       *
+       * A view that disagrees with the database wins once, by being imported. The comparison is on
+       * the exact text this file last wrote, so an unchanged view costs a string compare and a
+       * change is unambiguous.
+       */
+      if (legacyText !== null && legacyText !== record.echo) {
+        const imported = legacyText.trim() === '[]' ? null : migrate(legacyText);
+        if (imported === null && legacyText.trim() !== '[]') throw new StoreUnavailable(UNREADABLE_LEGACY);
+        ctx.put({ id: QUEUE_ID, items: imported ?? '[]', echo: legacyText } satisfies QueueRecord);
+        return { items: imported ?? '[]', owner: ownerRow?.value ?? null };
+      }
+      return { items: record.items, owner: ownerRow?.value ?? null };
+    }
     /*
      * Nothing in the database: a fresh install, or the first run after the upgrade. Writing the
      * result inside this same transaction is what makes two tabs opening at once safe — the second
@@ -280,7 +310,7 @@ export async function readQueue(migrate: (legacy: string) => string | null): Pro
     const fromLegacy = legacyText === null ? null : migrate(legacyText);
     migrated = fromLegacy !== null;
     const items = fromLegacy ?? '[]';
-    ctx.put({ id: QUEUE_ID, items } satisfies QueueRecord);
+    ctx.put({ id: QUEUE_ID, items, echo: items === '[]' && legacyText === null ? '[]' : items } satisfies QueueRecord);
     ctx.put({ id: OWNER_ID, value: legacyOwner } satisfies OwnerRecord);
     return { items, owner: legacyOwner };
   });
@@ -343,7 +373,7 @@ export async function mutateQueue(
     if (!Array.isArray(outcome.rows)) throw new StoreUnavailable(SAVE_FAILED);
     const nextOwner = outcome.owner === undefined ? owner : outcome.owner;
     const serialized = JSON.stringify(outcome.rows);
-    ctx.put({ id: QUEUE_ID, items: serialized } satisfies QueueRecord);
+    ctx.put({ id: QUEUE_ID, items: serialized, echo: serialized } satisfies QueueRecord);
     ctx.put({ id: OWNER_ID, value: nextOwner } satisfies OwnerRecord);
     return { serialized, owner: nextOwner };
   }));
