@@ -35,6 +35,12 @@ jobs:
         run: npm ci
       - name: Typecheck all workspaces
         run: npm run typecheck
+      # Before the tests, not after: the delivery tests open `dashboard/dist` and `mobile/dist`,
+      # and a test that skips because the artifact was not built yet is a test that never ran on
+      # CI. The build takes about thirty seconds and it is what the office receives, so it is
+      # also the thing the tests should be pointed at.
+      - name: Build server + dashboard + engineer export
+        run: npm run build
       - name: API tests
         id: tests
         # Tee the TAP stream: node --test writes the failing assertion there, and the next step
@@ -56,8 +62,6 @@ jobs:
             test-summary.md
           if-no-files-found: ignore
           retention-days: 5
-      - name: Build server + dashboard
-        run: npm run build
       - name: Upload dashboard bundle
         uses: actions/upload-artifact@v4
         with:

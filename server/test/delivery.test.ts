@@ -23,6 +23,15 @@ const dashboard = `${root}dashboard/dist`;
 const engineer = `${root}mobile/dist`;
 
 const built = existsSync(`${dashboard}/index.html`) && existsSync(`${engineer}/index.html`);
+/*
+ * On CI the artifacts must exist: the workflow builds before it tests, so «not built» there is a
+ * broken pipeline, and a suite that quietly skipped the eleven tests that open what the office
+ * receives would report green while testing nothing. Locally the skip is right — a developer
+ * running `npm test` after a source edit should not have to build first.
+ */
+if (process.env.CI && !built) {
+  throw new Error('This run is on CI, where the build happens before the tests, but dashboard/dist or mobile/dist is missing. The delivery tests cannot be skipped there.');
+}
 
 test('the delivered artifacts exist', { skip: built ? false : 'run `npm run build` first — this is the check the build exists for' }, () => {
   assert.ok(existsSync(`${dashboard}/index.html`), 'dashboard/dist/index.html is missing');
