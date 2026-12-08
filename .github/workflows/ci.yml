@@ -157,12 +157,14 @@ jobs:
           npm run test:e2e 2>&1 | tee playwright.log
       # The browser check on the delivered artifacts.
       #
-      # `test:e2e` above drives the dashboard through Vite's development server. This runs the
-      # built bundle through `scripts/delivery-server.ts`, which mounts `dashboard/dist` and
-      # `mobile/dist` and nothing else — the same files the office receives. It is a separate
-      # step because it asks a separate question: not «does the product behave», which the suite
-      # above answers, but «does what we hand over open».
+      # `test:e2e` above drives the dashboard through Vite's development server. This builds the
+      # bundle, serves it through `scripts/delivery-server.ts` — which mounts `dashboard/dist` and
+      # `mobile/dist` and nothing else — and opens it. A separate step for a separate question:
+      # not «does the product behave», which the suite above answers, but «does what we hand over
+      # open». It builds its own artifact rather than reusing `dashboard-dist` from the earlier
+      # job, which is on another runner.
       - name: Delivered artifacts in a browser
+        if: always() && !cancelled()
         env:
           PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: ${{ steps.browser.outputs.path }}
         run: npm run test:delivery

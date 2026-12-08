@@ -16,10 +16,21 @@ import { expect, test } from '@playwright/test';
  * source, where a failure names the line. This one exists to catch what source tests cannot see:
  * a bundle that throws on parse, a chunk that 404s, a font that never loads, a white screen.
  */
+/*
+ * A strict opt-in, not a truthiness check.
+ *
+ * This spec runs only under `playwright.delivery.config.ts`, which sets both variables and points
+ * at `scripts/delivery-server.ts`. It must never run in the normal suite: that suite's `baseURL`
+ * is Vite, and a test written to prove «this is the built bundle» that loads `/@vite/client`
+ * instead fails on the code that is working. The earlier version keyed only on
+ * `DELIVERY_BASE_URL`, ran in the CI browser job, and reported exactly that — a red run naming a
+ * dev-only client, which is the correct diagnosis of a test pointed at the wrong server.
+ */
 const base = process.env.DELIVERY_BASE_URL;
-const skip = base ? false : 'set DELIVERY_BASE_URL to a server serving dashboard/dist';
+const inDeliveryRun = process.env.DELIVERY_RUN === '1' && Boolean(base);
+const skip = inDeliveryRun ? false : 'runs only under `npm run test:delivery` (DELIVERY_RUN=1)';
 
-test.use({ baseURL: base || undefined });
+test.use({ baseURL: inDeliveryRun ? base : undefined });
 
 /** Every request the page made that the server refused. A single 404 is a broken deploy. */
 function collectFailedRequests(page: import('@playwright/test').Page): string[] {

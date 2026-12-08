@@ -98,7 +98,7 @@ step('Opening the built dashboard in Chromium');
 const run = spawnSync(
   'npx',
   ['playwright', 'test', '--config', 'playwright.delivery.config.ts'],
-  { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32', encoding: 'utf8', env: { ...process.env, DELIVERY_BASE_URL: base } },
+  { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32', encoding: 'utf8', env: { ...process.env, DELIVERY_BASE_URL: base, DELIVERY_RUN: '1' } },
 );
 const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
 process.stdout.write(output);
