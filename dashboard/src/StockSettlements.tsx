@@ -150,16 +150,6 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     const id = returnId.current ?? crypto.randomUUID();
     returnId.current = id;
     try {
-      /*
-       * Clear the form before the request, not after it.
-       *
-       * The inline warning — «الكمية أكبر من المتاح» — is drawn from the quantity still in the box,
-       * so it stayed on screen for the whole round trip after a successful submit. The reader saw
-       * the green «اتسجل مرتجع…» and a red warning side by side, on a return that had just worked.
-       * Keeping the id means a retry after a lost response is still the same return, and clearing
-       * the quantities is what makes the warning go away at the moment the user acts.
-       */
-      setReturnQty(''); setSupplier(''); setReturnReason(''); setReturnProduct('');
       const result = await post<{ duplicate: boolean; remainingQty: number }>('/api/stock/supplier-returns', {
         id, warehouseId, productId: returnProduct, qty: value, supplier: supplier.trim(), reason: returnReason.trim(),
       });
@@ -167,18 +157,21 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         ? 'المرتجع ده كان مسجل قبل كده؛ الرصيد ما اتغيّرش تاني.'
         : `اتسجل مرتجع ${qtyText(value)} ${chosenReturn.unit} للمورد. المتبقي في المخزن ${qtyText(result.remainingQty)}.`);
       returnId.current = null;
+      /*
+       * Clear the form only once the server has accepted it.
+       *
+       * Clearing before the request looked tidier and was wrong: a refused return emptied the
+       * supplier, the reason, the quantity and the product, so the person who had just been told
+       * «الكمية أكبر من المتاح» had to retype four fields to act on that message. Also, because
+       * `setBusy(true)` disables the submit button in the same render, clearing early left the
+       * panel with an empty form and a button that could not be pressed until the response came.
+       *
+       * What the early clear was trying to fix — the red «الكمية أكبر من المتاح» sitting beside the
+       * green success line — is fixed where it belongs, in the warning's own condition.
+       */
+      setReturnQty(''); setSupplier(''); setReturnReason(''); setReturnProduct('');
       await load();
     } catch (e) {
-      /*
-       * The server's refusal replaces the form's own prediction instead of joining it.
-       *
-       * While the quantity is over the shelf the panel already says «الكمية أكبر من المتاح»; when
-       * the server refuses the same submit, that sentence is a second alert saying the same thing
-       * in different words. Two red boxes for one problem, stacked, is the screen looking panicked
-       * at the reader. Emptying the box lets the server's sentence — which names the real remaining
-       * balance — be the only one on screen.
-       */
-      setReturnQty('');
       setError(e instanceof Error ? e.message : 'تعذر تسجيل مرتجع المورد.');
     }
     finally { setBusy(false); }
@@ -242,7 +235,22 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
           <input required minLength={3} maxLength={500} value={returnReason} onChange={e => setReturnReason(e.target.value)} placeholder="مثال: بضاعة معيبة" />
         </label>
         <button className="btn primary sm" disabled={busy || !chosenReturn || !returnQty || !supplier.trim()}>{busy ? 'جارٍ الحفظ…' : 'تسجيل المرتجع'}</button>
-        {chosenReturn && Number.isFinite(parseQty(returnQty)) && parseQty(returnQty) > chosenReturn.qty! &&
+        {/*
+          The warning is the form's own prediction, and predictions stop being useful the moment the
+          server has answered. Both `!error` and `!message` are that rule: while an alert or a success
+          line is on screen, this one keeps quiet.
+
+          Without them the panel showed two red boxes for one problem — «الكمية المطلوبة أكبر من
+          الرصيد المتاح» from the server, «الكمية أكبر من المتاح (٣ كيس)» from the form, the same
+          fact twice in different words — and, on a submit the server happened to accept, the green
+          «اتسجل مرتجع…» with the red warning still underneath it.
+
+          The quantity is deliberately left in the box after a refusal: the person has just been told
+          the number is too big and needs to see which number that was. `!busy` is not enough on its
+          own for this — it goes false in the same commit that sets the error — so the real condition
+          is «nobody has answered yet».
+        */}
+        {!error && !message && chosenReturn && Number.isFinite(parseQty(returnQty)) && parseQty(returnQty) > chosenReturn.qty! &&
           <p className="error" role="alert">الكمية أكبر من المتاح ({qtyText(chosenReturn.qty!)} {chosenReturn.unit}).</p>}
       </form>
 
