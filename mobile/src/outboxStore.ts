@@ -293,7 +293,7 @@ function removeLegacy(key: string): void {
  * store, or `null` for content that must not be migrated — corrupt data stays where it is, for a
  * human, instead of being silently dropped.
  */
-export async function readQueue(migrate: (legacy: string) => string | null): Promise<QueueState> {
+export async function readQueue(migrate: (legacy: string) => string | null, retry = false): Promise<QueueState> {
   const legacyText = readLegacy(LEGACY_KEY);
   const legacyOwner = readLegacy(LEGACY_OWNER_KEY);
   let migrated = false;
@@ -393,8 +393,18 @@ export async function readQueue(migrate: (legacy: string) => string | null): Pro
    * migration leaves behind on purpose.
    */
   const view = readLegacy(LEGACY_KEY);
-  if (view !== null || state.items !== '[]') {
-    if (view !== state.items) writeLegacy(LEGACY_KEY, state.items);
+  if (view !== null && view !== state.items) {
+    /*
+     * The view changed while this read was in flight — and the change is *newer* than the rows.
+     *
+     * Writing `state.items` here would erase it. That is not hypothetical: the caller writes the
+     * key, a read that started a moment earlier finishes, and the repair puts back what the read
+     * saw at its start. A test that queues a report and reloads lost it that way. Import instead,
+     * once: the second pass sees the same text it just imported, agrees, and stops.
+     */
+    if (!retry) return readQueue(migrate, true);
+  } else if (view === null && state.items !== '[]') {
+    writeLegacy(LEGACY_KEY, state.items);
   }
   return state;
 }

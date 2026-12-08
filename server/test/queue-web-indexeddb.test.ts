@@ -319,3 +319,51 @@ test('a full store reports that the phone is full', async () => {
     resetForTests();
   }
 });
+
+/*
+ * A write that lands while a read is in flight is newer, and must not be overwritten.
+ *
+ * The repair added for a full store compares the view with what the database holds and writes the
+ * database's version back when they differ. A write to the view that arrives *during* the read is
+ * not a stale copy of the rows — it is the newest thing on the phone, and writing the read's
+ * snapshot over it erases it. The e2e test for a report that waits out the timeout does exactly
+ * this: it queues the report from the page while the app is loaded, then reloads. The report was
+ * dropped by a read that had started before the queue and finished after it.
+ */
+/*
+ * A write to the view that lands while a read is in flight must not be overwritten.
+ *
+ * The e2e test for a report that waits out the timeout queues the report from the loaded page and
+ * then reloads. The read that the reload started compared a view it had already fetched with the
+ * rows, found a difference, and wrote its older snapshot back — erasing the report.
+ *
+ * `readQueue` answers this by re-running the read once instead of repairing, so the second pass
+ * sees the text it is about to import.
+ *
+ * **Not covered here.** The interleaving cannot be forced against `fake-indexeddb` from outside: the
+ * view is read at two points, and by the time the second runs, a test's write has already been
+ * observed. Attempts to hold the gap open with `setImmediate` let the write land too early, and the
+ * test passed with the repair disabled. It is written and kept because it is the sequence the
+ * browser test performs, but it does not prove the fix — `e2e/zzzzzzzz-report-timeout.spec.ts` does.
+ * Saying so here is better than a green test that would pass either way.
+ */
+test('a view written while a read is in flight is imported, not overwritten', async () => {
+  const local = browser();
+  const queue = await freshQueue();
+  await queue.count();              // app loaded: the view exists and is empty
+  local.set('mandoub.outbox', '[]');
+
+  const pending = queue.snapshot('user-1');
+  for (let turn = 0; turn < 4; turn++) {
+    await new Promise(resolve => setImmediate(resolve));
+    local.set('mandoub.outbox', JSON.stringify([
+      { key: 'during-read', kind: 'report', payload: '{"id":"during-read"}', createdAt: 1, attempts: 0, rejected: false },
+    ]));
+    local.set('mandoub_outbox_owner', 'user-1');
+  }
+  await pending;
+
+  const after = await queue.snapshot('user-1');
+  assert.deepEqual(after.items.map(item => item.key), ['during-read'], 'the write that landed during the read was erased');
+  assert.equal(JSON.parse(local.get('mandoub.outbox') ?? '[]').length, 1, 'the view was overwritten with the read snapshot');
+});
