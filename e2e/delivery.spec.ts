@@ -1,0 +1,90 @@
+import { expect, test } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+/**
+ * The browser, on the files the office receives.
+ *
+ * Every other spec in this directory drives the dashboard through Vite's development server.
+ * That is the right tool for behaviour — Vite gives a fast rebuild and readable stack traces —
+ * and it is the wrong tool for the one question delivery asks: does the built bundle, served by
+ * the built server, open?
+ *
+ * This spec runs only when `DELIVERY_BASE_URL` names a server that is serving `dashboard/dist`
+ * (`scripts/delivery-server.ts`). Without it the spec skips, so the normal suite is unchanged;
+ * the delivery run sets the variable and gets a real page load of the real artifact.
+ *
+ * What it does not do is assert on business behaviour. Those tests exist and they run against
+ * source, where a failure names the line. This one exists to catch what source tests cannot see:
+ * a bundle that throws on parse, a chunk that 404s, a font that never loads, a white screen.
+ */
+const base = process.env.DELIVERY_BASE_URL;
+const skip = base ? false : 'set DELIVERY_BASE_URL to a server serving dashboard/dist';
+
+test.use({ baseURL: base || undefined });
+
+/** Every request the page made that the server refused. A single 404 is a broken deploy. */
+function collectFailedRequests(page: import('@playwright/test').Page): string[] {
+  const failed: string[] = [];
+  page.on('response', response => {
+    if (response.status() >= 400) failed.push(`${response.status()} ${response.url()}`);
+  });
+  return failed;
+}
+
+test('the built dashboard opens with no console error and no failed request', { skip }, async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('pageerror', error => errors.push(`uncaught: ${error.message}`));
+  const failed = collectFailedRequests(page);
+
+  await page.goto('/');
+
+  // A white screen is the failure this suite exists for: the shell is present and empty.
+  await expect(page.locator('#root')).toBeVisible();
+  await expect(page.locator('#root')).not.toBeEmpty();
+  // The sign-in screen is what an unauthenticated browser must reach. If the bundle threw, this
+  // button never appears and the page stays at whatever the shell rendered.
+  await expect(page.getByRole('button', { name: /دخول/ })).toBeVisible({ timeout: 20000 });
+
+  expect(errors, `the console reported: ${errors.join(' | ')}`).toEqual([]);
+  expect(failed, `the page requested files the server did not serve: ${failed.join(' | ')}`).toEqual([]);
+});
+
+test('the built dashboard renders Arabic, not empty boxes', { skip }, async ({ page }) => {
+  await page.goto('/');
+  await expect(page.locator('#root')).not.toBeEmpty();
+
+  /*
+   * The fonts are the reason the dashboard reads correctly in Arabic. A missing Naskh file does
+   * not throw — the browser silently falls back, and the office reports «the letters look wrong»
+   * a week later. `document.fonts.check` asks the browser what it actually resolved.
+   */
+  const loaded = await page.evaluate(async () => {
+    await document.fonts.ready;
+    return {
+      naskh: document.fonts.check('16px "Noto Naskh Arabic"'),
+      families: [...document.fonts].map(face => face.family),
+    };
+  });
+  expect(loaded.families.join(', '), 'no font was loaded at all').toMatch(/Naskh/i);
+  expect(loaded.naskh, `Noto Naskh Arabic did not resolve; loaded: ${loaded.families.join(', ')}`).toBe(true);
+});
+
+test('the served HTML is the built HTML, and it says so', { skip }, async ({ page }) => {
+  /*
+   * The page must be the bundle, not a dev server's module graph. Vite in dev serves `/src/main.tsx`
+   * and a client script; a build serves one hashed file under `/assets`. This asserts on the shape
+   * of the delivered HTML, so a run pointed at the wrong server fails instead of passing green
+   * while testing Vite.
+   */
+  const html = readFileSync(resolve(process.cwd(), 'dashboard/dist/index.html'), 'utf8');
+  const builtScript = html.match(/<script[^>]+src="([^"]+)"/)?.[1];
+  expect(builtScript, 'dashboard/dist/index.html has no script tag').toBeTruthy();
+  expect(builtScript).toMatch(/^\/assets\/.+-[A-Za-z0-9_-]{8}\.js$/);
+
+  await page.goto('/');
+  const scripts = await page.locator('script[src]').evaluateAll(nodes => nodes.map(node => node.getAttribute('src')));
+  expect(scripts).toContain(builtScript);
+  expect(scripts.some(src => src?.includes('/src/main')), 'the page is being served by Vite, not from the build').toBe(false);
+});

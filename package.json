@@ -27,7 +27,8 @@
     "build:aab": "node scripts/build-apk.mjs --aab",
     "keystore": "node scripts/create-keystore.mjs",
     "local": "node scripts/local.mjs",
-    "check:db": "node scripts/check-real-db.mjs"
+    "check:db": "node scripts/check-real-db.mjs",
+    "test:delivery": "node scripts/run-delivery-check.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
