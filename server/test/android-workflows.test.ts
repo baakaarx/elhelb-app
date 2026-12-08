@@ -158,6 +158,31 @@ test('no dispatch input defaults to the template domain', () => {
   }
 });
 
+test('a tag with no address ships source instead of failing the release', () => {
+  /*
+   * `v*` fires `release.yml` and `android-apk.yml` together, and both need an address that is
+   * baked into the app at build time. Before this, an unset `ELHELP_API_URL` ended the whole
+   * release at its first step: the tag produced no release at all — no source, no APK, and a red
+   * run whose message named a repository setting the person tagging cannot read.
+   *
+   * The behaviour that must not come back is «refuse the tag». A dispatch is different: somebody
+   * pressed the button for an APK, so an empty address has to stop it.
+   */
+  const apk = read('android-apk.yml');
+  assert.match(apk, /ON_TAG: \$\{\{ github\.event_name == 'push' \}\}/,
+    'android-apk.yml no longer tells a tag apart from a dispatch');
+  assert.match(apk, /push:\s*\n\s*tags: \['v\*'\]/, 'android-apk.yml should still run on tags');
+  assert.match(apk, /if: needs\.address\.outputs\.url != ''/,
+    'the apk job must not build without an address');
+  assert.match(apk, /echo "url=" >> "\$GITHUB_OUTPUT"/, 'a tag without an address should resolve to empty, not fail');
+
+  const release = read('release.yml');
+  assert.match(release, /if: needs\.address\.outputs\.url == ''/,
+    'release.yml has no source-only path, so an unset address leaves the tag with no release');
+  assert.match(release, /gh release create "\$\{GITHUB_REF_NAME\}"/,
+    'the source-only job should still create the release');
+});
+
 test('the signing plugin resolves mobile/ from its own location, not the caller cwd', () => {
   const plugin = readFileSync(`${root}/mobile/plugins/withReleaseSigning.js`, 'utf8');
   // `process.cwd()` is only mobile/ when the build started there. A plugin that silently stops
