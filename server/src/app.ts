@@ -7,6 +7,8 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { createServer } from 'node:http';
+import { IncidentLogger } from './incidents.js';
+import { createIncidentWatch } from './incidentWatch.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
 import { z } from 'zod';
@@ -272,6 +274,17 @@ export function createApp(overrides: Partial<Config> = {}) {
   }
   const app = express();
   const httpServer = createServer(app);
+  /*
+   * The incident log is created before any middleware, so everything that can refuse a request is
+   * already watched by the time the first one arrives. `config.incidentLogPath === null` turns it
+   * off entirely: the tests that assert on responses do not need a file, and a deployment may
+   * prefer journald.
+   */
+  const incidents = new IncidentLogger({
+    file: config.incidentLogPath ?? '',
+    enabled: config.incidentLogPath !== null,
+  });
+  const watch = createIncidentWatch(incidents);
   const originCheck = (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
     callback(null, !origin || config.allowedOrigins.includes(origin));
   };
@@ -302,6 +315,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     next();
   });
   app.use(cors({ origin: originCheck, exposedHeaders: ['X-Mandoub-Session-Expires-At', 'X-Mandoub-Session-Remaining-Ms'] }));
+  // Before every router: this is the only place that sees the status of a request that a router
+  // refused on its own, and the only one that sees a 404 from the catch-all at the end.
+  app.use(watch.middleware);
   // A receipt photo is a base64 data URL and cannot fit the ordinary 128 KB budget, so this one
   // route gets its own parser before the global one. It is still finite, and the router refuses a
   // string longer than its own cap with an Arabic sentence the engineer can act on.
@@ -3673,6 +3689,8 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (status === 413) { res.status(413).json({ error: 'حجم الطلب أكبر من المسموح.' }); return; }
       res.status(status).json({ error: 'الطلب غير صالح — راجع العنوان والبيانات.' }); return;
     }
+    // The one place a 500 is known to be a server fault rather than a refusal: keep the frames.
+    watch.recordError(_req, error, 500);
     console.error(error);
     res.status(500).json({ error: 'حدث خطأ في الخادم. حاول مرة أخرى.' });
   });
@@ -3707,5 +3725,5 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (httpServer.listening) await new Promise<void>(resolve => httpServer.close(() => resolve()));
     store.close();
   }
-  return { app, httpServer, io, store, config, close, overview };
+  return { app, httpServer, io, store, config, close, overview, incidents };
 }
