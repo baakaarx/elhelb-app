@@ -12,7 +12,7 @@ const engineerWeb = fileURLToPath(new URL('../../mobile/dist', import.meta.url))
 // The iPhone engineer client is a separate static export; / remains the manager dashboard.
 // The iPhone deployment guide points this web client at a distinct subdomain so localStorage
 // cannot share a manager session across the two user surfaces.
-mountEngineerWebClient(instance.app, engineerWeb);
+mountEngineerWebClient(instance.app, engineerWeb, instance.watch.recordError);
 
 if (existsSync(dashboard)) {
   instance.app.use(express.static(dashboard, { setHeaders(res, path) { if (path.endsWith('.html')) res.setHeader('Cache-Control', 'no-store'); } }));

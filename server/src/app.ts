@@ -382,7 +382,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     io.to('admins').emit('order',{id:orderId,sold:true});invalidateKpis();broadcast();
     const order=store.get('SELECT user_id AS userId FROM orders WHERE id=?',orderId);
     if(order?.userId) notifyUser(String(order.userId),'تم تسجيل فاتورة طلبك','المكتب سجل فاتورة لطلبية من طلبياتك. افتح التطبيق لمراجعة حالتها.',{type:'order_invoiced',orderId});
-  }));
+  }, watch.recordError));
   // Field collections: the engineer files, the office decides. Mounted with plain `auth` because
   // the engineer files his own; each route checks the role it needs.
   app.use('/api/field-collections', auth, createFieldCollectionsRouter(store));
@@ -3663,6 +3663,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     store, config, auth, adminOnly, repOnly, notifyUser,
     emitToAdmins: (event, payload) => { io.to('admins').emit(event, payload as never); },
     refreshCaches: () => { invalidateKpis(); broadcast(); },
+    recordError: watch.recordError,
   });
 
   // ---- Local Agent (بدون API خارجي) ----

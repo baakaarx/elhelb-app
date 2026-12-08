@@ -57,6 +57,33 @@ const DEFAULT_KEEP = 10;
  */
 const STACK_LIMIT = 4000;
 
+/**
+ * Control characters that have no business in a log line, removed before it is written.
+ *
+ * The path on a refused request is attacker-supplied, and JSON escapes the newline but not the
+ * escape character: a request to `/api/\u001b[2J` writes a line whose `path` carries a real ESC.
+ * `cat` prints it, and the operator's terminal runs it — clearing the screen, recolouring the
+ * summary, retitling the window, in the worst case moving the cursor over text already printed.
+ * That is a hostile file pretending to be a quiet one, which is the exact failure this log exists
+ * to prevent.
+ *
+ * Everything below 0x20 except the tab, plus DEL. Printable non-ASCII is untouched: the file is
+ * read by a person, and the Arabic messages are written by us, not by the caller.
+ */
+function printable(value: string): string {
+  return value.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '');
+}
+
+/** Every string field of an incident, cleaned. Numbers and shapes are left as they are. */
+function sanitize(incident: Incident): Incident {
+  const clean: Incident = { ...incident };
+  for (const key of ['ip', 'user', 'method', 'path', 'message', 'stack'] as const) {
+    const value = clean[key];
+    if (typeof value === 'string') clean[key] = printable(value);
+  }
+  return clean;
+}
+
 export class IncidentLogger {
   readonly file: string;
   readonly enabled: boolean;
@@ -104,7 +131,7 @@ export class IncidentLogger {
     try { this.rotateIfNeeded(); }
     catch { /* the file grows past its cap; recording continues */ }
     try {
-      appendFileSync(this.file, JSON.stringify(incident) + '\n', { mode: 0o640 });
+      appendFileSync(this.file, JSON.stringify(sanitize(incident)) + '\n', { mode: 0o640 });
     } catch (error) {
       if (!this.failed) {
         this.failed = true;
@@ -141,20 +168,31 @@ export class IncidentLogger {
     renameSync(this.file, `${this.file}.1`);
   }
 
-  /** What is on disk right now, newest first — shown by the summary script. */
+  /**
+   * What is on disk right now, newest first — used by a test to assert the rotation cap.
+   *
+   * Rotation numbers are compared as numbers: `.10` sorts before `.2` as text, and the file that
+   * gets dropped is the highest number, which is also the oldest.
+   */
   files(): Array<{ path: string; bytes: number }> {
-    const found: Array<{ path: string; bytes: number }> = [];
-    if (existsSync(this.file)) found.push({ path: this.file, bytes: statSync(this.file).size });
+    const found: Array<{ path: string; bytes: number; order: number }> = [];
+    if (existsSync(this.file)) found.push({ path: this.file, bytes: statSync(this.file).size, order: 0 });
+    const base = this.file.split('/').pop() ?? '';
     try {
-      for (const name of readdirSync(dirname(this.file)).sort()) {
-        if (!name.startsWith(`${this.file.split('/').pop()}.`)) continue;
+      for (const name of readdirSync(dirname(this.file))) {
+        if (name !== base && !name.startsWith(`${base}.`)) continue;
+        if (name === base) continue;               // already added above
         const path = join(dirname(this.file), name);
-        if (existsSync(path)) found.push({ path, bytes: statSync(path).size });
+        if (existsSync(path)) found.push({ path, bytes: statSync(path).size, order: Number(name.slice(base.length + 1)) || 0 });
       }
     } catch { /* the directory is gone; nothing to report */ }
-    return found;
+    return found.sort((a, b) => a.order - b.order).map(({ path, bytes }) => ({ path, bytes }));
   }
 
-  /** Removes one rotated file — used by the summary script's `--trim` option and by tests. */
+  /**
+   * Removes a file from the rotation. The deployment guide used to point at a `--trim` option on
+   * the summary script that was never written, so this is what exists: a caller that has a path
+   * from `files()` can drop it. Nothing in the server calls it — the log is deleted by hand.
+   */
   remove(path: string): void { if (existsSync(path)) unlinkSync(path); }
 }

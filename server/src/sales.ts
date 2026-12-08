@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { Request } from 'express';
 import { hasDecimalPrecision } from './decimal.js';
 import { foldSearch, searchColumn } from './search.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -150,7 +151,17 @@ const correctionBody=z.object({id,reason:z.string().trim().min(5).max(500),balan
 /** Office-only confirmed sales; a priced order is not itself a sale or a payment. */
 
 
-export function createSalesRouter(store: Store, timezone:string, onOrderSold:(orderId:string)=>void = ()=>{}) {
+/**
+ * A failure caught inside a route, written to the incident log.
+ *
+ * Three exports here — the period report and the invoice PDF — build a document and catch their own
+ * failure to answer 500. The global error handler never sees them, so `console.error` was the only
+ * trace: it reaches `journald`, which rotates itself in weeks, and not the file the operator reads.
+ * Optional so the existing tests and scripts that build this router do not have to supply it.
+ */
+export type RecordRouteError = (req: Request, error: unknown, status: number) => void;
+
+export function createSalesRouter(store: Store, timezone:string, onOrderSold:(orderId:string)=>void = ()=>{}, recordError: RecordRouteError = ()=>{}) {
   const router = Router();
   // Full office authorization is applied by the parent router. Every export is generated from
   // the same confirmed-sales calculation, and never returns a silently truncated report.
@@ -168,7 +179,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     }catch(error){
       const status=(error as {statusCode?:number}).statusCode;
       if(status===400||status===413){res.status(status).json({error:(error as Error).message});return;}
-      console.error('[sales period export]',error);res.status(500).json({error:'تعذر إنشاء تقرير المبيعات. حاول مرة أخرى.'});
+      recordError(req,error,500);console.error('[sales period export]',error);res.status(500).json({error:'تعذر إنشاء تقرير المبيعات. حاول مرة أخرى.'});
     }
   });
   const warehouseHasUpdatedAt = store.hasColumn('warehouses', 'updated_at');
@@ -652,7 +663,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       const bytes=await invoicePdf(current,timezone,Date.now());
       res.setHeader('Cache-Control','private, no-store');res.setHeader('Content-Type','application/pdf');
       res.setHeader('Content-Disposition',`attachment; filename="invoice-${current.record.invoiceNumber}.pdf"`);res.send(bytes);
-    }catch(error){console.error('[invoice pdf]',error);res.status(500).json({error:'تعذر إنشاء ملف الفاتورة. حاول مرة أخرى.'});}
+    }catch(error){recordError(req,error,500);console.error('[invoice pdf]',error);res.status(500).json({error:'تعذر إنشاء ملف الفاتورة. حاول مرة أخرى.'});}
   });
   router.get('/corrections/:type/:targetId',(req,res)=>{
     const type=String(req.params.type),targetId=String(req.params.targetId);

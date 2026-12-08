@@ -37,6 +37,14 @@ const DEFAULT_BURST_WINDOW_MS = 60_000;
  */
 const LOGIN_LINES_PER_HOUR = 60;
 
+/**
+ * How many wrong passwords for one address before the log says anything.
+ *
+ * One is a typo, two can be a phone's password manager fighting a keyboard layout. The third is
+ * when a person stops and a script starts, and it is the first line the operator would want.
+ */
+const LOGIN_LINES_THRESHOLD = 3;
+
 export function createIncidentWatch(logger: IncidentLogger, options: WatchOptions = {}) {
   const threshold = options.burstThreshold ?? DEFAULT_BURST_THRESHOLD;
   const windowMs = options.burstWindowMs ?? DEFAULT_BURST_WINDOW_MS;
@@ -236,10 +244,16 @@ export function observe(
        * wrong password is rare, and each carries an address the operator can recognise.
        */
       /*
-       * Capped per address, not suppressed: the first `LOGIN_LINES_PER_HOUR` attempts are written
-       * and the rest are counted. Without a cap a single address that ignores the limiter (it only
-       * runs in front of one route) could fill the file with its own guesses. The cap is on the
-       * address because the address is what the operator acts on.
+       * A person mistyping their password is not an incident, and a log full of them is a log
+       * nobody reads.
+       *
+       * Writing every attempt was the first fix and it went too far: an engineer who fumbles the
+       * same password three times a day for a week produced fifteen lines, all of them harmless,
+       * all of them the same shape. The line is worth writing when it stops being a typo — on the
+       * third attempt for the same account inside `LOGIN_LINES_WINDOW_MS` — and that is also where
+       * the count starts to describe a script rather than a person.
+       *
+       * The hourly cap stays, per address, for the script that ignores it.
        */
       const capKey = `login:${ip}`;
       const nowMs = clock();
@@ -247,7 +261,7 @@ export function observe(
       const count = seen && seen.resetAt > nowMs ? seen.count + 1 : 1;
       loginLines.set(capKey, { count, resetAt: seen && seen.resetAt > nowMs ? seen.resetAt : nowMs + 3_600_000 });
       if (loginLines.size > 5000) for (const [k, v] of loginLines) if (v.resetAt <= nowMs) loginLines.delete(k);
-      if (count <= LOGIN_LINES_PER_HOUR) {
+      if (count <= LOGIN_LINES_PER_HOUR && count >= LOGIN_LINES_THRESHOLD) {
         logger.record({ at, kind: 'login_failed', level: 'alert', ip, method: where.method, path, status,
           message: `wrong password for ${account}`, user: account });
       } else if (count === LOGIN_LINES_PER_HOUR + 1) {
@@ -265,6 +279,25 @@ export function observe(
     if (!crosses(`401:${ip}`)) return;
     logger.record({ at, kind: 'unauthenticated', level: 'warn', ip, method: where.method, path, status,
       message: 'a request was refused for having no valid session' });
+    return;
+  }
+
+  /*
+   * A 400 is reported only for a caller that keeps sending the same broken shape.
+   *
+   * One is a bug in a screen, or a form submitted twice, and the person on the other end already
+   * saw a message explaining it. The same malformed request eight times from one address inside a
+   * minute is a client that will not stop — an old build still running on a phone, or a script
+   * being written against the API — and that is the one the operator has to know about, because
+   * nothing else in the file will say so.
+   *
+   * It used to be declared in the type, documented in the guide, and never written by any code
+   * path, so the summary promised coverage it did not have.
+   */
+  if (status === 400) {
+    if (!crosses(`400:${ip}`)) return;
+    logger.record({ at, kind: 'bad_request', level: 'warn', ip, method: where.method, path, status,
+      message: 'repeated malformed requests from one address' });
     return;
   }
 

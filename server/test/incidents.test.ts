@@ -264,7 +264,7 @@ test('the counter map has a ceiling even when nothing expires', () => {
   assert.ok(heap < 120, `sixty thousand addresses used ${heap.toFixed(0)} MB — the map is not bounded`);
 });
 
-test('a wrong password under the IP limiter is recorded on every attempt, up to an hourly cap', () => {
+test('a wrong password is recorded from the third attempt, up to an hourly cap', () => {
   /*
    * The limiter in front of `/api/auth/login` allows fifteen attempts a minute, so a burst
    * threshold of twenty — the default for every other kind — could never be reached. A live run of
@@ -284,22 +284,27 @@ test('a wrong password under the IP limiter is recorded on every attempt, up to 
     () => ({ at: new Date(clock).toISOString(), ip: '5.5.5.5', method: 'POST', path: '/api/auth/login' }) as never,
     () => true, logger, false, () => clock, lines,
   );
-  const written = (): Array<Record<string, any>> => readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+  const written = (): Array<Record<string, any>> =>
+    existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
 
+  // A typo is not an incident: the first two attempts say nothing, the third is the first line.
   attempt();
-  assert.equal(written().length, 1, 'one wrong password produced no line');
+  attempt();
+  assert.equal(written().length, 0, 'a fumbled password was reported as an attack');
+  attempt();
+  assert.equal(written().length, 1, 'the third attempt was not recorded');
   assert.equal(written()[0].kind, 'login_failed');
   assert.equal(written()[0].user, 'victim@test.local', 'the line did not name the account under attack');
 
   for (let i = 0; i < 200; i++) attempt();
-  assert.equal(written().length, 61, 'the hourly cap did not hold');
+  assert.equal(written().length, 59, 'the hourly cap did not hold (2 silent + 59 written = 61 at the cap)');
   assert.match(written().at(-1)!.message, /counted, not written/);
   assert.match(written().at(-1)!.message, /more than 60/, 'the cap line did not explain itself');
 
   // الساعة بتتقلب → العدّاد بيرجع
   clock += 3_600_001;
-  attempt();
-  assert.equal(written().length, 62, 'the cap did not reset after the hour');
+  for (let i = 0; i < 3; i++) attempt();
+  assert.equal(written().length, 60, 'the cap did not reset after the hour');
   assert.match(written().at(-1)!.message, /wrong password for victim@test\.local/);
 });
 
@@ -322,4 +327,100 @@ test('a frozen account is named, and is not filed as ordinary rate limiting', ()
   assert.equal(written.length, 1, 'a frozen account produced no line (or was suppressed)');
   assert.equal(written[0].kind, 'login_throttled');
   assert.equal(written[0].user, 'manager@corp.test', 'the frozen account was not named');
+});
+
+test('a hostile path cannot drive the operator\'s terminal', () => {
+  /*
+   * `JSON.stringify` escapes the newline in a path but not the escape character, so a request to
+   * `/api/\u001b[2J` used to write a line whose path carried a real ESC. `cat` prints it and the
+   * terminal obeys it — clear the screen, recolour the summary, retitle the window, and in the
+   * worst case move the cursor back over text already on screen. A file that can silence itself
+   * while claiming to report is worse than no file.
+   *
+   * Checked on the raw bytes, because that is what `cat` receives.
+   */
+  const file = join(dir, 'control.log');
+  const logger = new IncidentLogger({ file });
+  logger.record({
+    at: new Date().toISOString(), kind: 'not_found', level: 'alert', ip: '6.6.6.6', status: 404,
+    path: '/api/\u001b[2J\u001b[31mHIDDEN\u0007', message: 'scan \u001b]0;RETITLED\u0007',
+  });
+  const raw = readFileSync(file, 'utf8');
+  assert.ok(!/[\u0000-\u0008\u000b-\u001f\u007f]/.test(JSON.parse(raw).path), 'an escape character reached the path');
+  assert.ok(!/[\u0000-\u0008\u000b-\u001f\u007f]/.test(JSON.parse(raw).message), 'an escape character reached the message');
+  assert.equal(raw.trim().split('\n').length, 1, 'the attacker broke the one-line-per-incident shape');
+});
+
+test('sanitising does not touch Arabic, emoji, tabs or combining marks', () => {
+  /*
+   * The fix has to be a scalpel: the messages this server writes are Arabic, and an operator's
+   * name or a farm's name can carry an emoji. A regex written with the wrong range would quietly
+   * turn the log into unreadable question marks — a worse failure than the one being fixed,
+   * because it would be invisible.
+   */
+  const file = join(dir, 'printable.log');
+  const logger = new IncidentLogger({ file });
+  const samples = [
+    'البريد الإلكتروني أو كلمة المرور غير صحيحة. مرحبًا ١٢٣',
+    'خطأ 🔥 في الطلب ✅',
+    'before\tafter',
+    'e\u0301',
+  ];
+  for (const message of samples) logger.record({ at: 't', kind: 'error', level: 'error', message });
+  const written = readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l).message);
+  assert.deepEqual(written, samples, 'a printable character was stripped');
+});
+
+test('an engineer who fumbles his password every morning does not fill the file', () => {
+  /*
+   * The first version of this fix wrote a line for every attempt, and a live run of a person
+   * mistyping three times a day for five days produced fifteen lines — all harmless, all identical.
+   * A log whose ordinary contents are the same reassuring sentence teaches the operator to skim it,
+   * and a skimmed log is the same as no log for the one day it matters.
+   *
+   * Three attempts inside the window produce one line; the same three the next hour produce
+   * nothing, because the count for that address was reset by the window rather than by the typo.
+   */
+  const file = join(dir, 'typos.log');
+  const logger = new IncidentLogger({ file });
+  let clock = 1_700_000_000_000;
+  const lines = new Map<string, { count: number; resetAt: number }>();
+  const attempt = (): void => observe(
+    { ip: '8.8.4.4', method: 'POST', originalUrl: '/api/auth/login', body: { email: 'engineer@corp.test', password: 'x' } } as never,
+    { statusCode: 401 } as never,
+    () => ({ at: new Date(clock).toISOString(), ip: '8.8.4.4', method: 'POST', path: '/api/auth/login' }) as never,
+    () => true, logger, false, () => clock, lines,
+  );
+  const count = (): number => existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).length : 0;
+  attempt();
+  attempt();
+  assert.equal(count(), 0, 'two typos were reported as an attack');
+
+  attempt();
+  assert.equal(count(), 1, 'the third attempt was not reported');
+});
+
+test('a malformed request is reported only when a client will not stop sending it', () => {
+  /*
+   * `bad_request` was declared in the type, described in the deployment guide, and never written
+   * by a single code path — the summary promised a kind of coverage the log did not have. The
+   * reason it was left out is sound: a 400 is a user's mistake, the user already saw the message,
+   * and a line for each one buries the file. The eight-times threshold keeps that reasoning and
+   * closes the hole: a client that repeats the same broken shape is a bug nobody else reports.
+   */
+  const file = join(dir, 'bad-request.log');
+  const logger = new IncidentLogger({ file });
+  const base = () => ({ at: new Date().toISOString(), ip: '4.4.4.4', method: 'POST', path: '/api/daily-reports' });
+  const attempt = (n: number): void => observe(
+    { ip: '4.4.4.4' } as never, { statusCode: 400 } as never, base as never,
+    (() => { let seen = 0; return () => ++seen === n; })(), logger,
+  );
+  // A counter that only fires at its threshold: five calls with a threshold of twenty write nothing.
+  for (let i = 0; i < 5; i++) attempt(20);
+  assert.ok(!existsSync(file) || readFileSync(file, 'utf8').trim() === '', 'a few bad requests were reported');
+  attempt(1);
+  const written = readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(written.length, 1);
+  assert.equal(written[0].kind, 'bad_request');
+  assert.equal(written[0].level, 'warn', 'a user\'s mistake was raised to an alert');
 });

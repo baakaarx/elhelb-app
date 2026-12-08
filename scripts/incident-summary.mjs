@@ -14,7 +14,7 @@
  * It reads the rotated files too (`elhelp.log.1`, `.2`, …) so a burst that straddles a rotation
  * is not counted twice or missed.
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, statSync, createReadStream } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 const args = process.argv.slice(2);
@@ -65,28 +65,69 @@ if (!existsSync(file) && allFiles().length === 0) {
   process.exit(0);
 }
 
-const incidents = [];
 /*
- * Counted, not just dropped: an operator asking for the last day on a log whose newest line is a
- * month old needs to be told the file has nothing recent, not that nothing ever happened. Without
- * this number the two read the same on screen.
+ * Counted while reading, never collected.
+ *
+ * The first version pushed every matching row into an array and reduced it afterwards. On a log
+ * that had grown to its 110 MB cap that was wasteful; on a directory of eleven rotated files —
+ * which is what the rotation produces when a file passes the cap during a busy month — it was
+ * 2 GB of strings and lines, and node died with `JavaScript heap out of memory`. The operator
+ * running the one command they were told to run got a stack trace instead of a summary.
+ *
+ * Everything the output needs is a counter or a small fixed-size tail, so the memory the script
+ * uses no longer depends on how much it is asked to read. A line at a time from a stream, and
+ * five last errors.
  */
+const byKind = new Map();
+const byIp = new Map();
+const lastErrors = [];
+const MAX_TRACKED_ADDRESSES = 20_000;
+let total = 0;
 let outsideWindow = 0;
 let newest = 0;
-for (const path of allFiles()) {
-  let text = '';
-  try { text = readFileSync(path, 'utf8'); } catch { continue; }
-  for (const line of text.split('\n')) {
-    if (!line.trim()) continue;
-    try {
-      const row = JSON.parse(line);
-      const at = Date.parse(row.at);
-      if (!Number.isFinite(at)) continue;
-      if (at > newest) newest = at;
-      if (at >= since) incidents.push(row); else outsideWindow++;
-    } catch { /* a half-written last line after a crash is expected; skip it */ }
+
+function absorb(line) {
+  if (!line) return;
+  let row;
+  try { row = JSON.parse(line); } catch { return; /* a half-written last line after a crash */ }
+  const at = Date.parse(row.at);
+  if (!Number.isFinite(at)) return;
+  if (at > newest) newest = at;
+  if (at < since) { outsideWindow++; return; }
+  total++;
+  byKind.set(row.kind, (byKind.get(row.kind) ?? 0) + 1);
+  if (row.ip) {
+    /*
+     * A ceiling on the address map, because an attacker controls how many addresses appear. Past it
+     * the counts stop being exact and the output says so, rather than the script dying on the file
+     * that records the attack.
+     */
+    if (byIp.has(row.ip) || byIp.size < MAX_TRACKED_ADDRESSES) byIp.set(row.ip, (byIp.get(row.ip) ?? 0) + 1);
+  }
+  if (row.kind === 'error') {
+    lastErrors.push({ at: row.at, message: row.message, path: row.path, status: row.status });
+    if (lastErrors.length > 5) lastErrors.shift();
   }
 }
+
+/** One file, one line at a time. */
+async function readFile(path) {
+  let buffer = '';
+  const stream = createReadStream(path, { encoding: 'utf8', highWaterMark: 1 << 20 });
+  try {
+    for await (const chunk of stream) {
+      buffer += chunk;
+      let cut;
+      while ((cut = buffer.indexOf('\n')) >= 0) {
+        absorb(buffer.slice(0, cut));
+        buffer = buffer.slice(cut + 1);
+      }
+    }
+    absorb(buffer);            // the last line, which has no trailing newline if the file was torn
+  } catch { /* the file was removed under us; whatever was read still counts */ }
+}
+
+for (const path of allFiles()) await readFile(path);
 
 const LABELS = {
   error: 'أخطاء في السيرفر',
@@ -99,25 +140,16 @@ const LABELS = {
   bad_request: 'طلبات ببيانات غلط',
 };
 
-const byKind = new Map();
-const byIp = new Map();
-for (const row of incidents) {
-  byKind.set(row.kind, (byKind.get(row.kind) ?? 0) + 1);
-  if (row.ip) byIp.set(row.ip, (byIp.get(row.ip) ?? 0) + 1);
-}
-
 const summary = {
   file,
   since: new Date(since).toISOString(),
   until: new Date().toISOString(),
-  total: incidents.length,
+  total,
   outsideWindow,
   newest: newest ? new Date(newest).toISOString() : null,
   kinds: [...byKind.entries()].map(([kind, count]) => ({ kind, label: LABELS[kind] ?? kind, count })).sort((a, b) => b.count - a.count),
   addresses: [...byIp.entries()].map(([ip, count]) => ({ ip, count })).sort((a, b) => b.count - a.count).slice(0, 10),
-  errors: incidents.filter(row => row.kind === 'error').slice(-5).map(row => ({
-    at: row.at, message: row.message, path: row.path, status: row.status,
-  })),
+  errors: lastErrors,
 };
 
 if (asJson) { console.log(JSON.stringify(summary, null, 2)); process.exit(0); }
@@ -133,7 +165,7 @@ const sinceLabel = new Date(since).toISOString().slice(0, 16).replace('T', ' ');
 const newestLabel = summary.newest ? new Date(summary.newest).toISOString().slice(0, 16).replace('T', ' ') : null;
 console.log(`من ${sinceLabel} لحد ${newestLabel && newestLabel < sinceLabel ? `آخر حادثة مسجلة (${newestLabel})` : 'دلوقتي'}`);
 console.log('');
-if (incidents.length === 0) {
+if (total === 0) {
   /*
    * «مفيش حادثة» and «مفيش حاجة في الفترة دي» are different sentences and only one of them is
    * true here. An operator who ran `--since 24h` on a log whose newest line is three weeks old
@@ -146,7 +178,7 @@ if (incidents.length === 0) {
     : '✅ مفيش أي حادثة في الفترة دي — والملف نفسه مفيهوش حاجة أقدم.');
   process.exit(0);
 }
-console.log(`الإجمالي: ${num(incidents.length)} حادثة`);
+console.log(`الإجمالي: ${num(total)} حادثة`);
 console.log('');
 for (const { kind, label, count } of summary.kinds) {
   console.log(`  ${String(count).padStart(6)}  ${label}`);

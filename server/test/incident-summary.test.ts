@@ -87,3 +87,28 @@ test('the header does not claim «until now» when the file stops earlier', () =
   const output = execFileSync('node', [script, '--file', stale, '--since', '24h'], { encoding: 'utf8' });
   assert.match(output, /آخر حادثة مسجلة/, 'the header said «until now» about a log that stops weeks ago');
 });
+
+test('the summary survives a log far larger than the rotation cap', () => {
+  /*
+   * The rotation caps the live file at 110 MB, but a busy month can leave eleven files near the
+   * cap — and an operator who deleted the rotation by hand, or copied a directory down, can point
+   * this at anything. The first implementation collected every matching row into an array and then
+   * reduced it; at 2 GB of log it died with `JavaScript heap out of memory`, which is a stack trace
+   * instead of the summary the operator was told to run.
+   *
+   * Memory is now independent of input size: counters, a five-entry tail, and a capped address
+   * map. The assertion is on the heap, run against a heap small enough that the old code cannot
+   * pass it.
+   */
+  const big = join(dir, 'big.log');
+  const line = JSON.stringify({
+    at: new Date().toISOString(), kind: 'not_found', level: 'alert', ip: '10.0.0.1',
+    method: 'GET', path: '/api/x', status: 404, message: 'm',
+  });
+  writeFileSync(big, (line + '\n').repeat(400_000));           // ~50 MB, far past any heap the test caps
+  const output = execFileSync('node', ['--max-old-space-size=96', script, '--file', big, '--since', '24h'], {
+    encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  });
+  assert.match(output, /الإجمالي: ٤٠٠٬٠٠٠ حادثة/, 'the count is wrong at scale');
+  assert.match(output, /بحث عن مسارات مش موجودة/);
+});
