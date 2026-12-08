@@ -57,16 +57,28 @@ test('the built dashboard renders Arabic, not empty boxes', { skip }, async ({ p
    * The fonts are the reason the dashboard reads correctly in Arabic. A missing Naskh file does
    * not throw — the browser silently falls back, and the office reports «the letters look wrong»
    * a week later. `document.fonts.check` asks the browser what it actually resolved.
+   *
+   * The family is `Elhelb Naskh`, which is the name the stylesheet's `@font-face` declares — not
+   * `Noto Naskh Arabic`, the font file's own name and only the second entry in the fallback list.
+   * Asking for the second name would pass against a system font on a developer's machine and
+   * fail on a clean runner, which says nothing about the build.
    */
   const loaded = await page.evaluate(async () => {
     await document.fonts.ready;
     return {
-      naskh: document.fonts.check('16px "Noto Naskh Arabic"'),
-      families: [...document.fonts].map(face => face.family),
+      naskh: document.fonts.check('16px "Elhelb Naskh"'),
+      // `status` is `loaded` only for the faces the page actually fetched; a declared-but-unused
+      // face is `unloaded`, and counting those would pass on a stylesheet that 404s.
+      families: [...document.fonts].filter(face => face.status === 'loaded').map(face => `${face.family} ${face.weight}`),
     };
   });
-  expect(loaded.families.join(', '), 'no font was loaded at all').toMatch(/Naskh/i);
-  expect(loaded.naskh, `Noto Naskh Arabic did not resolve; loaded: ${loaded.families.join(', ')}`).toBe(true);
+  expect(loaded.families.join(', '), 'no font was loaded at all').toMatch(/Elhelb Naskh/i);
+  expect(loaded.naskh, `Elhelb Naskh did not resolve; loaded: ${loaded.families.join(', ')}`).toBe(true);
+
+  // Both weights the dashboard sets for headings and body must be present in the build.
+  const faces = loaded.families.join(' ');
+  expect(faces, `the 400 weight is missing; loaded: ${faces}`).toMatch(/Elhelb Naskh 400/);
+  expect(faces, `the 700 weight is missing; loaded: ${faces}`).toMatch(/Elhelb Naskh 700/);
 });
 
 test('the served HTML is the built HTML, and it says so', { skip }, async ({ page }) => {
