@@ -65,8 +65,24 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
   const [supplier, setSupplier] = useState('');
   const [returnReason, setReturnReason] = useState('');
   const [busy, setBusy] = useState(false);
+  /*
+   * One result pair per form, not one for the panel.
+   *
+   * These were shared, and the panel draws them above both forms — so a stocktake that failed
+   * captioned the supplier-return form with «تعذر تسجيل الجرد», and a return that succeeded put
+   * «اتسجل مرتجع…» over the stocktake form. Worse, the return form's own warning was suppressed by
+   * a stocktake's result (its condition reads the shared `error`/`message`), which is two
+   * independent forms wired together through one piece of state.
+   *
+   * `busy` stays shared on purpose: it is the panel's one guard against two writes at the same
+   * moment, and both forms write to the same shelf.
+   */
+  /* A failure to load the panel's own data. About the panel, not about either form. */
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const [countError, setCountError] = useState('');
+  const [countMessage, setCountMessage] = useState('');
+  const [returnError, setReturnError] = useState('');
+  const [returnMessage, setReturnMessage] = useState('');
   // A request id per form, kept until a definite answer: a reload or a double click must be the
   // same operation, not two corrections of the same shelf.
   const countId = useRef<string | null>(null);
@@ -115,7 +131,7 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     event.preventDefault();
     const value = parseQty(counted);
     if (!chosenCount || !Number.isFinite(value)) return;
-    setBusy(true); setError(''); setMessage('');
+    setBusy(true); setCountError(''); setCountMessage('');
     const id = countId.current ?? crypto.randomUUID();
     countId.current = id;
     try {
@@ -123,7 +139,7 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         id, warehouseId, productId: countProduct, countedQty: value, reason: countReason.trim(),
       });
       const { bookQty, countedQty, diffQty } = result.stocktake;
-      setMessage(result.duplicate
+      setCountMessage(result.duplicate
         ? `الجرد ده كان مسجل قبل كده: الدفتري ${qtyText(bookQty)} والفارق ${diffText(diffQty)}.`
         : diffQty === 0
           ? `الجرد مطابق للدفتري (${qtyText(countedQty)} ${chosenCount.unit}). مفيش حركة اتسجلت.`
@@ -131,7 +147,7 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
       countId.current = null;
       setCounted(''); setCountReason(''); setCountProduct('');
       await load();
-    } catch (e) { setError(e instanceof Error ? e.message : 'تعذر تسجيل الجرد.'); }
+    } catch (e) { setCountError(e instanceof Error ? e.message : 'تعذر تسجيل الجرد.'); }
     finally { setBusy(false); }
   }
 
@@ -146,14 +162,14 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     event.preventDefault();
     const value = parseQty(returnQty);
     if (!chosenReturn || !Number.isFinite(value) || value <= 0) return;
-    setBusy(true); setError(''); setMessage('');
+    setBusy(true); setReturnError(''); setReturnMessage('');
     const id = returnId.current ?? crypto.randomUUID();
     returnId.current = id;
     try {
       const result = await post<{ duplicate: boolean; remainingQty: number }>('/api/stock/supplier-returns', {
         id, warehouseId, productId: returnProduct, qty: value, supplier: supplier.trim(), reason: returnReason.trim(),
       });
-      setMessage(result.duplicate
+      setReturnMessage(result.duplicate
         ? 'المرتجع ده كان مسجل قبل كده؛ الرصيد ما اتغيّرش تاني.'
         : `اتسجل مرتجع ${qtyText(value)} ${chosenReturn.unit} للمورد. المتبقي في المخزن ${qtyText(result.remainingQty)}.`);
       returnId.current = null;
@@ -167,12 +183,14 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
        * panel with an empty form and a button that could not be pressed until the response came.
        *
        * What the early clear was trying to fix — the red «الكمية أكبر من المتاح» sitting beside the
-       * green success line — is fixed where it belongs, in the warning's own condition.
+       * green success line — was never a clearing problem at all: the success line was the shared
+       * one, and it belonged to either form. Each form now reports only its own result, so the
+       * warning has nothing to collide with.
        */
       setReturnQty(''); setSupplier(''); setReturnReason(''); setReturnProduct('');
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'تعذر تسجيل مرتجع المورد.');
+      setReturnError(e instanceof Error ? e.message : 'تعذر تسجيل مرتجع المورد.');
     }
     finally { setBusy(false); }
   }
@@ -187,8 +205,8 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
   return <section className="panel" aria-label="الجرد والتسويات ومرتجع المورد">
     <h3>الجرد والتسويات ومرتجع المورد</h3>
     <p className="muted small">الجرد بيسجّل الكمية الفعلية اللي عدّيتها جانب الكمية الدفترية، والفرق بس هو اللي بيتحرك. «إرجاع لمورد» بيسحب بضاعة من المخزن ويرجّعها للمورد — ده غير مرتجع العميل اللي بيرجّع بضاعة للمخزن.</p>
+    {/* Only a failure to *load* belongs here: it is about the panel, not about either form. */}
     {error && <p className="error" role="alert">{error}</p>}
-    {message && <p className="ok-text" role="status">{message}</p>}
     <label className="field inline"><span>المخزن</span>
       <select value={warehouseId} onChange={e => { setWarehouseId(e.target.value); setCountProduct(''); setReturnProduct(''); }}>
         <option value="">اختار مخزن</option>
@@ -200,6 +218,9 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
 
     {warehouseId && stock !== null && !current?.damaged && <>
       <form className="work-form" role="form" onSubmit={submitCount} aria-label="جرد صنف">
+        {/* The stocktake's own outcome, in the stocktake's own form. */}
+        {countError && <p className="error" role="alert">{countError}</p>}
+        {countMessage && <p className="ok-text" role="status">{countMessage}</p>}
         <h4>جرد صنف</h4>
         <label className="field inline"><span>الصنف</span>
           <select required value={countProduct} onChange={e => { setCountProduct(e.target.value); setCounted(''); }}>
@@ -218,6 +239,9 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
       </form>
 
       <form className="work-form" role="form" onSubmit={submitSupplierReturn} aria-label="مرتجع مورد">
+        {/* The return's own outcome, in the return's own form. */}
+        {returnError && <p className="error" role="alert">{returnError}</p>}
+        {returnMessage && <p className="ok-text" role="status">{returnMessage}</p>}
         <h4>مرتجع مورد</h4>
         <label className="field inline"><span>الصنف</span>
           <select required value={returnProduct} onChange={e => setReturnProduct(e.target.value)}>
@@ -236,21 +260,19 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         </label>
         <button className="btn primary sm" disabled={busy || !chosenReturn || !returnQty || !supplier.trim()}>{busy ? 'جارٍ الحفظ…' : 'تسجيل المرتجع'}</button>
         {/*
-          The warning is the form's own prediction, and predictions stop being useful the moment the
-          server has answered. Both `!error` and `!message` are that rule: while an alert or a success
-          line is on screen, this one keeps quiet.
+          The warning is about a number the user is still typing, so it goes quiet once the return
+          form has an outcome of its own to report: while `returnError` or `returnMessage` is on
+          screen, this one keeps quiet.
 
-          Without them the panel showed two red boxes for one problem — «الكمية المطلوبة أكبر من
-          الرصيد المتاح» from the server, «الكمية أكبر من المتاح (٣ كيس)» from the form, the same
-          fact twice in different words — and, on a submit the server happened to accept, the green
-          «اتسجل مرتجع…» with the red warning still underneath it.
+          `!busy` is not enough — it goes false in the same commit that sets the error, so the
+          warning came straight back beside the refusal. And the condition reads `returnError`, not
+          the panel's `error`: the panel's belonged to both forms, so a failed stocktake silenced a
+          warning about a return.
 
           The quantity is deliberately left in the box after a refusal: the person has just been told
-          the number is too big and needs to see which number that was. `!busy` is not enough on its
-          own for this — it goes false in the same commit that sets the error — so the real condition
-          is «nobody has answered yet».
+          the number is too big and needs to see which number that was.
         */}
-        {!error && !message && chosenReturn && Number.isFinite(parseQty(returnQty)) && parseQty(returnQty) > chosenReturn.qty! &&
+        {!returnError && !returnMessage && chosenReturn && Number.isFinite(parseQty(returnQty)) && parseQty(returnQty) > chosenReturn.qty! &&
           <p className="error" role="alert">الكمية أكبر من المتاح ({qtyText(chosenReturn.qty!)} {chosenReturn.unit}).</p>}
       </form>
 

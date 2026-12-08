@@ -54,7 +54,10 @@ test('الجرد بيساوي الدفتري بالفعلي، والفرق بس 
   // The form tells the operator the difference before it is saved.
   await expect(countForm).toContainText('ناقص ١٫٥');
   await countForm.getByRole('button', { name: 'تسجيل الجرد' }).click();
-  await expect(panel.getByRole('status')).toContainText('الفِعلي ٨٫٥');
+  // Addressed through the form that owns it. The panel holds two forms and each now reports its
+  // own result, so `panel.getByRole(...)` would match whichever happened to be there — strict mode
+  // would pass on one and silently assert the other the day both are present.
+  await expect(countForm.getByRole('status')).toContainText('الفِعلي ٨٫٥');
   expect(await stockOf()).toBe(8.5);
 
   // The settlement log shows both numbers and the reason, not just the new balance.
@@ -92,7 +95,7 @@ test('مرتجع المورد بياخد من المخزن وبيوقف عند �
   await form.getByRole('textbox', { name: 'كمية المرتجع' }).fill('2');
   await form.getByRole('textbox', { name: 'السبب' }).fill('بضاعة معيبة');
   await form.getByRole('button', { name: 'تسجيل المرتجع' }).click();
-  await expect(panel.getByRole('status')).toContainText('المتبقي في المخزن ٣');
+  await expect(form.getByRole('status')).toContainText('المتبقي في المخزن ٣');
   expect(await stockOf()).toBe(3);
 
   // More than the shelf holds is refused, and the message says so instead of a silent failure.
@@ -101,6 +104,9 @@ test('مرتجع المورد بياخد من المخزن وبيوقف عند �
   await form.getByRole('textbox', { name: 'كمية المرتجع' }).fill('50');
   await form.getByRole('textbox', { name: 'السبب' }).fill('بضاعة معيبة');
   await form.getByRole('button', { name: 'تسجيل المرتجع' }).click();
-  await expect(panel.getByRole('alert')).toContainText('أكبر من الرصيد');
+  // One alert, and it is this form's: the quantity is still in the box so the form's own warning
+  // is suppressed by its own error — not by a shared one that a stocktake could also have set.
+  await expect(form.getByRole('alert')).toContainText('أكبر من الرصيد');
+  await expect(panel.getByRole('alert')).toHaveCount(1);
   expect(await stockOf()).toBe(3);
 });
