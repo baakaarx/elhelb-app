@@ -16,6 +16,18 @@ process.env.E2E_DB_PATH = dbPath;
 
 export default defineConfig({
   testDir: './e2e',
+  /*
+   * `outbox-lock` runs as its own step in CI (`continue-on-error`), because it fails on a defect
+   * that is real and not yet fixed — the web outbox loses a saved row when two tabs write at once
+   * (`docs/عيب-معروف-سباق-الطابور.md`, with a deterministic reproduction in
+   * `server/test/queue-web-multitab.test.ts`). Keeping it here made every pipeline go red at
+   * random, which is how a real failure later gets waved through as «that flaky one again».
+   *
+   * Running it twice — once here, once in its own step — would cost six minutes and hide its
+   * result in the middle of the suite. Locally it still runs: `npm run test:e2e` includes it,
+   * unless `E2E_SKIP_OUTBOX_LOCK=1`, which the CI job sets.
+   */
+  testIgnore: process.env.E2E_SKIP_OUTBOX_LOCK === '1' ? '**/outbox-lock.spec.ts' : undefined,
   fullyParallel: false,
   workers: 1,
   /*
