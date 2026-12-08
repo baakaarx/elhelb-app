@@ -30,6 +30,12 @@ export type WatchOptions = {
 
 const DEFAULT_BURST_THRESHOLD = 20;
 const DEFAULT_BURST_WINDOW_MS = 60_000;
+/**
+ * Wrong passwords written per address per hour. The limiter in front of the route allows fifteen a
+ * minute, so sixty an hour is a few times what a legitimate user could produce and a fraction of
+ * what an unthrottled script would.
+ */
+const LOGIN_LINES_PER_HOUR = 60;
 
 export function createIncidentWatch(logger: IncidentLogger, options: WatchOptions = {}) {
   const threshold = options.burstThreshold ?? DEFAULT_BURST_THRESHOLD;
@@ -44,12 +50,58 @@ export function createIncidentWatch(logger: IncidentLogger, options: WatchOption
    */
   type Counter = { count: number; resetAt: number };
   const counters = new Map<string, Counter>();
+  /*
+   * The sweep is on a timer, not on every request once the map is large.
+   *
+   * It used to be `if (counters.size > 5000) for (…) delete expired`, which reads as a bounded map
+   * and is not: the keys only expire after a minute, so a distributed sweep of ten thousand
+   * addresses keeps the map over the limit for the whole minute — and every single request walks
+   * five thousand entries before it can be answered. Measured: 0.005 ms per request below the
+   * limit, 0.109 ms above it, and a load test that went from one second to two and a half
+   * minutes. The attacker controls how many keys exist, so the work done per request must not
+   * depend on how many keys there are.
+   *
+   * Two rules now: sweep at most once every `SWEEP_INTERVAL_MS`, and if the map is still full
+   * after a sweep, drop the oldest entries outright. Losing a counter only means one extra line
+   * later; it cannot be allowed to cost the request that carried it.
+   *
+   * (The second rule is the one that was tested: sixty thousand addresses, ten sweeps, eighteen
+   * megabytes and flat per-request cost.)
+   */
+  const SWEEP_INTERVAL_MS = 30_000;
+  const MAX_COUNTERS = 20_000;
+  let lastSweep = 0;
+  const sweep = (at: number): void => {
+    /*
+     * Time is the only gate — deliberately.
+     *
+     * The obvious `|| counters.size > MAX_COUNTERS` escape hatch reintroduced the bug it was
+     * meant to fix: past the limit, the full sweep ran on every request again, and a distributed
+     * sweep of two hundred thousand addresses took sixty-one seconds instead of one. Between
+     * sweeps the map can only grow by whatever arrives in thirty seconds, which at any request
+     * rate this server survives is a few megabytes.
+     */
+    if (at - lastSweep < SWEEP_INTERVAL_MS) return;
+    lastSweep = at;
+    for (const [k, v] of counters) if (v.resetAt <= at) counters.delete(k);
+    if (counters.size <= MAX_COUNTERS) return;
+    /*
+     * Still full after dropping everything that expired: the map is being fed faster than a
+     * minute of traffic would explain. Insertion order is iteration order, so the first entries
+     * are the oldest, and the oldest are the ones closest to expiring anyway.
+     */
+    let excess = counters.size - MAX_COUNTERS;
+    for (const k of counters.keys()) {
+      if (excess-- <= 0) break;
+      counters.delete(k);
+    }
+  };
   const bump = (key: string): number => {
     const at = now();
     const current = counters.get(key);
     const next = current && current.resetAt > at ? { count: current.count + 1, resetAt: current.resetAt } : { count: 1, resetAt: at + windowMs };
     counters.set(key, next);
-    if (counters.size > 5000) for (const [k, v] of counters) if (v.resetAt <= at) counters.delete(k);
+    sweep(at);
     return next.count;
   };
 
@@ -77,15 +129,29 @@ export function createIncidentWatch(logger: IncidentLogger, options: WatchOption
     user: (req as Request & { user?: { id?: string } }).user?.id,
   });
 
+  /**
+   * Requests the error handler has already written a line for.
+   *
+   * A 500 reaches the log through two doors: the error handler, which has the stack, and the
+   * response's `finish`, which does not. Now that `finish` records every 5xx rather than the
+   * twentieth, both doors are open on the same request and the operator would read the same
+   * failure twice — once with a stack, once without. The weaker copy is dropped instead.
+   */
+  const recorded = new WeakSet<object>();
+
+  /** Per-address hourly count of written login lines. Same ceiling reasoning as `counters`. */
+  const loginLines = new Map<string, Counter>();
+
   return {
     /** Mounted before the routers, so it sees every response the server sends. */
     middleware(req: Request, res: Response, next: NextFunction): void {
       if (!logger.enabled) { next(); return; }
-      res.on('finish', () => { observe(req, res, base, crosses, logger); });
+      res.on('finish', () => { observe(req, res, base, crosses, logger, recorded.has(req), now, loginLines); });
       next();
     },
     /** Called by the error handler: the 500s are the ones with a stack worth keeping. */
     recordError(req: Request, error: unknown, status: number): void {
+      recorded.add(req);
       logger.error(error, { ...base(req), status });
     },
   };
@@ -101,6 +167,11 @@ export function observe(
   base: (req: Request) => Pick<Incident, 'at' | 'ip' | 'method' | 'path' | 'user'>,
   crosses: (key: string) => boolean,
   logger: IncidentLogger,
+  /** True when the error handler already wrote this response's line, with a stack. */
+  alreadyRecorded = false,
+  /** The clock and the per-address login cap, passed in so `observe` stays a plain function. */
+  clock: () => number = Date.now,
+  loginLines = new Map<string, { count: number; resetAt: number }>(),
 ): void {
   const status = res.statusCode;
   if (status < 400) return;
@@ -123,8 +194,22 @@ export function observe(
   }
 
   if (status === 429) {
-    // Every limiter in the server lands here: the per-address one, the per-account login one, the
-    // body gate. Reporting the first of a burst is the useful part; the rest is the same fact.
+    /*
+     * Two different facts share this status, and the operator needs the one they can act on.
+     *
+     * A limiter refusing volume — the per-address one, the body gate — is noise on a bad day and
+     * gets one line per burst. `ACCOUNT_THROTTLED` is the opposite: the server has just frozen a
+     * named account because ten passwords were wrong for it, which is a guessing run against a
+     * person, and the account has to be named in the line or nothing can be done about it. It used
+     * to be dropped into `rate_limited` and was frequently swallowed by that kind's burst counter.
+     */
+    if (accountThrottled(req)) {
+      const account = loginAccount(req);
+      logger.record({ at, kind: 'login_throttled', level: 'alert', ip, method: where.method, path, status,
+        message: `the account was frozen after repeated wrong passwords${account ? `: ${account}` : ''}`,
+        user: account ?? undefined });
+      return;
+    }
     if (!crosses(`429:${ip}`)) return;
     logger.record({ at, kind: 'rate_limited', level: 'alert', ip, method: where.method, path, status,
       message: 'requests refused by a rate limiter' });
@@ -139,15 +224,43 @@ export function observe(
      */
     const account = loginAccount(req);
     if (account) {
-      if (!crosses(`401:${ip}:${account}`)) return;
-      logger.record({ at, kind: 'login_failed', level: 'alert', ip, method: where.method, path, status,
-        message: `repeated wrong passwords for ${account}`, user: account });
+      /*
+       * A login attempt is not a burst, and it is not suppressed.
+       *
+       * The per-address login limiter in front of the route allows fifteen attempts a minute, so
+       * a burst threshold of twenty could never be reached by one address — the run that mattered
+       * was structurally unloggable, and a live test of twenty-five wrong passwords produced
+       * `rate_limited` and not one `login_failed`. When the limiter refuses an attempt the
+       * operator still learns of it, one line per address per minute, but that line does not say
+       * which account was under attack. This one does, and it is worth a line per attempt: a
+       * wrong password is rare, and each carries an address the operator can recognise.
+       */
+      /*
+       * Capped per address, not suppressed: the first `LOGIN_LINES_PER_HOUR` attempts are written
+       * and the rest are counted. Without a cap a single address that ignores the limiter (it only
+       * runs in front of one route) could fill the file with its own guesses. The cap is on the
+       * address because the address is what the operator acts on.
+       */
+      const capKey = `login:${ip}`;
+      const nowMs = clock();
+      const seen = loginLines.get(capKey);
+      const count = seen && seen.resetAt > nowMs ? seen.count + 1 : 1;
+      loginLines.set(capKey, { count, resetAt: seen && seen.resetAt > nowMs ? seen.resetAt : nowMs + 3_600_000 });
+      if (loginLines.size > 5000) for (const [k, v] of loginLines) if (v.resetAt <= nowMs) loginLines.delete(k);
+      if (count <= LOGIN_LINES_PER_HOUR) {
+        logger.record({ at, kind: 'login_failed', level: 'alert', ip, method: where.method, path, status,
+          message: `wrong password for ${account}`, user: account });
+      } else if (count === LOGIN_LINES_PER_HOUR + 1) {
+        logger.record({ at, kind: 'login_failed', level: 'alert', ip, method: where.method, path, status,
+          message: `more than ${LOGIN_LINES_PER_HOUR} wrong passwords this hour — further attempts from this address are counted, not written`, user: account });
+      }
       return;
     }
     /*
      * Not a login attempt. A 401 on any other route is an expired session, a token the client
      * dropped, or somebody poking an API with nothing to present — all worth a line, none of them
-     * the password story the login route tells.
+     * the password story the login route tells. This one is suppressed by address: an app whose
+     * token expired will make every call with the same dead token, and one line is the fact.
      */
     if (!crosses(`401:${ip}`)) return;
     logger.record({ at, kind: 'unauthenticated', level: 'warn', ip, method: where.method, path, status,
@@ -163,13 +276,40 @@ export function observe(
   }
 
   if (status >= 500) {
-    // The error handler records these with a stack; this is the fallback for a response that
-    // reached 5xx without passing through it.
-    if (!crosses(`5xx:${ip}`)) return;
+    if (alreadyRecorded) return;
+    /*
+     * Not suppressed, unlike every other kind.
+     *
+     * A 500 is the only incident the operator cannot reconstruct from outside: a scan and a spray
+     * are visible in the request that caused them, a server that has started failing is not. It
+     * used to go through `crosses`, so the first nineteen failures of a broken route — which is
+     * the whole of a rare one — left no line at all. The volume risk is real but it is the wrong
+     * thing to trade for: a route failing in a loop is itself the finding, and the stack is
+     * deduplicated by `stack` on the line rather than by hiding the line.
+     *
+     * The error handler records these with a stack; this is the fallback for a response that
+     * reached 5xx without passing through it (a caught `res.status(500)` inside a route).
+     */
     logger.record({ at, kind: 'error', level: 'error', ip, method: where.method, path, status,
       message: `the server answered ${status}` });
     return;
   }
+}
+
+/**
+ * Whether this 429 is the per-account freeze rather than a volume limiter.
+ *
+ * The route's *response* carries `code: 'ACCOUNT_THROTTLED'`, and that is not readable from here:
+ * `req.body` is the request, and a diagnostic run showed it holding `email` and `password` and
+ * nothing else. What the request does carry is the address under attack, and the route's freeze
+ * only answers 429 when that address is frozen. So the test is «a login attempt that names an
+ * account» — the request body is still parsed at `finish` time, which the same run confirmed.
+ *
+ * A volume limiter in front of the route answers before the body is read, so its 429 has no
+ * parsed body and falls through to the ordinary `rate_limited` path. That is the intended split.
+ */
+function accountThrottled(req: Request): boolean {
+  return loginAccount(req) !== null;
 }
 
 /** The address a failed login was aimed at, when the request body still has it. */

@@ -66,6 +66,13 @@ if (!existsSync(file) && allFiles().length === 0) {
 }
 
 const incidents = [];
+/*
+ * Counted, not just dropped: an operator asking for the last day on a log whose newest line is a
+ * month old needs to be told the file has nothing recent, not that nothing ever happened. Without
+ * this number the two read the same on screen.
+ */
+let outsideWindow = 0;
+let newest = 0;
 for (const path of allFiles()) {
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch { continue; }
@@ -74,7 +81,9 @@ for (const path of allFiles()) {
     try {
       const row = JSON.parse(line);
       const at = Date.parse(row.at);
-      if (Number.isFinite(at) && at >= since) incidents.push(row);
+      if (!Number.isFinite(at)) continue;
+      if (at > newest) newest = at;
+      if (at >= since) incidents.push(row); else outsideWindow++;
     } catch { /* a half-written last line after a crash is expected; skip it */ }
   }
 }
@@ -102,6 +111,8 @@ const summary = {
   since: new Date(since).toISOString(),
   until: new Date().toISOString(),
   total: incidents.length,
+  outsideWindow,
+  newest: newest ? new Date(newest).toISOString() : null,
   kinds: [...byKind.entries()].map(([kind, count]) => ({ kind, label: LABELS[kind] ?? kind, count })).sort((a, b) => b.count - a.count),
   addresses: [...byIp.entries()].map(([ip, count]) => ({ ip, count })).sort((a, b) => b.count - a.count).slice(0, 10),
   errors: incidents.filter(row => row.kind === 'error').slice(-5).map(row => ({
@@ -113,10 +124,26 @@ if (asJson) { console.log(JSON.stringify(summary, null, 2)); process.exit(0); }
 
 const num = value => value.toLocaleString('ar-EG');
 console.log(`ملخص سجل الأخطاء — ${file}`);
-console.log(`من ${new Date(since).toISOString().slice(0, 16).replace('T', ' ')} لحد دلوقتي`);
+/*
+ * «لحد دلوقتي» is only true if there is something recent in the file. When the newest line is
+ * older than the window, the honest header is the date of that line — otherwise a summary with
+ * zero incidents reads as «all quiet» when it means «nobody has written here in a month».
+ */
+const sinceLabel = new Date(since).toISOString().slice(0, 16).replace('T', ' ');
+const newestLabel = summary.newest ? new Date(summary.newest).toISOString().slice(0, 16).replace('T', ' ') : null;
+console.log(`من ${sinceLabel} لحد ${newestLabel && newestLabel < sinceLabel ? `آخر حادثة مسجلة (${newestLabel})` : 'دلوقتي'}`);
 console.log('');
 if (incidents.length === 0) {
-  console.log('✅ مفيش أي حادثة في الفترة دي.');
+  /*
+   * «مفيش حادثة» and «مفيش حاجة في الفترة دي» are different sentences and only one of them is
+   * true here. An operator who ran `--since 24h` on a log whose newest line is three weeks old
+   * would read the first as «the server is fine» and would be wrong about a week they cannot see.
+   * The count outside the window is the number that says which sentence applies.
+   */
+  const outside = summary.outsideWindow ?? 0;
+  console.log(outside > 0
+    ? `✅ مفيش أي حادثة من ${sinceLabel} لحد دلوقتي — بس فيه ${num(outside)} حادثة أقدم في نفس الملف. جرّب --since 7d.`
+    : '✅ مفيش أي حادثة في الفترة دي — والملف نفسه مفيهوش حاجة أقدم.');
   process.exit(0);
 }
 console.log(`الإجمالي: ${num(incidents.length)} حادثة`);

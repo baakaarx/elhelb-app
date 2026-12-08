@@ -3725,5 +3725,5 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (httpServer.listening) await new Promise<void>(resolve => httpServer.close(() => resolve()));
     store.close();
   }
-  return { app, httpServer, io, store, config, close, overview, incidents };
+  return { app, httpServer, io, store, config, close, overview, incidents, watch };
 }

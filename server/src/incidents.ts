@@ -70,7 +70,16 @@ export class IncidentLogger {
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     this.keep = options.keep ?? DEFAULT_KEEP;
     if (!this.enabled) return;
-    try { mkdirSync(dirname(this.file), { recursive: true }); } catch { this.failed = true; }
+    /*
+     * `mode: 0o750` on the directory as well as the file.
+     *
+     * The file is created 0640, but `mkdirSync` without a mode takes the process umask — 0755 on
+     * a default Ubuntu — which leaves the directory listable by every account on the box. The
+     * contents stay unreadable, and the filenames still say «there is an incident log here» to a
+     * user who has no business knowing. Both are closed by making the directory 0750, and the
+     * service account's group is what keeps it readable to the operator.
+     */
+    try { mkdirSync(dirname(this.file), { recursive: true, mode: 0o750 }); } catch { this.failed = true; }
   }
 
   record(incident: Incident): void {
@@ -84,8 +93,17 @@ export class IncidentLogger {
      * server that is shouting the same sentence on every request is worse than one that says it
      * once.
      */
+    /*
+     * Rotation and the write are separate attempts on purpose.
+     *
+     * They shared one `try`, which meant a rotation that could not rename — a file held open by
+     * an editor, a directory that had become read-only — silently skipped the write as well. The
+     * incident that pushed the file over its limit was exactly the one lost. Rotation failing is
+     * not a reason to stop recording: the file grows past its cap, and that is the lesser fault.
+     */
+    try { this.rotateIfNeeded(); }
+    catch { /* the file grows past its cap; recording continues */ }
     try {
-      this.rotateIfNeeded();
       appendFileSync(this.file, JSON.stringify(incident) + '\n', { mode: 0o640 });
     } catch (error) {
       if (!this.failed) {

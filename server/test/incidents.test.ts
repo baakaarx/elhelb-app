@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, existsSync, writeFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, existsSync, statSync, statSync as stat } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { IncidentLogger } from '../src/incidents.js';
+import { createIncidentWatch, observe } from '../src/incidentWatch.js';
 
 /**
  * The incident log: what it records, what it refuses to record, and what happens when it cannot
@@ -115,9 +116,210 @@ test('a 401 with no login attempt is not filed as a failed password', async () =
   assert.ok(unauth.every(row => row.path.startsWith('/api/')), 'the recorded path lost its mount point');
 });
 
+test('the log is not readable by every account on the box', () => {
+  /*
+   * The file is 0640 and its directory is 0750: the service account's group can read it, nobody
+   * else can even list it. `mkdirSync` without an explicit mode took the umask, which on a default
+   * Ubuntu is 0022 — a world-listable directory holding the log of every refusal.
+   */
+  const guarded = join(dir, 'guarded', 'elhelp.log');
+  const logger = new IncidentLogger({ file: guarded });
+  logger.record({ at: new Date().toISOString(), kind: 'error', level: 'error', message: 'x' });
+  const fileMode = stat(guarded).mode & 0o777;
+  const dirMode = stat(join(dir, 'guarded')).mode & 0o777;
+  assert.equal(fileMode.toString(8), '640', `the log file is ${fileMode.toString(8)}, expected 640`);
+  assert.equal(dirMode.toString(8), '750', `the log directory is ${dirMode.toString(8)}, expected 750`);
+});
+
 test('a request that succeeds writes nothing', async () => {
   const before = lines().length;
   await client.get('/privacy');
   await client.get('/api/health').catch(() => undefined);
   assert.equal(lines().length, before, 'a successful request was written to the incident log');
+});
+
+test('a rotation that fails does not silently drop the incident that triggered it', () => {
+  /*
+   * Rotation and the write shared one `try`. When the rename could not happen — a file held open,
+   * a directory that turned read-only — the write was skipped too, and the incident that pushed
+   * the file over its limit was the one guaranteed to be lost. The file growing past its cap is
+   * the lesser fault; losing the line is not acceptable.
+   *
+   * Driven directly: `rotateIfNeeded` is replaced with a thrower, which is exactly what a locked
+   * file produces.
+   */
+  const target = join(dir, 'rotate-fail', 'elhelp.log');
+  const logger = new IncidentLogger({ file: target, maxBytes: 1, keep: 2 });
+  (logger as unknown as { rotateIfNeeded: () => void }).rotateIfNeeded = () => { throw new Error('locked'); };
+  logger.record({ at: new Date().toISOString(), kind: 'error', level: 'error', message: 'must survive' });
+  assert.ok(existsSync(target), 'the file was never created');
+  assert.match(readFileSync(target, 'utf8'), /must survive/, 'the incident was dropped when rotation failed');
+});
+
+test('a 500 raised inside a route is recorded on the first failure, not the twentieth', async () => {
+  /*
+   * A caught `res.status(500)` never reaches the error handler, so `finish` is its only door.
+   * That door used to be gated by the burst counter like a scan, which meant a route that fails
+   * rarely — a PDF that cannot be built, an export with one bad row — left nothing behind on the
+   * day it started failing. A server fault is the one incident that cannot be reconstructed from
+   * the request, so it is never suppressed.
+   *
+   * Driven through `observe` directly: provoking a real 500 needs a broken fixture, and the
+   * question here is about the threshold, not about any particular route.
+   */
+  const file = join(dir, 'five-hundred.log');
+  const logger = new IncidentLogger({ file });
+  let crossings = 0;
+  const base = () => ({ at: new Date().toISOString(), ip: '9.9.9.9', method: 'GET', path: '/api/export' });
+  observe({ ip: '9.9.9.9' } as never, { statusCode: 500 } as never, base as never, () => { crossings++; return false; }, logger);
+  assert.equal(crossings, 0, 'a 5xx went through the burst counter');
+  assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 1, 'the first 500 was not recorded');
+});
+
+test('one 500 seen by both the error handler and the response writes one line', async () => {
+  /*
+   * Two doors open on the same response: the error handler writes it with a stack, `finish`
+   * writes it without one. Both are correct on their own; together they are the same failure
+   * printed twice, and the second copy buries the first under a line that says less.
+   */
+  const instance2 = createApp({
+    dbPath: join(dir, 'dedupe.db'), production: false, timezone: 'Africa/Cairo',
+    adminEmail: 'office@test.local', adminPassword: 'AdminPassword123!', allowedOrigins: [],
+    incidentLogPath: join(dir, 'dedupe.log'),
+  });
+  const watched = instance2.watch;
+  const req = { ip: '7.7.7.7', method: 'POST', originalUrl: '/api/sales', body: {} } as never;
+  const res = { statusCode: 500, on: (event: string, cb: () => void) => { if (event === 'finish') cb(); } } as never;
+  /*
+   * The order is the one the server uses: the middleware registers `finish`, the route throws,
+   * the error handler records *and then* responds — and responding is what fires `finish`.
+   */
+  const handlers: Array<() => void> = [];
+  (res as never as { on: (e: string, cb: () => void) => void }).on = (event, cb) => { if (event === 'finish') handlers.push(cb); };
+  watched.middleware(req, res, () => {});
+  assert.equal(handlers.length, 1, 'the finish handler was not attached');
+  watched.recordError(req, new Error('export blew up'), 500);
+  handlers.forEach(fire => fire());
+  const written = readFileSync(join(dir, 'dedupe.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(written.length, 1, `the same failure was written ${written.length} times`);
+  assert.ok(written[0].stack, 'the surviving line lost its stack');
+  await instance2.close();
+});
+
+test('a distributed sweep does not make every request pay for the whole map', () => {
+  /*
+   * This is the shape of the bug that took a load test from one second to two and a half minutes.
+   * The counter map is keyed by address, so an attacker chooses its size; the sweep that keeps it
+   * in check used to run on every request once the map was large, which made the per-request cost
+   * proportional to the attacker's key count. Work per request must not depend on that.
+   *
+   * The assertion is a ratio, not a duration: measurements in a shared sandbox are noisy, but a
+   * per-request cost that scales with the key count cannot hide in a ratio of the same operation
+   * against itself at two sizes.
+   */
+  const instance3 = createApp({
+    dbPath: join(dir, 'sweep.db'), production: false, timezone: 'Africa/Cairo',
+    adminEmail: 'office@test.local', adminPassword: 'AdminPassword123!', allowedOrigins: [],
+    incidentLogPath: join(dir, 'sweep.log'),
+  });
+  const watched = instance3.watch;
+  const hit = (ip: string): void => {
+    const fire: Array<() => void> = [];
+    const res = { statusCode: 404, on: (event: string, cb: () => void) => { if (event === 'finish') fire.push(cb); } };
+    watched.middleware({ ip, method: 'GET', originalUrl: '/api/x', socket: {} } as never, res as never, () => {});
+    fire.forEach(f => f());
+  };
+  const perRequest = (from: number, count: number): number => {
+    const started = process.hrtime.bigint();
+    for (let i = from; i < from + count; i++) hit(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
+    return Number(process.hrtime.bigint() - started) / count;
+  };
+  const cold = perRequest(0, 4000);
+  perRequest(4000, 2000);            // crosses the old 5000-key threshold
+  const warm = perRequest(6000, 4000);
+  assert.ok(warm < cold * 4 + 0.05, `the per-request cost grew with the key count: ${cold.toFixed(4)} → ${warm.toFixed(4)} ms`);
+  instance3.close();
+});
+
+test('the counter map has a ceiling even when nothing expires', () => {
+  /*
+   * The keys expire after a minute, and for that minute an attacker controls how many exist. The
+   * sweep drops the oldest once past the ceiling, so the worst case is a fixed size rather than a
+   * function of how fast someone can spray addresses.
+   */
+  const clock = { at: 1_000_000 };
+  const logger = new IncidentLogger({ file: join(dir, 'cap.log') });
+  const watched = createIncidentWatch(logger, { now: () => clock.at });
+  const hit = (ip: string): void => {
+    const fire: Array<() => void> = [];
+    const res = { statusCode: 404, on: (event: string, cb: () => void) => { if (event === 'finish') fire.push(cb); } };
+    watched.middleware({ ip, method: 'GET', originalUrl: '/api/x', socket: {} } as never, res as never, () => {});
+    fire.forEach(f => f());
+  };
+  for (let i = 0; i < 60_000; i++) {
+    if (i % 10_000 === 0) clock.at += 31_000;   // force a sweep every ten thousand
+    hit(`10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`);
+  }
+  const heap = process.memoryUsage().heapUsed / 1048576;
+  assert.ok(heap < 120, `sixty thousand addresses used ${heap.toFixed(0)} MB — the map is not bounded`);
+});
+
+test('a wrong password under the IP limiter is recorded on every attempt, up to an hourly cap', () => {
+  /*
+   * The limiter in front of `/api/auth/login` allows fifteen attempts a minute, so a burst
+   * threshold of twenty — the default for every other kind — could never be reached. A live run of
+   * twenty-five wrong passwords produced `rate_limited` and not a single `login_failed`: the
+   * incident the operator most wants to see was structurally unloggable.
+   *
+   * Each attempt now writes a line with the account, and an address that ignores the limiter still
+   * cannot fill the file, because the lines per address per hour are capped.
+   */
+  const file = join(dir, 'login-lines.log');
+  const logger = new IncidentLogger({ file });
+  let clock = 1_700_000_000_000;
+  const lines = new Map<string, { count: number; resetAt: number }>();
+  const attempt = (): void => observe(
+    { ip: '5.5.5.5', method: 'POST', originalUrl: '/api/auth/login', body: { email: 'victim@test.local', password: 'x' } } as never,
+    { statusCode: 401 } as never,
+    () => ({ at: new Date(clock).toISOString(), ip: '5.5.5.5', method: 'POST', path: '/api/auth/login' }) as never,
+    () => true, logger, false, () => clock, lines,
+  );
+  const written = (): Array<Record<string, any>> => readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
+
+  attempt();
+  assert.equal(written().length, 1, 'one wrong password produced no line');
+  assert.equal(written()[0].kind, 'login_failed');
+  assert.equal(written()[0].user, 'victim@test.local', 'the line did not name the account under attack');
+
+  for (let i = 0; i < 200; i++) attempt();
+  assert.equal(written().length, 61, 'the hourly cap did not hold');
+  assert.match(written().at(-1)!.message, /counted, not written/);
+  assert.match(written().at(-1)!.message, /more than 60/, 'the cap line did not explain itself');
+
+  // الساعة بتتقلب → العدّاد بيرجع
+  clock += 3_600_001;
+  attempt();
+  assert.equal(written().length, 62, 'the cap did not reset after the hour');
+  assert.match(written().at(-1)!.message, /wrong password for victim@test\.local/);
+});
+
+test('a frozen account is named, and is not filed as ordinary rate limiting', () => {
+  /*
+   * `ACCOUNT_THROTTLED` means ten passwords were wrong for one named account — a guessing run
+   * against a person. Ordinary 429s are volume and are suppressed to one line per burst; this one
+   * cannot be, because the burst counter would swallow it and the account would never be named.
+   * It is also a different kind, which is what makes «which account is being attacked» answerable
+   * by grepping the file.
+   */
+  const file = join(dir, 'throttled.log');
+  const logger = new IncidentLogger({ file });
+  const base = () => ({ at: new Date().toISOString(), ip: '3.3.3.3', method: 'POST', path: '/api/auth/login' });
+  // `req.body` is the request: it carries the address under attack, never the response's code.
+  // A diagnostic run of the real server printed `keys: ['email','password']` on this path.
+  const req = { ip: '3.3.3.3', body: { email: 'manager@corp.test', password: 'x' } };
+  observe(req as never, { statusCode: 429 } as never, base as never, () => false, logger);
+  const written = readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.equal(written.length, 1, 'a frozen account produced no line (or was suppressed)');
+  assert.equal(written[0].kind, 'login_throttled');
+  assert.equal(written[0].user, 'manager@corp.test', 'the frozen account was not named');
 });
