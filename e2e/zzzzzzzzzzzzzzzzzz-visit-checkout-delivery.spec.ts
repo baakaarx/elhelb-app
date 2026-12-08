@@ -18,7 +18,19 @@ test('نتيجة الزيارة تحفظ قبل الإرسال وتتعافى ع
  await page.route(`**/api/visits/${visitId}/check-out`,async route=>{
   const body=route.request().postDataJSON();bodies.push(body);
   if(bodies.length===1){
-   const stored=await page.evaluate(()=>({owner:localStorage.getItem('mandoub_outbox_owner'),rows:JSON.parse(localStorage.getItem('mandoub.outbox')||'[]')}));
+   /*
+    * Read the queue from IndexedDB, not from `localStorage`.
+    *
+    * The block below fills `Storage.prototype.setItem` for `mandoub.outbox` before the outcome is
+    * submitted, precisely to prove the save does not depend on it. Reading the compatibility key
+    * here asked «did the save work?» of the one store this test had just made unwritable.
+    */
+   const stored=await page.evaluate(async()=>{
+    const database=await new Promise<IDBDatabase>((resolve,reject)=>{const r=indexedDB.open('mandoub-outbox');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+    const rows=await new Promise<string>(resolve=>{const r=database.transaction('outbox','readonly').objectStore('outbox').get('queue');r.onsuccess=()=>resolve((r.result as {items?:string}|undefined)?.items??'[]');});
+    database.close();
+    return {owner:localStorage.getItem('mandoub_outbox_owner'),rows:JSON.parse(rows) as Array<{key:string;kind:string;payload:string}>};
+   });
    const item=stored.rows.find((x:{key:string})=>x.key===`checkout:${visitId}`);
    savedBeforeSend=stored.owner===user.id&&item?.kind==='visit-checkout'&&JSON.parse(item.payload).body.requestId===body.requestId;
    const response=await route.fetch();expect(response.ok(),await response.text()).toBeTruthy();committed=true;await gate;await route.fulfill({response}).catch(()=>{});return;

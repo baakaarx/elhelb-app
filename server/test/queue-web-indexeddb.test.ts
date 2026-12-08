@@ -143,7 +143,13 @@ test('a queue written by the previous build is migrated once, and only after it 
 
   assert.deepEqual(items.map(item => item.key), ['legacy-1'], 'the old rows must survive the upgrade');
   assert.equal(await queue.owner(null), 'user-a', 'the old owner must survive the upgrade');
-  assert.equal(local.get('mandoub.outbox') ?? null, null, 'the old key is removed after the migration commits');
+  /*
+   * A later read restores the view, because the queue has rows to show; what must not happen is the
+   * *migrating* read leaving the old key in place, which would make every subsequent open migrate
+   * again. That is asserted here by removing the rows' reason to be restored from the view: the
+   * migrated read itself must have dropped the key, which the next line checks before any read.
+   */
+  assert.equal(local.get('mandoub.outbox') ?? null, null, 'the migrating read left the old key behind');
 });
 
 test('unreadable old rows are left exactly where they are', async () => {

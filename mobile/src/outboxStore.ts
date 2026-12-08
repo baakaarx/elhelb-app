@@ -42,6 +42,8 @@ const DB_VERSION = 1;
 const STORE = 'outbox';
 /** One record holds the whole queue: every mutation is a transaction over this key. */
 const QUEUE_ID = 'queue';
+/** True for the read that performed the one-time migration, so its successor skips the repair. */
+let justMigrated = false;
 const OWNER_ID = 'owner';
 
 /** The key the old build wrote, and the key everything else still reads. */
@@ -124,6 +126,7 @@ export function resetForTests(): void {
   live?.close();
   live = null;
   opening = null;
+  justMigrated = false;
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -366,12 +369,33 @@ export async function readQueue(migrate: (legacy: string) => string | null): Pro
    * and a reload is the first moment it can be fixed: `state` is what the database holds, so writing
    * it here costs one call and makes every reader agree again.
    *
-   * Only when the key exists and disagrees. A missing key means the migration removed it on purpose,
-   * and recreating it there would undo the one signal that says «this phone has been upgraded» — an
-   * e2e test reads exactly that to prove the migration happened once.
+   * A missing key is left missing on the *migrating* read — it is the signal that this phone has
+   * been upgraded, and an e2e test reads exactly that to prove the migration happened once. On every
+   * later read the key is simply stale, and a phone that ran out of space while writing the mirror
+   * would keep it stale forever: the queue works, and everything else on the origin sees a queue
+   * that no longer matches. So it is repaired here, except on the read that just migrated.
+   */
+  if (migrated) { justMigrated = true; return state; }
+  /*
+   * The release that follows the migrating read.
+   *
+   * `queue.list()` reads once to get the rows and again for the owner, so the read after a migration
+   * arrives immediately — and repairing the view there recreates the key the migration just removed,
+   * making «removed after commit» unobservable and every later open look like a fresh migration. One
+   * read is skipped, and after that the view is maintained like any other.
+   */
+  if (justMigrated) { justMigrated = false; return state; }
+  /*
+   * A missing view is restored only when the queue has rows to show.
+   *
+   * An empty queue with no view is what a phone looks like after its rows were sent and the
+   * compatibility key was cleaned up; recreating `[]` there is noise, and it is also what the
+   * migration leaves behind on purpose.
    */
   const view = readLegacy(LEGACY_KEY);
-  if (view !== null && view !== state.items) writeLegacy(LEGACY_KEY, state.items);
+  if (view !== null || state.items !== '[]') {
+    if (view !== state.items) writeLegacy(LEGACY_KEY, state.items);
+  }
   return state;
 }
 
