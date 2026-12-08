@@ -34,7 +34,7 @@ sudo mkdir -p /opt/elhelp-app && sudo chown elhelp:elhelp /opt/elhelp-app
 ## ٣) الكود والبناء
 
 ```bash
-sudo -u elhelp git clone https://github.com/baakaarx/elhelp-app.git /opt/elhelp-app
+sudo -u elhelp git clone https://github.com/baakaarx/elhelb-app.git /opt/elhelp-app
 cd /opt/elhelp-app
 sudo -u elhelp npm ci
 sudo -u elhelp npm run build          # server/dist + dashboard/dist + mobile/dist
