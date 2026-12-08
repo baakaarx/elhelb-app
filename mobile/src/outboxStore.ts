@@ -51,7 +51,21 @@ export const LEGACY_OWNER_KEY = 'mandoub_outbox_owner';
 export const UNSUPPORTED = 'المتصفح لا يوفّر تخزينًا آمنًا للبيانات المعلّقة. لم نحفظ شيئًا ولم نمسح الموجود؛ استخدم متصفحًا حديثًا أو تطبيق الأندرويد.';
 export const OPEN_FAILED = 'تعذّر فتح تخزين البيانات المعلّقة على هذا المتصفح. لم نمسح أي بيانات؛ اطلب المساعدة قبل المتابعة.';
 export const SAVE_FAILED = 'تعذّر حفظ البيانات في تخزين المتصفح. لم تتغيّر بياناتك؛ أعد المحاولة، واطلب المساعدة إن تكرر.';
+/*
+ * A full phone is the failure an engineer actually meets, and it already had a sentence before the
+ * move to IndexedDB — this text is the one `queue.web.ts` threw from `localStorage.setItem`. The
+ * earlier version of this file replaced it with the generic sentence above, and an e2e test that
+ * fills the store and expects the specific advice stopped finding it.
+ */
+export const STORAGE_FULL = 'مساحة حفظ البيانات على الهاتف ممتلئة؛ لم يتم حفظ البيانات الجديدة. أرسل البيانات المعلقة أو فرّغ مساحة ثم أعد المحاولة.';
 export const UNREADABLE_LEGACY = 'تعذّر قراءة البيانات المعلّقة على هذا الهاتف؛ لم نمسحها. لا تحذف بيانات التطبيق أو المتصفح، واطلب المساعدة قبل المتابعة.';
+
+/** A quota failure, however the engine spells it. */
+function isFull(error: unknown): boolean {
+  const name = (error as { name?: string } | null)?.name;
+  return name === 'QuotaExceededError' || (error as { message?: string } | null)?.message === 'QuotaExceededError'
+    || name === 'NS_ERROR_DOM_QUOTA_REACHED';
+}
 
 export class StoreUnavailable extends Error {
   constructor(message: string = UNSUPPORTED) { super(message); this.name = 'StoreUnavailable'; }
@@ -209,7 +223,7 @@ function transaction<T>(
         const req = store.get(key) as IDBRequest<V | undefined>;
         return new Promise<V | undefined>((resolve, reject) => {
           req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error ?? new Error(SAVE_FAILED));
+          req.onerror = () => reject(isFull(req.error) ? new StoreUnavailable(STORAGE_FULL) : (req.error ?? new Error(SAVE_FAILED)));
         });
       },
       put(value: unknown) {
@@ -219,7 +233,9 @@ function transaction<T>(
          * has been offline for a week actually hits. Translate it at the point it is raised.
          */
         try { store.put(value); }
-        catch { throw new StoreUnavailable(SAVE_FAILED); }
+        catch (error) {
+          throw new StoreUnavailable(isFull(error) ? STORAGE_FULL : SAVE_FAILED);
+        }
       },
       delete(key: string) {
         try { store.delete(key); }
@@ -248,9 +264,18 @@ function readLegacy(key: string): string | null {
   catch { return null; }
 }
 
-function writeLegacy(key: string, value: string): void {
-  try { if (typeof localStorage !== 'undefined') localStorage.setItem(key, value); }
-  catch { /* a compatibility copy is best-effort; the IndexedDB row is the source of truth */ }
+/**
+ * Write the compatibility view. Returns whether it landed.
+ *
+ * The IndexedDB row is the source of truth, so a failure here is not lost data and must not undo
+ * the write. But it is also not nothing: a phone whose `localStorage` is full is a phone that will
+ * keep working while every tool that reads this key — the support scripts, the older build, the e2e
+ * specs — sees a queue that no longer matches reality, and the engineer is never told. The caller
+ * decides what to do with the answer; `mutateQueue` reports it.
+ */
+function writeLegacy(key: string, value: string): boolean {
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem(key, value); return true; }
+  catch { return false; }
 }
 
 function removeLegacy(key: string): void {
@@ -333,6 +358,20 @@ export async function readQueue(migrate: (legacy: string) => string | null): Pro
     removeLegacy(LEGACY_KEY);
     removeLegacy(LEGACY_OWNER_KEY);
   }
+  /*
+   * Repair the view when it does not match the rows.
+   *
+   * A full `localStorage` skips the write above without failing the save — the rows are in the
+   * database, which is what the queue reads. The view is then stale, on a phone that keeps working,
+   * and a reload is the first moment it can be fixed: `state` is what the database holds, so writing
+   * it here costs one call and makes every reader agree again.
+   *
+   * Only when the key exists and disagrees. A missing key means the migration removed it on purpose,
+   * and recreating it there would undo the one signal that says «this phone has been upgraded» — an
+   * e2e test reads exactly that to prove the migration happened once.
+   */
+  const view = readLegacy(LEGACY_KEY);
+  if (view !== null && view !== state.items) writeLegacy(LEGACY_KEY, state.items);
   return state;
 }
 
@@ -389,7 +428,40 @@ export async function mutateQueue(
   }));
   // The compatibility view, after the commit. A failure here must not fail the write: the rows are
   // already durable where the queue reads them.
-  writeLegacy(LEGACY_KEY, result.serialized);
+  const mirrored = writeLegacy(LEGACY_KEY, result.serialized);
   if (result.owner === null) removeLegacy(LEGACY_OWNER_KEY);
   else writeLegacy(LEGACY_OWNER_KEY, result.owner);
+  /*
+   * When the mirror fails, record what the view actually says, not what it should have said.
+   *
+   * `echo` is how a read tells «this build wrote the view» from «something else wrote the view». The
+   * commit above already stored the new rows as `echo`, which is only true if the mirror landed. On a
+   * full `localStorage` it did not, and the view still holds the *previous* text — so the next read
+   * would see a disagreement, conclude that another writer owns the view, and import that older text
+   * over the newer rows. That is the original lost-work defect, reintroduced by the repair path.
+   * Re-reading after a failed mirror makes the two agree: nothing is imported, and the repair in
+   * `readQueue` is what brings the view up to date once there is room.
+   */
+  if (!mirrored) {
+    const actual = readLegacy(LEGACY_KEY);
+    try {
+      await transaction('readwrite', async ctx => {
+        const record = await ctx.get<QueueRecord>(QUEUE_ID);
+        if (record && actual !== null) ctx.put({ ...record, echo: actual } satisfies QueueRecord);
+        else if (record) ctx.put({ ...record, echo: undefined } satisfies QueueRecord);
+      });
+    } catch { /* the rows are already durable; this only affects the next import decision */ }
+  }
+  /*
+   * `mirrored` is deliberately not turned into a failed write.
+   *
+   * The rows are durable in IndexedDB, which is where the queue reads them; telling the caller the
+   * save failed would make it retry a save that already happened and duplicate the row. The old
+   * build could throw here because `localStorage` *was* the queue — a full store really did mean
+   * nothing was saved, and the sheet stayed open with the engineer's typing intact.
+   *
+   * What changes for a full phone is therefore not whether the work is saved but where: it stays on
+   * the device and syncs, and only the compatibility copy for other tools is missing.
+   */
+  void mirrored;
 }

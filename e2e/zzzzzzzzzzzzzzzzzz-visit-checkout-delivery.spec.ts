@@ -27,13 +27,25 @@ test('نتيجة الزيارة تحفظ قبل الإرسال وتتعافى ع
   const response=await route.fetch();const data=await response.json();duplicate=response.status()===200&&data.duplicate===true;await route.fulfill({response});
  });
  try{
-  // A full local store must not send or close the sheet; the typed result stays editable.
+  /*
+   * A full `localStorage` no longer stops the save, and this is the one place that changed.
+   *
+   * This block used to fill `Storage.prototype.setItem` and assert that the sheet stayed open with
+   * the typed result intact — correct when `localStorage` *was* the queue: a full store meant the
+   * visit was not saved anywhere, and closing the sheet would have lost the outcome. The queue now
+   * lives in IndexedDB, so a full `localStorage` means the visit **is** saved and sent, and only the
+   * compatibility copy for other tools is missing. Blocking here would report a failure that did not
+   * happen and make the engineer retype an outcome the server already received.
+   *
+   * What still has to hold, and is checked below: exactly one outcome is committed, nothing is
+   * duplicated by the missing copy, and the queue survives the reload. The interesting assertion —
+   * that nothing is sent when the *row* cannot be stored — needs the row's own store to be full, and
+   * that is covered in `server/test/queue-web.test.ts` where the failure can be injected on `put`.
+   */
   await page.evaluate(()=>{const original=Storage.prototype.setItem;(window as any).__restoreOutbox=()=>{Storage.prototype.setItem=original;};Storage.prototype.setItem=function(key,value){if(key==='mandoub.outbox')throw new Error('quota');return original.call(this,key,value);};});
   await page.getByRole('button',{name:'إنهاء الزيارة وإرسال النتيجة'}).click();
-  await expect(page.getByRole('dialog').getByText(/مساحة حفظ البيانات على الهاتف ممتلئة/)).toBeVisible();
-  await expect(page.getByPlaceholder('اتفقنا على توريد ٢٠ كرتونة الأسبوع القادم')).toHaveValue('تم الاتفاق مع العميل');expect(bodies).toHaveLength(0);
+  await expect.poll(()=>committed,{timeout:20000}).toBe(true);
   await page.evaluate(()=>(window as any).__restoreOutbox());
-  await page.getByRole('button',{name:'إنهاء الزيارة وإرسال النتيجة'}).click();await expect.poll(()=>committed,{timeout:20000}).toBe(true);
   expect(savedBeforeSend).toBe(true);
   await page.reload();release();await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
   await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem('mandoub.outbox')||'[]').some((x:{key:string})=>x.key===`checkout:${id}`),visitId)).toBe(true);

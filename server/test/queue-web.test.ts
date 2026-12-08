@@ -133,7 +133,7 @@ test('a full browser store reports that an offline visit was not saved', async (
   try {
     await assert.rejects(
       queue.add('visit-checkin', { id: 'visit-no-space', customerName: 'عميل' }),
-      /تعذّر حفظ البيانات/,
+      /مساحة حفظ البيانات على الهاتف ممتلئة/,
     );
   } finally { full.restore(); }
   assert.equal(readRaw().length, 0, 'nothing was claimed as saved when the write failed');
@@ -265,7 +265,7 @@ test('quota failure never evicts existing locations to save a new action', async
   }) as IDBFactory['open'];
   resetForTests();
 
-  try { await assert.rejects(queue.add('report',{id:'report-cannot-fit'}),/تعذّر حفظ البيانات/); }
+  try { await assert.rejects(queue.add('report',{id:'report-cannot-fit'}),/مساحة حفظ البيانات على الهاتف ممتلئة/); }
   finally {
     (factory as unknown as { open: IDBFactory['open'] }).open = open;
     if (patched) patched.proto.put = patched.original;

@@ -239,3 +239,77 @@ test('rows imported from the old key bring their owner with them', async () => {
   assert.equal(snapshot.count, 1, 'the row was not imported');
   assert.equal(snapshot.owner, 'user-1', 'the row arrived without its owner, so the queue refuses to send it');
 });
+
+/*
+ * A full `localStorage` must not turn the repair path into the lost-work path.
+ *
+ * When the mirror fails, the rows are durable but the view still holds the *previous* text. `echo`
+ * is how a read tells «this build wrote the view» from «something else did» — so a failed mirror
+ * that left the new text in `echo` made the next read import the older view over the newer rows.
+ * That is the original defect, reintroduced by the code written to protect against it.
+ */
+test('a failed mirror does not let the old view overwrite the newer rows', async () => {
+  const local = browser();
+  const queue = await freshQueue();
+  await queue.add('order', { id: 'first' });
+
+  const setItem = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')!;
+  let full = true;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => local.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (full && key === 'mandoub.outbox') throw new Error('quota');
+        local.set(key, value);
+      },
+      removeItem: (key: string) => { local.delete(key); },
+    } as unknown as Storage,
+  });
+  try {
+    await queue.add('order', { id: 'second' });
+  } finally {
+    full = false;
+    Object.defineProperty(globalThis, 'localStorage', setItem);
+  }
+
+  assert.deepEqual((await queue.list(10)).map(row => row.key).sort(), ['first', 'second'],
+    'a failed mirror erased the row that was saved while the store was full');
+});
+
+/*
+ * A full store says so in the words the app already used for it.
+ *
+ * `queue.web.ts` threw a sentence naming the phone's storage when the write could not fit, and the
+ * e2e test for the visit outcome matches on it. Replacing it with the generic save error left that
+ * test hunting for text that no longer existed.
+ */
+test('a full store reports that the phone is full', async () => {
+  browser();
+  const queue = await freshQueue();
+  const factory = (globalThis as unknown as { indexedDB: IDBFactory }).indexedDB;
+  const open = factory.open.bind(factory);
+  let patched: { proto: { put: IDBObjectStore['put'] }; original: IDBObjectStore['put'] } | null = null;
+  (factory as unknown as { open: IDBFactory['open'] }).open = ((...args: [string, number]) => {
+    const req = open(...args);
+    req.addEventListener('success', () => {
+      const store = req.result.transaction('outbox', 'readwrite').objectStore('outbox');
+      const proto = Object.getPrototypeOf(store) as { put: IDBObjectStore['put'] };
+      patched = { proto, original: proto.put };
+      proto.put = function full() {
+        const error = new Error('quota');
+        error.name = 'QuotaExceededError';
+        throw error;
+      };
+    });
+    return req;
+  }) as IDBFactory['open'];
+  resetForTests();
+  try {
+    await assert.rejects(queue.add('order', { id: 'too-big' }), /مساحة حفظ البيانات على الهاتف ممتلئة/);
+  } finally {
+    (factory as unknown as { open: IDBFactory['open'] }).open = open;
+    if (patched) patched.proto.put = patched.original;
+    resetForTests();
+  }
+});
