@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { IDBFactory } from 'fake-indexeddb';
+
+/**
+ * The web outbox after the move to IndexedDB: two tabs, one queue, nothing lost.
+ *
+ * `queue-web-multitab.test.ts` reproduces the defect that made `e2e/outbox-lock.spec.ts` red for
+ * months — `localStorage` is not made coherent by holding a Web Lock, so two tabs read different
+ * values for the same key and the second writes back an array without the first's row. This file
+ * asserts the shape of the fix: the queue lives in IndexedDB, whose transactions go through the
+ * storage backend, and the identical interleaving keeps both rows.
+ *
+ * `fake-indexeddb` gives a real implementation of the API — transactions, versioning, request
+ * ordering — not a stub of the queue, so the ordering rules this file depends on are the real
+ * ones: a request issued after an `await` inside a transaction throws `TransactionInactiveError`,
+ * and the code passing here means it does not do that.
+ */
+
+/** A fresh browser: new storage area, new database, new locks. */
+function browser() {
+  const factory = new IDBFactory();
+  const local = new Map<string, string>();
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: factory });
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => local.get(key) ?? null,
+      setItem: (key: string, value: string) => { local.set(key, value); },
+      removeItem: (key: string) => { local.delete(key); },
+      clear: () => local.clear(),
+      key: () => null,
+      length: 0,
+    } as unknown as Storage,
+  });
+  return local;
+}
+
+/** Web Locks, as the queue's callers still require it. */
+Object.defineProperty(globalThis, 'navigator', {
+  configurable: true,
+  value: { locks: { request: (_n: string, _o: unknown, cb: () => unknown) => Promise.resolve().then(cb) } },
+});
+
+/**
+ * A queue connected to whatever storage this test just installed.
+ *
+ * `outboxStore` memoises its open connection, and a module instance is shared by everything that
+ * imports it — so a new `IDBFactory` alone would leave the queue talking to the previous test's
+ * database through the old connection. `resetForTests` is the supported way to drop it; the module
+ * keeps one connection for the life of a page, which is right for an application and wrong for a
+ * test that is pretending to be several browsers in a row.
+ */
+const { resetForTests } = await import('../../mobile/src/outboxStore.js');
+async function freshQueue() {
+  resetForTests();
+  const module = await import('../../mobile/src/queue.web.js') as typeof import('../../mobile/src/queue.js');
+  return module.createQueue();
+}
+
+const readRaw = () => JSON.parse(localStorage.getItem('mandoub.outbox') ?? '[]') as Array<{ key: string }>;
+
+test('two tabs adding at the same time both keep their rows', async () => {
+  const local = browser();
+  local.set('mandoub.outbox', JSON.stringify([]));
+
+  /*
+   * Two `createQueue()` instances stand for the two tabs. In the old implementation each held its
+   * own view of `localStorage`; here both go through the same IndexedDB, and the read-modify-write
+   * of each add is one transaction. Nothing is serialised by the test: the adds are started
+   * together and awaited together.
+   */
+  const tabA = await freshQueue();
+  const tabB = await freshQueue();
+
+  const savedA: string[] = [];
+  const savedB: string[] = [];
+  await Promise.all([
+    Promise.all(Array.from({ length: 50 }, async (_, i) => {
+      await tabA.add('report', { id: `a-${i}` });
+      savedA.push(`a-${i}`);
+    })),
+    Promise.all(Array.from({ length: 50 }, async (_, i) => {
+      await tabB.add('report', { id: `b-${i}` });
+      savedB.push(`b-${i}`);
+    })),
+  ]);
+
+  const keys = new Set((await tabA.list(500)).map(item => item.key));
+  const missing = [...savedA, ...savedB].filter(key => !keys.has(key));
+  assert.deepEqual(missing, [], `rows reported saved and then lost: ${missing.join(',')}`);
+  assert.equal(keys.size, 100, `expected all 100 rows, found ${keys.size}`);
+});
+
+test('the row the old implementation lost survives', async () => {
+  /*
+   * The exact sequence `queue-web-multitab.test.ts` proves used to lose `a-1`: each tab adds one
+   * row with no knowledge of the other's write. Both must be in the queue now.
+   */
+  const local = browser();
+  local.set('mandoub.outbox', JSON.stringify([]));
+  const tabA = await freshQueue();
+  const tabB = await freshQueue();
+
+  await tabA.add('report', { id: 'a-1' });
+  await tabB.add('report', { id: 'b-1' });
+
+  const keys = (await tabA.list(10)).map(item => item.key).sort();
+  assert.deepEqual(keys, ['a-1', 'b-1']);
+});
+
+test('the owner is claimed and cleared in the same transaction as the rows', async () => {
+  const local = browser();
+  local.set('mandoub.outbox', JSON.stringify([]));
+  const tabA = await freshQueue();
+  const tabB = await freshQueue();
+
+  // Both tabs try to claim an empty queue with their first owned row. Whichever commits first
+  // owns it; the other must be refused rather than mixing two accounts' work in one queue.
+  const results = await Promise.allSettled([
+    tabA.addOwned('report', { id: 'a-owned' }, 'user-a', null),
+    tabB.addOwned('report', { id: 'b-owned' }, 'user-b', null),
+  ]);
+  const accepted = results.filter(result => result.status === 'fulfilled').length;
+  const refused = results.filter(result => result.status === 'rejected').length;
+  assert.equal(accepted, 1, 'exactly one account may claim an empty queue');
+  assert.equal(refused, 1, 'the other account must be told, not silently mixed in');
+
+  const owner = await tabA.owner(null);
+  const keys = (await tabA.list(10)).map(item => item.key);
+  assert.equal(keys.length, 1, `the queue holds ${keys.join(',')} — work from two accounts`);
+  assert.deepEqual(keys, [owner === 'user-a' ? 'a-owned' : 'b-owned']);
+});
+
+test('a queue written by the previous build is migrated once, and only after it is durable', async () => {
+  const local = browser();
+  const legacy = [{ key: 'legacy-1', kind: 'report', payload: '{"id":"legacy-1"}', createdAt: 1, attempts: 0 }];
+  local.set('mandoub.outbox', JSON.stringify(legacy));
+  local.set('mandoub_outbox_owner', 'user-a');
+
+  const queue = await freshQueue();
+  const items = await queue.list(10);
+
+  assert.deepEqual(items.map(item => item.key), ['legacy-1'], 'the old rows must survive the upgrade');
+  assert.equal(await queue.owner(null), 'user-a', 'the old owner must survive the upgrade');
+  assert.equal(local.get('mandoub.outbox') ?? null, null, 'the old key is removed after the migration commits');
+});
+
+test('unreadable old rows are left exactly where they are', async () => {
+  /*
+   * A corrupt queue is preserved, not replaced. `zz-mobile-account-deletion-safety.spec.ts` asserts
+   * the same thing from the browser; this is the storage-level half of it.
+   */
+  const local = browser();
+  local.set('mandoub.outbox', '{broken');
+
+  const queue = await freshQueue();
+  await assert.rejects(() => queue.list(10), /تعذّر قراءة البيانات المعلّقة/);
+  assert.equal(local.get('mandoub.outbox'), '{broken', 'corrupt data must not be overwritten by an empty queue');
+});
+
+test('the compatibility copy matches the queue, so anything reading the old key sees the truth', async () => {
+  /*
+   * Support tooling and eleven e2e specs read `mandoub.outbox` directly. The database is the
+   * source of truth, but that key must not drift from it, or the two disagree about what is
+   * pending on the engineer's phone.
+   */
+  const local = browser();
+  local.set('mandoub.outbox', JSON.stringify([]));
+  const queue = await freshQueue();
+
+  await queue.add('report', { id: 'mirrored' });
+  assert.deepEqual(readRaw().map(row => row.key), ['mirrored'], 'the old key was not updated');
+  await queue.remove('mirrored');
+  assert.deepEqual(readRaw(), [], 'the old key still lists a row that was removed');
+});
+
+test('without IndexedDB the queue refuses rather than falling back to the unsafe store', async () => {
+  /*
+   * Fail closed. A browser that cannot store the queue safely must say so, not run the old
+   * implementation — that is how the loss would come back on exactly the devices least likely to
+   * be looked at.
+   */
+  const local = browser();
+  local.set('mandoub.outbox', JSON.stringify([]));
+  Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: undefined });
+
+  const queue = await freshQueue();
+  await assert.rejects(() => queue.add('report', { id: 'unsafe' }), /تخزينًا آمنًا/);
+  assert.deepEqual(JSON.parse(local.get('mandoub.outbox') ?? '[]'), [], 'nothing was written to the unsafe store');
+});

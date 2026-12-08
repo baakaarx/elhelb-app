@@ -1,0 +1,355 @@
+/**
+ * Where the web outbox actually lives: IndexedDB, not localStorage.
+ *
+ * `localStorage` cannot hold a queue that two tabs write to. Web Locks gives mutual exclusion —
+ * that part works — but it does not make storage coherent inside the lock: Chromium keeps a
+ * per-renderer cache of the storage area, a write from another renderer arrives as a separate
+ * notification with no ordering against the lock release, and the HTML standard calls storage
+ * racy across processes. Two tabs therefore both take the lock in turn and still read different
+ * values for the same key. The queue is read-modify-write of one array, so the second tab writes
+ * back an array without the first tab's row: a row that was reported saved is gone, permanently.
+ *
+ * `server/test/queue-web-multitab.test.ts` reproduces that against the old `queue.web.ts`.
+ *
+ * IndexedDB does not have that problem: its transactions go through the storage backend rather
+ * than a per-renderer cache, so a read-modify-write inside one transaction sees every committed
+ * write. The whole queue is one record and every mutation is one `readwrite` transaction over it.
+ *
+ * ## The rule this file exists to obey
+ *
+ * An IndexedDB transaction commits itself when control returns to the event loop with no pending
+ * request. `await` on a promise that is not an IDB request — a `setTimeout`, another tab's
+ * message, a `Promise.all` around non-IDB work — is enough to close it, and the writes made after
+ * that await are silently dropped or throw `TransactionInactiveError`.
+ *
+ * So every function here creates a transaction, issues every request *synchronously* in the same
+ * task, and only then awaits the completion. The read-modify-write is expressed as: read, and in
+ * the read's `onsuccess`, compute and write. No `await` ever sits between a transaction's creation
+ * and its last request.
+ *
+ * ## What it deliberately keeps
+ *
+ * `localStorage['mandoub.outbox']` is still written, to match the database, after every commit.
+ * Browsers, tests and support tooling read that key, and a phone that queued reports under the old
+ * build has them there right now. It is a compatibility view, never a source of truth: nothing
+ * reads it to decide a write. On open, if the database has no queue and the old key has rows,
+ * those rows are migrated once, inside the transaction, and the old keys are removed only after
+ * it commits.
+ */
+
+const DB_NAME = 'mandoub-outbox';
+const DB_VERSION = 1;
+const STORE = 'outbox';
+/** One record holds the whole queue: every mutation is a transaction over this key. */
+const QUEUE_ID = 'queue';
+const OWNER_ID = 'owner';
+
+/** The key the old build wrote, and the key everything else still reads. */
+export const LEGACY_KEY = 'mandoub.outbox';
+export const LEGACY_OWNER_KEY = 'mandoub_outbox_owner';
+
+export const UNSUPPORTED = 'المتصفح لا يوفّر تخزينًا آمنًا للبيانات المعلّقة. لم نحفظ شيئًا ولم نمسح الموجود؛ استخدم متصفحًا حديثًا أو تطبيق الأندرويد.';
+export const OPEN_FAILED = 'تعذّر فتح تخزين البيانات المعلّقة على هذا المتصفح. لم نمسح أي بيانات؛ اطلب المساعدة قبل المتابعة.';
+export const SAVE_FAILED = 'تعذّر حفظ البيانات في تخزين المتصفح. لم تتغيّر بياناتك؛ أعد المحاولة، واطلب المساعدة إن تكرر.';
+export const UNREADABLE_LEGACY = 'تعذّر قراءة البيانات المعلّقة على هذا الهاتف؛ لم نمسحها. لا تحذف بيانات التطبيق أو المتصفح، واطلب المساعدة قبل المتابعة.';
+
+export class StoreUnavailable extends Error {
+  constructor(message: string = UNSUPPORTED) { super(message); this.name = 'StoreUnavailable'; }
+}
+
+interface QueueRecord {
+  id: string;
+  /** The item array, serialized. Parsing is the caller's job: it owns what a valid row is. */
+  items: string;
+}
+
+interface OwnerRecord {
+  id: string;
+  value: string | null;
+}
+
+function indexedDb(): IDBFactory | null {
+  return (globalThis as { indexedDB?: IDBFactory }).indexedDB ?? null;
+}
+
+/** True when this browser can run the queue safely. */
+export function outboxSupported(): boolean {
+  return indexedDb() !== null;
+}
+
+let opening: Promise<IDBDatabase> | null = null;
+/** The open connection, once resolved, so an explicit close does not have to wait for a promise. */
+let live: IDBDatabase | null = null;
+
+/**
+ * Forget the open connection.
+ *
+ * Exists so a test can model a fresh browser without fighting module caching: the connection is
+ * memoised per module instance, and a module instance is shared by everything that imports it. Not
+ * called by the application — there is one browser and one database for the life of the page.
+ */
+export function resetForTests(): void {
+  /*
+   * Synchronous, and it must be.
+   *
+   * The first version closed the connection inside a `.then`, which meant the next call could open
+   * the new database through the *old* memoised promise and read the previous test's rows. That is
+   * the exact failure mode this module exists to eliminate — a read against a stale view — and it
+   * was hiding in the test helper. `close()` aborts in-flight transactions, which is what closing a
+   * tab does.
+   */
+  live?.close();
+  live = null;
+  opening = null;
+}
+
+function openDatabase(): Promise<IDBDatabase> {
+  if (opening) return opening;
+  const factory = indexedDb();
+  if (!factory) return Promise.reject(new StoreUnavailable(UNSUPPORTED));
+  const attempt = new Promise<IDBDatabase>((resolve, reject) => {
+    let req: IDBOpenDBRequest;
+    try {
+      req = factory.open(DB_NAME, DB_VERSION);
+    } catch {
+      reject(new StoreUnavailable(OPEN_FAILED));
+      return;
+    }
+    req.onupgradeneeded = () => {
+      const database = req.result;
+      if (!database.objectStoreNames.contains(STORE)) database.createObjectStore(STORE, { keyPath: 'id' });
+    };
+    req.onsuccess = () => {
+      const database = req.result;
+      // A second tab opening a newer version waits for this one to close. Closing on
+      // `versionchange` lets an upgrade finish instead of wedging the queue for every tab.
+      database.onversionchange = () => {
+        database.close();
+        live = null;
+        if (opening === attempt) opening = null;
+      };
+      live = database;
+      resolve(database);
+    };
+    req.onerror = () => reject(new StoreUnavailable(OPEN_FAILED));
+    req.onblocked = () => reject(new StoreUnavailable(OPEN_FAILED));
+  });
+  opening = attempt;
+  // A failed open must not be remembered as the permanent answer: the next call retries.
+  attempt.catch(() => { if (opening === attempt) opening = null; });
+  return attempt;
+}
+
+/**
+ * Run one transaction, issuing every request in the same task.
+ *
+ * `body` receives a small request helper and must not await anything except those requests'
+ * callbacks: it is called synchronously after the transaction is created, and the transaction is
+ * committed when it returns. That constraint is the reason this signature exists instead of
+ * handing callers the raw store.
+ */
+/**
+ * One mutation at a time, in this tab.
+ *
+ * IndexedDB serialises conflicting transactions itself, so this is not what makes concurrent
+ * writes correct across tabs — the store's transactions are. What it fixes is *this* tab reading
+ * its own queue: two `mutateQueue` calls started in the same task each open a `readwrite`
+ * transaction, and the second's read can be scheduled against the state before the first commits.
+ * Queuing them makes the order the caller wrote, which is the order a user sees.
+ *
+ * This is a belt on top of the platform, and it exists because the defect it prevents is the one
+ * this file was written for: a read that lands before the write it should have seen. Relying on
+ * the exact scheduling of another implementation is how the `localStorage` version failed.
+ */
+let tail: Promise<unknown> = Promise.resolve();
+function serialized<T>(work: () => Promise<T>): Promise<T> {
+  const run = tail.then(work, work);
+  tail = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+function transaction<T>(
+  mode: IDBTransactionMode,
+  body: (ctx: {
+    get: <V>(key: string) => Promise<V | undefined>;
+    put: (value: unknown) => void;
+    delete: (key: string) => void;
+  }) => Promise<T>,
+): Promise<T> {
+  return openDatabase().then(database => {
+    let tx: IDBTransaction;
+    try {
+      tx = database.transaction(STORE, mode);
+    } catch {
+      // The database was closed by a `versionchange` from another tab between open and use.
+      if (opening) { opening = null; }
+      throw new StoreUnavailable(OPEN_FAILED);
+    }
+    const store = tx.objectStore(STORE);
+    /*
+     * `get` issues the request *and wires its handlers* in the same task.
+     *
+     * An earlier version returned an object whose `value(done)` attached `onsuccess` later, after
+     * an `await`. By then the transaction had auto-committed — IndexedDB commits when control
+     * returns to the event loop with no pending request — so the handler was set on a finished
+     * request, never fired, and the awaiting caller hung or read `undefined`. The symptom was the
+     * worst kind: two concurrent bumps emptied the queue with no error at all.
+     */
+    const ctx = {
+      get<V>(key: string) {
+        const req = store.get(key) as IDBRequest<V | undefined>;
+        return new Promise<V | undefined>((resolve, reject) => {
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error ?? new Error(SAVE_FAILED));
+        });
+      },
+      put(value: unknown) {
+        /*
+         * A full origin throws synchronously from `put` with a raw `QuotaExceededError`. That text
+         * is not a sentence an engineer can act on, and it is the one write failure a phone that
+         * has been offline for a week actually hits. Translate it at the point it is raised.
+         */
+        try { store.put(value); }
+        catch { throw new StoreUnavailable(SAVE_FAILED); }
+      },
+      delete(key: string) {
+        try { store.delete(key); }
+        catch { throw new StoreUnavailable(SAVE_FAILED); }
+      },
+    };
+    const completed = new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(new StoreUnavailable(SAVE_FAILED));
+      tx.onabort = () => reject(new StoreUnavailable(SAVE_FAILED));
+    });
+    // `body` issues its requests before the first `await` inside it, so the transaction stays
+    // alive; `completed` is awaited afterwards, when the queue is durable.
+    return body(ctx).then(result => completed.then(() => result), error => { completed.catch(() => {}); throw error; });
+  });
+}
+
+/** What a caller needs to decide a write: the queue text and the owner, read together. */
+export interface QueueState {
+  items: string;
+  owner: string | null;
+}
+
+function readLegacy(key: string): string | null {
+  try { return typeof localStorage === 'undefined' ? null : localStorage.getItem(key); }
+  catch { return null; }
+}
+
+function writeLegacy(key: string, value: string): void {
+  try { if (typeof localStorage !== 'undefined') localStorage.setItem(key, value); }
+  catch { /* a compatibility copy is best-effort; the IndexedDB row is the source of truth */ }
+}
+
+function removeLegacy(key: string): void {
+  try { if (typeof localStorage !== 'undefined') localStorage.removeItem(key); }
+  catch { /* the old key is ignored once the database has a queue */ }
+}
+
+/**
+ * Read the queue, migrating the old localStorage rows on the first call after an upgrade.
+ *
+ * `migrate` is supplied by `queue.web.ts`, which owns what a valid row is. It returns the text to
+ * store, or `null` for content that must not be migrated — corrupt data stays where it is, for a
+ * human, instead of being silently dropped.
+ */
+export async function readQueue(migrate: (legacy: string) => string | null): Promise<QueueState> {
+  const legacyText = readLegacy(LEGACY_KEY);
+  const legacyOwner = readLegacy(LEGACY_OWNER_KEY);
+  let migrated = false;
+  const state = await transaction('readwrite', async ctx => {
+    const record = await ctx.get<QueueRecord>(QUEUE_ID);
+    const ownerRow = await ctx.get<OwnerRecord>(OWNER_ID);
+    if (record) return { items: record.items, owner: ownerRow?.value ?? null };
+    /*
+     * Nothing in the database: a fresh install, or the first run after the upgrade. Writing the
+     * result inside this same transaction is what makes two tabs opening at once safe — the second
+     * sees the first's queue and migrates nothing.
+     */
+    /*
+     * Old content that this build cannot read is not «empty». Treating it as empty would start a
+     * fresh queue next to the engineer's unread rows and then overwrite the only copy on the next
+     * write. Refusing keeps the bytes exactly where they are, for a human.
+     */
+    if (legacyText !== null && migrate(legacyText) === null && legacyText.trim() !== '[]') {
+      throw new StoreUnavailable(UNREADABLE_LEGACY);
+    }
+    const fromLegacy = legacyText === null ? null : migrate(legacyText);
+    migrated = fromLegacy !== null;
+    const items = fromLegacy ?? '[]';
+    ctx.put({ id: QUEUE_ID, items } satisfies QueueRecord);
+    ctx.put({ id: OWNER_ID, value: legacyOwner } satisfies OwnerRecord);
+    return { items, owner: legacyOwner };
+  });
+  /*
+   * Only after the commit. If the tab dies between the commit and these lines, the next run finds
+   * a queue in the database and does not migrate again; the old keys are simply left, which is
+   * harmless. Removing them before the commit is the version that loses data.
+   */
+  if (migrated) {
+    removeLegacy(LEGACY_KEY);
+    removeLegacy(LEGACY_OWNER_KEY);
+  }
+  return state;
+}
+
+/**
+ * One mutation, one transaction.
+ *
+ * `fn` receives the parsed rows and returns the rows to store — the whole read-modify-write that
+ * the old code did between a lock and two storage calls. Throwing leaves the queue untouched,
+ * because the transaction aborts.
+ */
+export async function mutateQueue(
+  fn: (state: { rows: unknown[]; owner: string | null }) => { rows: unknown[]; owner?: string | null },
+  migrate: (legacy: string) => string | null,
+): Promise<void> {
+  /*
+   * Migrate first, before reading the rows to mutate.
+   *
+   * `mutateQueue` used to read straight from the database. On a browser that had just upgraded —
+   * rows still in `localStorage`, database empty — a `bump` (or any mutation that ran before a
+   * read) therefore mutated an empty queue and wrote `[]` back: the first write after the upgrade
+   * could erase everything the previous build had queued. `readQueue` performs the one-time
+   * migration; calling it here means no mutation can observe an empty database that is only empty
+   * because nobody has migrated yet.
+   */
+  await readQueue(migrate);
+  const result = await serialized(() => transaction('readwrite', async ctx => {
+    const record = await ctx.get<QueueRecord>(QUEUE_ID);
+    const ownerRow = await ctx.get<OwnerRecord>(OWNER_ID);
+    const owner = ownerRow?.value ?? null;
+    const outcome = fn({ rows: JSON.parse(record?.items ?? '[]') as unknown[], owner });
+    /*
+     * A mutation that forgets to return its rows must not be read as «store nothing». That is not
+     * a hypothetical: an earlier version of the caller returned `{ items }` while this function
+     * read `rows`, so every bump serialised `undefined` and emptied the queue — a worse defect than
+     * the one this file was written to fix, and it would have been silent. Refusing here turns a
+     * lost queue into a failed write that the caller reports.
+     */
+    /*
+     * The caller must hand back rows, not a differently-named copy of them.
+     *
+     * This check exists because the name was wrong once and nothing caught it: the operations
+     * returned `{ items }`, this function read `outcome.rows`, `JSON.stringify(undefined)` was not
+     * an array, and five operations emptied the queue. Rejecting an object that names its rows
+     * something else turns that silent loss into a failed write the caller reports.
+     */
+    const named = outcome as unknown as { items?: unknown };
+    if (named.items !== undefined && outcome.rows === undefined) throw new StoreUnavailable(SAVE_FAILED);
+    if (!Array.isArray(outcome.rows)) throw new StoreUnavailable(SAVE_FAILED);
+    const nextOwner = outcome.owner === undefined ? owner : outcome.owner;
+    const serialized = JSON.stringify(outcome.rows);
+    ctx.put({ id: QUEUE_ID, items: serialized } satisfies QueueRecord);
+    ctx.put({ id: OWNER_ID, value: nextOwner } satisfies OwnerRecord);
+    return { serialized, owner: nextOwner };
+  }));
+  // The compatibility view, after the commit. A failure here must not fail the write: the rows are
+  // already durable where the queue reads them.
+  writeLegacy(LEGACY_KEY, result.serialized);
+  if (result.owner === null) removeLegacy(LEGACY_OWNER_KEY);
+  else writeLegacy(LEGACY_OWNER_KEY, result.owner);
+}

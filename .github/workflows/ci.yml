@@ -153,29 +153,9 @@ jobs:
         id: e2e
         env:
           PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: ${{ steps.browser.outputs.path }}
-          E2E_SKIP_OUTBOX_LOCK: '1'
         run: |
           set -o pipefail
           npm run test:e2e 2>&1 | tee playwright.log
-      # `outbox-lock` is quarantined, and it is the only one.
-      #
-      # It fails intermittently, and `docs/عيب-معروف-سباق-الطابور.md` now proves why: the web
-      # outbox loses a saved row when two tabs write at once, because `localStorage` is not made
-      # coherent by holding a Web Lock. The test is correct and it is catching a real defect that
-      # is not fixed yet (IndexedDB backbone + migration, its own change).
-      #
-      # Leaving it in the blocking suite means every delivery is verified by a run that goes red
-      # at random — and a randomly red pipeline teaches people to re-run until green, which is
-      # how the *next* real failure gets waved through. So it runs separately, its result is
-      # reported, and it does not mask the other 70 specs. This step is `continue-on-error`
-      # deliberately; it must be removed in the same change that fixes the queue.
-      - name: Outbox race (known defect, does not block)
-        continue-on-error: true
-        env:
-          PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: ${{ steps.browser.outputs.path }}
-        run: |
-          npx playwright test e2e/outbox-lock.spec.ts --reporter=list 2>&1 | tee outbox-lock.log
-          exit ${PIPESTATUS[0]}
       # The browser check on the delivered artifacts.
       #
       # `test:e2e` above drives the dashboard through Vite's development server. This builds the
