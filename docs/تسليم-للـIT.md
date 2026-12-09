@@ -322,3 +322,12 @@ node -v 2>/dev/null; docker --version
 ```
 
 والملف ده كله باقي في الريبو على المسار `docs/تسليم-للـIT.md` — لو عدّلته، عدّله هناك.
+
+**لو حابب تختصر:** الأربعة دول بيقولوا ٩٠٪ من الحالة:
+
+```bash
+sudo docker logs elhelp --tail 100     # السيرفر بيقول إيه
+curl -s http://127.0.0.1:3000/api/health
+sudo docker ps -a --filter name=elhelp # الحاوية بترجع؟
+df -h /var/lib/elhelp                  # القرص فيه مكان؟
+```
