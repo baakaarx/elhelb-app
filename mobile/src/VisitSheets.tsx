@@ -9,7 +9,7 @@ import { colors, fonts, radius, space } from './theme';
 import { listMatches } from './listSearch';
 import { Body, Button, Card, Empty, Field, Row, Sheet } from './ui';
 import type { FieldBundle } from './useField';
-import { customerStageLabels, visitPurposeLabels, type Customer, type User, type Visit, type VisitPurpose } from './types';
+import { customerStageLabels, visitPurposeLabels, type Customer, type Visit, type VisitPurpose } from './types';
 
 const purposes: VisitPurpose[] = ['visit', 'order', 'note', 'issue', 'other'];
 const haptic = () => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => undefined); };
@@ -92,7 +92,7 @@ export function CustomerPicker({ field, selected, search, onSearch, onSelect }: 
   );
 }
 
-export function CheckInSheet({ visible, onClose, field, user }: { visible: boolean; onClose: () => void; field: FieldBundle; user: User }) {
+export function CheckInSheet({ visible, onClose, field }: { visible: boolean; onClose: () => void; field: FieldBundle }) {
   const [customerId, setCustomerId] = useState('');
   const [search, setSearch] = useState('');
   const [purpose, setPurpose] = useState<VisitPurpose>('visit');

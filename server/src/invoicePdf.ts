@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { Content, TDocumentDefinitions } from 'pdfmake/interfaces.js';
 import type { Row } from './db.js';
 import { customerRef, type SalesPeriodReport } from './salesPeriodReport.js';
+import { repairPdfkitText } from './pdfText.js';
 
 const require=createRequire(import.meta.url);
 const PdfPrinter=require('pdfmake') as new (fonts:Record<string,Record<string,string>>)=>{
@@ -57,8 +58,22 @@ function wrap(value:unknown,width:number,size=10,strong=false):{text:string}[] {
   });
   return inlines.length?inlines:[{text:'—'}];
 }
+/*
+ * Cairo Bold splits Arabic mid-word in the text layer.
+ *
+ * pdfmake measures a bold run with `widthOfString` against the bold face, then pdfkit draws it —
+ * and the two disagree by about 10% on this font (72.4pt against 66.0pt for the same string). The
+ * disagreement makes pdfkit start a new run inside a word, and a reader joins runs left to right:
+ * «الباقي وقت البيع» copied as «الباق» + «ي وقت البيع». Measured both ways, the split appears only
+ * when `bold` is set; the same string in the regular face arrives as one run and reads correctly.
+ *
+ * Arabic labels are therefore drawn in the regular face with a darker colour, which keeps them
+ * visually distinct without asking pdfmake and pdfkit to agree on a width they do not agree on.
+ * Latin and numeric values keep their bold styling; they have no joining to break.
+ */
+const isArabic=(value:unknown)=>/[\u0621-\u063a\u0641-\u064a\u066e-\u06d3\u06fa-\u06fc]/.test(String(value??''));
 const text=(value:unknown,width:number,opts:{fontSize?:number;bold?:boolean;color?:string;alignment?:'left'|'center'|'right';margin?:[number,number,number,number];fillColor?:string}={}):Content=>({
-  text:wrap(value,width,opts.fontSize??10,opts.bold??false),alignment:'right',...opts,
+  text:wrap(value,width,opts.fontSize??10,(opts.bold??false)&&!isArabic(value)),alignment:'right',...opts,
 });
 const n=(amount:number,decimals:number)=>new Intl.NumberFormat('en-US',{minimumFractionDigits:decimals,maximumFractionDigits:decimals}).format(amount);
 const cash=(p:unknown)=>n(Number(p)/100,2);
@@ -74,9 +89,28 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
  const r=data.record;
  const c=data.snapshot??{customerName:r.currentName,phone:r.currentPhone,governorate:r.currentGovernorate,district:r.currentDistrict,village:r.currentVillage,warehouseName:r.currentWarehouse,repName:''};
  const widths=[90,80,70,224]; // PDFMake columns are LTR; the product is on the right.
- const table:Content[][]=[ [hdr(data.events.length?'القيمة قبل التصحيح':'القيمة',widths[0]),hdr('سعر الوحدة',widths[1]),hdr('الكمية',widths[2]),hdr('الصنف والعبوة',widths[3])] ];
- for(const l of data.lines)table.push([numberCell(cash(l.amount)),numberCell(cash(l.price)),text(`${qty(l.qty)} ${l.unit}`,widths[2]-10,{alignment:'center'}),text([l.name,l.unit,l.unitSize].filter(Boolean).join(' · '),widths[3]-10)]);
- const label=(name:string,value:unknown):Content=>({columns:[{text:wrap(value||'—',340),alignment:'right',width:'*'},{text:wrap(name,120,10,true),alignment:'right',width:130,bold:true,color:'#426351'}],columnGap:8,margin:[0,2,0,2]});
+ const table:Content[][]=[ [hdr('القيمة',widths[0]),hdr('سعر الوحدة',widths[1]),hdr('الكمية',widths[2]),hdr('الصنف والعبوة',widths[3])] ];
+ for(const l of data.lines){
+  table.push([numberCell(cash(l.amount)),numberCell(cash(l.price)),text(`${qty(l.qty)} ${l.unit}`,widths[2]-10,{alignment:'center'}),text([l.name,l.unit,l.unitSize].filter(Boolean).join(' · '),widths[3]-10)]);
+  /*
+   * The return goes under the item it reduced, in the same four columns, so the reader subtracts it
+   * by eye and reaches the total printed below. A footnote would make him hunt for the arithmetic.
+   */
+  if(Number(l.returned)>0){
+    const back=Number(l.correctedAmount);
+    table.push([numberCell('− '+cash(back)),numberCell(cash(l.price)),text(`− ${qty(l.returned)} ${l.unit}`,widths[2]-10,{alignment:'center'}),text(`↳ مرتجع · ${l.name}`,widths[3]-10,{color:'#8a5a2b'})]);
+  }
+ }
+ /*
+  * Arabic labels go through `text()` like every other run, which drops `bold` for Arabic (see the
+  * note on `text`): the bold face is the one that makes pdfkit split a label mid-word. The darker
+  * colour keeps the label distinct from its value without depending on a width pdfmake and pdfkit
+  * disagree about.
+  */
+ const label=(name:string,value:unknown):Content=>({columns:[
+   text(value||'—',320),
+   { ...(text(name,150,{fontSize:10,color:'#2f4a3e'}) as unknown as Record<string, unknown>), width:158 } as unknown as Content,
+ ],columnGap:8,margin:[0,2,0,2]});
  const section=(title:string):Content=>text(title,480,{fontSize:12,bold:true,color:'#1f5a3d',margin:[0,12,0,5]});
  const content:Content[]=[
   {columns:[
@@ -91,11 +125,27 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
   label('مسؤول التسجيل',r.actorName),
   label(data.snapshot?'العميل':'العميل (البيانات الحالية)',c.customerName),label('الهاتف',c.phone),
   label('العنوان',[c.governorate,c.district,c.village].filter(Boolean).join(' · ')),
-  section(data.events.length?'الأصناف قبل التصحيح':'الأصناف'),
+  section('الأصناف'),
   {table:{headerRows:1,widths,body:table},layout:tableLayout},
+  ...(()=>{
+    const back=data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0);
+    const net=Number(r.total)-back;
+    const rows:Content[]=[label('إجمالي الفاتورة',cash(r.total))];
+    if(back>0){
+      rows.push(label('المرتجع','− '+cash(back)));
+      rows.push(label('الصافي بعد المرتجع',cash(net)));
+    }
+    return rows;
+  })(),
   text('كل الأسعار والقيم بالجنيه المصري',480,{fontSize:9,color:'#597469',margin:[0,4,0,0]}),
   section('ملخص وقت البيع'),
-  label(data.events.length?'الإجمالي قبل التصحيح':'الإجمالي',cash(r.total)),label('المدفوع وقت البيع',cash(r.paid)),label('الباقي وقت البيع',cash(Number(r.total)-Number(r.paid))),
+  label('المدفوع وقت البيع',cash(r.paid)),
+  ...(()=>{
+    const balance=Number(r.total)-data.lines.reduce((sum,l)=>sum+Number(l.correctedAmount),0)-Number(r.paid);
+    /* Negative means the customer paid more than the goods come to. Naming the direction is the
+       difference between an invoice and a demand for money we do not owe. */
+    return [balance<0?label('رصيد لصالح العميل',cash(-balance)):label('الباقي على العميل',cash(balance))];
+  })(),
   text('المبالغ تخص وقت البيع؛ الدفعات اللاحقة تُراجع في كشف حساب العميل.',480,{fontSize:9,color:'#597469',margin:[0,6,0,0]}),
  ];
  if(data.events.length){
@@ -120,7 +170,7 @@ export function invoicePdf(data:InvoicePdfData,timezone:string,generatedAt:numbe
   info:{title:`Invoice ${String(r.invoiceNumber)}`,subject:'Company sales invoice'},
   footer:(page:number,pages:number)=>({text:`${page} / ${pages}`,alignment:'center',fontSize:9,color:'#71857a',margin:[0,12,0,0]}),content};
  return new Promise((resolve,reject)=>{
-  const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];
+  const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];repairPdfkitText(stream);
   stream.on('data',(chunk:Buffer)=>chunks.push(chunk));stream.on('end',()=>resolve(Buffer.concat(chunks)));stream.on('error',reject);stream.end();
  });
 }
@@ -154,5 +204,5 @@ export function salesPeriodPdf(report:SalesPeriodReport):Promise<Buffer> {
  const doc:TDocumentDefinitions={pageSize:'A4',pageMargins:[38,30,38,42],defaultStyle:{font:'Cairo',fontSize:10,lineHeight:1.15},
   info:{title:`Sales ${report.period}`,subject:'Confirmed sales report'},
   footer:(page:number,pages:number)=>({text:`${page} / ${pages}`,alignment:'center',fontSize:9,color:'#71857a',margin:[0,12,0,0]}),content};
- return new Promise((resolve,reject)=>{const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];stream.on('data',(chunk:Buffer)=>chunks.push(chunk));stream.on('end',()=>resolve(Buffer.concat(chunks)));stream.on('error',reject);stream.end();});
+ return new Promise((resolve,reject)=>{const stream=printer.createPdfKitDocument(doc),chunks:Buffer[]=[];repairPdfkitText(stream);stream.on('data',(chunk:Buffer)=>chunks.push(chunk));stream.on('end',()=>resolve(Buffer.concat(chunks)));stream.on('error',reject);stream.end();});
 }

@@ -11,7 +11,7 @@ const login=await client.post('/api/auth/login').send({email:'invoice@test.local
 const send=async(path:string,body:object)=>{const r=await client.post(path).set(auth).send(body);assert.ok(r.status<300,`${path}: ${r.status} ${JSON.stringify(r.body)}`);return r.body;};
 const get=async(path:string)=>{const r=await client.get(path).set(auth);assert.equal(r.status,200,JSON.stringify(r.body));return r.body;};
 const w=(await send('/api/warehouse/warehouses',{name:'مخزن اختبار الفاتورة'})).warehouse;
-const c=(await send('/api/customers',{name:'عميل الفاتورة',phone:'01012345678',governorate:'الإسكندرية',district:'العامرية'})).customer;
+const c=(await send('/api/customers',{name:'مزرعة السلام',phone:'01012345678',governorate:'الإسكندرية',district:'العامرية'})).customer;
 const products=[];
 for(let i=1;i<=40;i++){
  const name=i===40?'صنف رقم 40 ACME-40 '+ 'س'.repeat(90):i===39?'صنف زراعي رقم ٣٩ ACME-39':i===38?'صنف رقم -38 ACME-38 حجم 1,234.50 لتر':`صنف زراعي رقم ${i} ACME-${i}`;
@@ -35,6 +35,15 @@ test('invoice PDF is private, valid, contains all rows, accurate numbers and spa
  const all=pages.flat().join(' ');
  assert.ok(all.includes('مسؤول التسجيل'));assert.ok(all.includes(String(d.record.actorName)));
  for(let i=1;i<=40;i++)assert.ok(all.includes(`ACME-${i}`),`missing or reversed product code ACME-${i}`);
+ /*
+  * Arabic labels used to be drawn in the bold face, which pdfmake measures at one width and pdfkit
+  * draws at another; pdfkit then started a new run inside a word and a reader joined the pieces left
+  * to right, so «الباقي وقت البيع» copied as «الباق» + «ي وقت البيع». The codes above survive that
+  * fault, which is why it went unnoticed — they are Latin and never split. These labels are whole
+  * words and must come back whole.
+  */
+ for (const label of ['المدفوع وقت البيع', 'الباقي على العميل', 'مسؤول التسجيل', 'رقم الفاتورة', 'تاريخ البيع'])
+  assert.ok(all.includes(label), `label «${label}» did not survive copying: ${all.slice(0, 300)}`);
  assert.ok(all.includes('فاتورة معتمدة من مجموعة الهلب جروب'));assert.ok(!all.includes('ليست فاتورة'));
  assert.ok(all.includes('1.5'), 'pack size is not reversed');assert.ok(all.includes('1,234.50'));assert.ok(all.includes('-38'));assert.ok(all.includes('2,000.00'));assert.ok(all.includes('1,990.00'));assert.equal(d.record.invoiceNumber,1);assert.ok(!all.replace(/\s/g,'').includes(id));
  const ops=await (await doc.getPage(1)).getOperatorList();assert.ok(ops.fnArray.includes(85)||ops.fnArray.includes(82),'company logo is embedded as an image');

@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import type { TDocumentDefinitions, Content } from 'pdfmake/interfaces.js';
 import type { DailyReport } from './dailyReports.js';
+import { repairPdfkitText } from './pdfText.js';
 
 const require = createRequire(import.meta.url);
 // pdfmake 0.2 exposes a synchronous printer; keep the dependency server-side only.
@@ -9,12 +10,16 @@ const PdfPrinter = require('pdfmake') as new (fonts: Record<string, Record<strin
   createPdfKitDocument(doc: TDocumentDefinitions): NodeJS.ReadableStream & { end(): void };
 };
 const fontkit = require('@foliojs-fork/fontkit') as { openSync(path: string): { unitsPerEm: number; layout(text: string): { advanceWidth: number } } };
-const fontRoot = join(dirname(require.resolve('@expo-google-fonts/noto-naskh-arabic/package.json')));
+// Noto Naskh emits control characters for a number of joined pairs — `مزرعة` extracted with
+// \u0001 and \u0005 inside it — and no repair of the text layer can recover characters that were
+// never written. Cairo shapes the same words correctly once the ligature entries are reversed, so
+// both documents use it and read back the same way.
+const fontRoot = join(dirname(require.resolve('@expo-google-fonts/cairo/package.json')));
 const fontPaths = {
-  normal: join(fontRoot, '400Regular/NotoNaskhArabic_400Regular.ttf'),
-  bold: join(fontRoot, '700Bold/NotoNaskhArabic_700Bold.ttf'),
-  italics: join(fontRoot, '400Regular/NotoNaskhArabic_400Regular.ttf'),
-  bolditalics: join(fontRoot, '700Bold/NotoNaskhArabic_700Bold.ttf'),
+  normal: join(fontRoot, '400Regular/Cairo_400Regular.ttf'),
+  bold: join(fontRoot, '700Bold/Cairo_700Bold.ttf'),
+  italics: join(fontRoot, '400Regular/Cairo_400Regular.ttf'),
+  bolditalics: join(fontRoot, '700Bold/Cairo_700Bold.ttf'),
 };
 const printer = new PdfPrinter({ Naskh: fontPaths });
 const measured = { normal: fontkit.openSync(fontPaths.normal), bold: fontkit.openSync(fontPaths.bold) };
@@ -114,6 +119,9 @@ export function dailyReportPdf(report: DailyReport, timezone: string): Promise<B
   };
   return new Promise((resolve, reject) => {
     const stream = printer.createPdfKitDocument(doc);
+    // The page is drawn from the same glyph ids either way; this only corrects the text map a
+    // reader copies from. See docs/عيب-النص-العربي-في-PDF.md.
+    repairPdfkitText(stream);
     const chunks: Buffer[] = [];
     stream.on('data', (chunk: Buffer) => chunks.push(chunk));
     stream.on('end', () => resolve(Buffer.concat(chunks)));

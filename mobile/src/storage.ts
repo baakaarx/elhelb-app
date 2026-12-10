@@ -14,7 +14,6 @@ const OUTBOX_OWNER_KEY = 'mandoub_outbox_owner';
 const ACTIVE_USER_KEY = 'mandoub_active_user';
 const GPS_SAVE_WARNING_KEY = 'mandoub_gps_save_warning';
 const OFFLINE_SESSION_KEY = 'mandoub_offline_session_v1';
-const OFFLINE_CACHE_PREFIX = 'mandoub_field_cache_v1';
 
 // SecureStore has no web implementation; the packaged web build uses localStorage.
 const web = Platform.OS === 'web' && typeof localStorage !== 'undefined';

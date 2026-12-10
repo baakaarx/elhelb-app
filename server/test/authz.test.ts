@@ -273,7 +273,7 @@ test('every route is either in the contract or declared public', async () => {
     'GET /api/idle-reports.csv', 'GET /api/monthly', 'GET /api/monthly.csv', 'GET /api/monthly.xlsx',
     'GET /api/agent/status', 'GET /api/agent/skills', 'POST /api/agent/refresh',
     'PATCH /api/reports/:id', 'DELETE /api/reports/:id', 'PATCH /api/daily-reports/:id',
-    'GET /api/storage', 'GET /api/customers/areas', 'POST /api/customers/assign-area',
+    'GET /api/customers/areas', 'POST /api/customers/assign-area',
     'POST /api/customers', 'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
     'POST /api/customers/:id/assign', 'POST /api/products', 'PATCH /api/products/:id',
     'PUT /api/products/:id/prices', 'DELETE /api/products/:id', 'POST /api/orders/:id/price',
@@ -313,9 +313,9 @@ test('every route is either in the contract or declared public', async () => {
     'POST /api/field-collections/', 'GET /api/field-collections/', 'GET /api/field-collections/mine',
     'GET /api/field-collections/:id/image', 'PATCH /api/field-collections/:id',
     'DELETE /api/field-collections/:id',
-    // Stock and warehouse: engineers count and read; the settlement and supplier-return screens are
-    // manager-only, checked inside `stock.ts` where the routes are declared.
-    'POST /api/stock/counts', 'POST /api/stock/supplier-returns', 'GET /api/stock/settlements',
+    // Stock and warehouse: engineers count and read; the settlement screen is manager-only,
+    // checked inside `stock.ts` where the routes are declared.
+    'POST /api/stock/counts', 'GET /api/stock/settlements',
     'POST /api/stock/lots', 'POST /api/stock/lots/assign', 'GET /api/stock/lots',
     'GET /api/stock/expiring', 'GET /api/warehouse/products', 'POST /api/warehouse/products',
     'GET /api/warehouse/warehouses', 'POST /api/warehouse/warehouses', 'GET /api/warehouse/stock',
@@ -357,4 +357,42 @@ test('every route is either in the contract or declared public', async () => {
 
   const stale = [...adminRoutes, ...engineerRoutes].filter(route => !routes.has(route));
   assert.deepEqual(stale, [], `قوائم فيها مسارات مالها وجود:\n${stale.join('\n')}`);
+});
+
+/*
+ * A warehouse account is an `admin` whose session is confined to /api/warehouse/*. That confinement
+ * lives in `requireAuth`, one line away from any future route, and nothing asserted it: the dashboard
+ * hides the stock screens from this account, so a leak would only surface through the API — exactly
+ * the path the confinement exists to close.
+ *
+ * The lot routes matter most. `GET /api/stock/lots` without a `warehouseId` returns every lot in
+ * every warehouse, and `POST /api/stock/lots` receives goods into any warehouse a caller names. A
+ * warehouse account has no warehouse of its own in this schema (there is no user-to-warehouse link
+ * yet), so «its own lots» cannot be expressed and the account is refused entirely. When that link is
+ * added, this test is the place to change: the account should read and receive against its own
+ * warehouse only, not all of them.
+ */
+test('a warehouse account cannot reach the stock lot ledger', async () => {
+  const created = await client.post('/api/staff').set(asAdmin(adminToken))
+    .send({ name: 'مسؤول مخزن', email: 'warehouse.authz@test.local', password: 'WarehousePass123!', accessScope: 'warehouse' });
+  assert.ok([200, 201].includes(created.status), JSON.stringify(created.body));
+  const token = await login('warehouse.authz@test.local', 'WarehousePass123!');
+  const account = { 'X-Mandoub-Token': token, 'X-Mandoub-Client': 'admin' };
+
+  const attempts: Array<[string, () => Promise<{ status: number }>]> = [
+    ['GET all lots', () => client.get('/api/stock/lots').set(account)],
+    ['GET expiring', () => client.get('/api/stock/expiring').set(account)],
+    ['POST receive a lot', () => client.post('/api/stock/lots').set(account)
+      .send({ id: crypto.randomUUID(), warehouseId: 'any', productId: 'any', batch: 'B1', expiresOn: '2027-01-01', qty: 1 })],
+    ['POST assign a lot', () => client.post('/api/stock/lots/assign').set(account)
+      .send({ id: crypto.randomUUID(), warehouseId: 'any', productId: 'any', lotId: 'any', qty: 1 })],
+  ];
+  for (const [label, call] of attempts) {
+    const response = await call();
+    assert.equal(response.status, 403, `${label} was not refused for a warehouse account: ${response.status}`);
+  }
+
+  // And the office is still allowed, so the refusals above are about the account and not a broken route.
+  const office = await client.get('/api/stock/lots').set(asAdmin(adminToken));
+  assert.equal(office.status, 200, JSON.stringify(office.body));
 });

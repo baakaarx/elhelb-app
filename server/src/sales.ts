@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import type { Request } from 'express';
 import { hasDecimalPrecision } from './decimal.js';
 import { foldSearch, searchColumn } from './search.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -130,6 +131,19 @@ const bodyEntry = z.object({id,customerId:entityId,amount:money,method:z.enum(PA
 const openingCorrectionBody=z.object({id,reason:z.string().trim().min(5).max(500),balancePiasters:z.number().int().safe(),revision:z.number().int().nonnegative(),
   amountPiasters:z.number().int().refine(value=>value!==0,{message:'اكتب فرق المديونية.'})}).strict();
 
+/**
+ * A correction carries *how much is being taken off*, not what the line becomes.
+ *
+ * `correctedMilli` of `3000` on a line of `10000` means three units came back, leaving seven —
+ * not «the invoice is now three units». It is applied as `corrected = line.corrected + 3000` and
+ * refused with `QUANTITY` once the running total passes the line's own quantity, so corrections
+ * are additive and each one only has to describe itself.
+ *
+ * The distinction is easy to read backwards, and reading it backwards is silent: a caller who
+ * sent the remaining quantity would see a smaller refund than intended — `7000` off a line of
+ * `10000` leaves `3000` on the invoice where `7000` was meant, and nothing errors. It was written
+ * the other way round in a review of this file before this paragraph existed.
+ */
 const correctionBody=z.object({id,reason:z.string().trim().min(5).max(500),balancePiasters:z.number().int().safe(),revision:z.number().int().nonnegative(),
   lines:z.array(z.object({lineId:entityId,correctedMilli:z.number().int().nonnegative().max(100_000_000),returnedMilli:z.number().int().nonnegative().max(100_000_000),damagedMilli:z.number().int().nonnegative().max(100_000_000).optional(),stockKind:z.enum(['returned','error']).nullable()}).strict()).max(100),
   cash:z.object({kind:z.enum(['error','refund']),amountPiasters:z.number().int().positive().max(100_000_000_000)}).strict().nullable()}).strict();
@@ -137,7 +151,17 @@ const correctionBody=z.object({id,reason:z.string().trim().min(5).max(500),balan
 /** Office-only confirmed sales; a priced order is not itself a sale or a payment. */
 
 
-export function createSalesRouter(store: Store, timezone:string, onOrderSold:(orderId:string)=>void = ()=>{}) {
+/**
+ * A failure caught inside a route, written to the incident log.
+ *
+ * Three exports here — the period report and the invoice PDF — build a document and catch their own
+ * failure to answer 500. The global error handler never sees them, so `console.error` was the only
+ * trace: it reaches `journald`, which rotates itself in weeks, and not the file the operator reads.
+ * Optional so the existing tests and scripts that build this router do not have to supply it.
+ */
+export type RecordRouteError = (req: Request, error: unknown, status: number) => void;
+
+export function createSalesRouter(store: Store, timezone:string, onOrderSold:(orderId:string)=>void = ()=>{}, recordError: RecordRouteError = ()=>{}) {
   const router = Router();
   // Full office authorization is applied by the parent router. Every export is generated from
   // the same confirmed-sales calculation, and never returns a silently truncated report.
@@ -155,7 +179,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
     }catch(error){
       const status=(error as {statusCode?:number}).statusCode;
       if(status===400||status===413){res.status(status).json({error:(error as Error).message});return;}
-      console.error('[sales period export]',error);res.status(500).json({error:'تعذر إنشاء تقرير المبيعات. حاول مرة أخرى.'});
+      recordError(req,error,500);console.error('[sales period export]',error);res.status(500).json({error:'تعذر إنشاء تقرير المبيعات. حاول مرة أخرى.'});
     }
   });
   const warehouseHasUpdatedAt = store.hasColumn('warehouses', 'updated_at');
@@ -353,6 +377,32 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
   });
   // Search the full invoice history, not just the overview's latest 50. Keep filtering and
   // pagination on the server and use bound parameters; a search never changes accounting.
+  /**
+   * An invoice, by the number written on the paper.
+   *
+   * The return screen asks the person holding the receipt for the number he can read — «فاتورة ١١٥» —
+   * not for a UUID he has never seen. Returns the sale id so the correction endpoints, which work in
+   * ids, can be reached from a number. `null` when no invoice carries it; the screen then says so
+   * instead of guessing, because a return against the wrong invoice moves the wrong money.
+   */
+  router.get('/invoice-by-number/:number', (req,res) => {
+    const raw=String(req.params.number??'').trim();
+    // Invoice numbers are positive integers. Anything else is a typed mistake, not an id.
+    if(!/^[0-9]{1,9}$/.test(raw) || Number(raw)<1){res.status(400).json({error:'رقم الفاتورة أرقام صحيحة موجبة.',code:'NUMBER_INVALID'});return;}
+    // The net total, not the original: an invoice with a return on it is worth what is left of it,
+    // and the screen that opened it is about to record another return against that remainder.
+    const row=store.get(`SELECT s.id AS saleId,n.number AS invoiceNumber,c.name AS customerName,w.name AS warehouseName,
+        (SELECT COALESCE(SUM(l.line_piasters),0) FROM office_sales_lines_net_v1 l WHERE l.sale_id=s.id) AS total,
+        s.total_piasters AS original,s.paid_piasters AS paid,s.created_at AS createdAt
+      FROM office_invoice_numbers_v1 n JOIN office_sales_v1 s ON s.id=n.sale_id
+      JOIN customers c ON c.id=s.customer_id JOIN warehouses w ON w.id=s.warehouse_id
+      WHERE n.number=?`,Number(raw));
+    res.setHeader('Cache-Control','private, no-store');
+    if(!row){res.status(404).json({error:`مفيش فاتورة برقم ${raw}. راجع الرقم اللي على الورقة.`,code:'INVOICE_NOT_FOUND'});return;}
+    res.json({invoice:{saleId:row.saleId,invoiceNumber:Number(row.invoiceNumber),customerName:row.customerName,
+      warehouseName:row.warehouseName,total:Number(row.total)/100,original:Number(row.original)/100,
+      paid:Number(row.paid)/100,createdAt:row.createdAt}});
+  });
   router.get('/invoices', (req,res) => {
     if (req.query.q !== undefined && typeof req.query.q !== 'string') { res.status(400).json({error:'راجع عبارة البحث.'}); return; }
     const query=foldSearch(String(req.query.q ?? ''));
@@ -562,10 +612,22 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
          FROM office_correction_lines_v1 cl JOIN office_sales_lines_v1 l ON l.id=cl.line_id
          LEFT JOIN damaged_return_lines_v1 d ON d.correction_id=cl.correction_id AND d.line_id=cl.line_id
          LEFT JOIN warehouses w ON w.id=d.warehouse_id WHERE cl.correction_id=? ORDER BY l.rowid`,e.id)}));
+    /*
+     * `stockKind` is the kind of the return already recorded on a line.
+     *
+     * The correction route requires it on every line that returns quantity and refuses the whole
+     * request otherwise. Without the column a caller rebuilding a correction from this response has
+     * the returned quantity but no kind and no way to learn one, so the correction cannot be
+     * submitted at all — and the screen reports a validation error about the lines rather than a
+     * field the API never sent. The newest correction's kind wins, because a correction is replayed
+     * against the state it was read from.
+     */
     const lines=sale?store.all(`SELECT l.id,l.product_name AS name,l.unit,l.unit_size AS unitSize,l.milli_qty AS qty,l.price_piasters AS price,l.line_piasters AS amount,
       COALESCE((SELECT SUM(corrected_milli) FROM office_correction_lines_v1 cl WHERE cl.line_id=l.id),0) AS corrected,
       COALESCE((SELECT SUM(returned_milli) FROM office_correction_lines_v1 cl WHERE cl.line_id=l.id),0) AS returned,
-      COALESCE((SELECT SUM(amount_piasters) FROM office_correction_lines_v1 cl WHERE cl.line_id=l.id),0) AS correctedAmount
+      COALESCE((SELECT SUM(amount_piasters) FROM office_correction_lines_v1 cl WHERE cl.line_id=l.id),0) AS correctedAmount,
+      (SELECT cl.stock_kind FROM office_correction_lines_v1 cl
+        WHERE cl.line_id=l.id AND cl.stock_kind IS NOT NULL ORDER BY cl.rowid DESC LIMIT 1) AS stockKind
       FROM office_sales_lines_v1 l WHERE l.sale_id=? ORDER BY l.rowid`,targetId):[];
     const snapshot=sale?store.get('SELECT customer_name AS customerName,phone,governorate,district,village,warehouse_name AS warehouseName,rep_name AS repName FROM office_invoice_snapshots_v1 WHERE sale_id=?',targetId):null;
     const version=createHash('sha256').update(JSON.stringify({record,snapshot:snapshot??null,lines,events})).digest('hex');
@@ -601,7 +663,7 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       const bytes=await invoicePdf(current,timezone,Date.now());
       res.setHeader('Cache-Control','private, no-store');res.setHeader('Content-Type','application/pdf');
       res.setHeader('Content-Disposition',`attachment; filename="invoice-${current.record.invoiceNumber}.pdf"`);res.send(bytes);
-    }catch(error){console.error('[invoice pdf]',error);res.status(500).json({error:'تعذر إنشاء ملف الفاتورة. حاول مرة أخرى.'});}
+    }catch(error){recordError(req,error,500);console.error('[invoice pdf]',error);res.status(500).json({error:'تعذر إنشاء ملف الفاتورة. حاول مرة أخرى.'});}
   });
   router.get('/corrections/:type/:targetId',(req,res)=>{
     const type=String(req.params.type),targetId=String(req.params.targetId);
@@ -684,6 +746,16 @@ export function createSalesRouter(store: Store, timezone:string, onOrderSold:(or
       if(current.balancePiasters!==data.balancePiasters || current.revision!==data.revision)throw Error('STALE');
       if(new Set(data.lines.map(l=>l.lineId)).size!==data.lines.length || (type==='receipt'&&data.lines.length))throw Error('LINES');
       if(!data.cash&&!data.lines.some(l=>l.correctedMilli||l.returnedMilli))throw Error('EMPTY');
+      /*
+       * The cash ceiling is what is still recorded as paid on this operation.
+       *
+       * A refund is not a free-standing payment: it gives back money the customer already handed
+       * over, so the invoice stops being settled for that amount and the balance rises again. That
+       * is why a refund larger than what remains paid is refused — there is no more of his money in
+       * the till to give. A refund larger than the *return* is a different thing and is allowed: the
+       * customer keeps goods he still owes for, and the balance records the debt. Both directions
+       * are pinned in customer-credit-balance.test.ts.
+       */
       if(data.cash && data.cash.amountPiasters>current.cashRemaining)throw Error('CASH');
       const calculated=data.lines.map(x=>{
         const line=current.lines.find(l=>l.id===x.lineId);if(!line || (!x.correctedMilli&&!x.returnedMilli) || (!!x.returnedMilli !== !!x.stockKind))throw Error('LINES');

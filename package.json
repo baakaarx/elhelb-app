@@ -1,6 +1,6 @@
 {
   "name": "mandoub",
-  "version": "0.1.0",
+  "version": "1.1.1",
   "private": true,
   "workspaces": [
     "server",
@@ -25,11 +25,15 @@
     "agent:skills": "npm run agent -w @mandoub/server -- skills",
     "build:apk": "node scripts/build-apk.mjs",
     "build:aab": "node scripts/build-apk.mjs --aab",
-    "keystore": "node scripts/create-keystore.mjs"
+    "keystore": "node scripts/create-keystore.mjs",
+    "local": "node scripts/local.mjs",
+    "check:db": "node scripts/check-real-db.mjs",
+    "test:delivery": "node scripts/run-delivery-check.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.1",
-    "concurrently": "^9.2.1"
+    "concurrently": "^9.2.1",
+    "fake-indexeddb": "^6.2.9"
   },
   "overrides": {
     "@expo/fingerprint": {

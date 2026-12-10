@@ -14,7 +14,7 @@ export async function replayLocationOutbox(
       const point: unknown = JSON.parse(item.payload);
       if (!point || typeof point !== 'object' || (point as GeoPoint).id !== item.key) throw Error('invalid queued point');
       locations.push(point as GeoPoint);
-    } catch { await queue.bump(item.key); await queue.reject(item.key); }
+    } catch { await queue.bump(item.key); await queue.reject(item.key, 'LOCAL_UNREADABLE'); }
   }
   return sendLocationChunks(locations, async points => {
     const result = await send(points);
@@ -36,8 +36,8 @@ export async function replayLocationOutbox(
       // retries them. An unaccounted reply is not evidence that any single point was bad.
       throw new Error('تعذر التأكد من وصول نقاط الموقع للسيرفر.');
     }
-    return refused.map(item => item.id);
-  }, id => queue.remove(id), async id => { await queue.bump(id); await queue.reject(id); });
+    return refused.map(item => ({ id: item.id, code: item.code }));
+  }, id => queue.remove(id), async (id, code) => { await queue.bump(id); await queue.reject(id, code); });
 }
 
 /**
@@ -48,13 +48,13 @@ export async function sendLocationChunks(
   // `send` may name the points the server refused — a third outcome besides «accepted» and
   // «could not be delivered». Naming them is what stops one bad fix from costing the whole batch.
   locations: GeoPoint[],
-  send: (points: GeoPoint[]) => Promise<string[] | void>,
+  send: (points: GeoPoint[]) => Promise<Array<{ id: string; code?: string }> | void>,
   remove: (id: string) => Promise<void>,
-  reject: (id: string) => Promise<void>,
+  reject: (id: string, code?: string) => Promise<void>,
 ): Promise<number> {
   let sent = 0;
   async function sendChunk(chunk: GeoPoint[]): Promise<boolean> {
-    let refused: string[] | void;
+    let refused: Array<{ id: string; code?: string }> | void;
     try {
       refused = await send(chunk);
     } catch (error) {
@@ -63,7 +63,7 @@ export async function sendLocationChunks(
       // the phone clock, rather than classifying every fix as individually invalid.
       if ((error as { code?: string }).code === 'CLOCK_SKEW') throw error;
       if (status !== 400 && status !== 422) return false;
-      if (chunk.length === 1) { await reject(chunk[0].id); return true; }
+      if (chunk.length === 1) { await reject(chunk[0].id, (error as { code?: string }).code); return true; }
       const middle = Math.floor(chunk.length / 2);
       return await sendChunk(chunk.slice(0, middle)) && await sendChunk(chunk.slice(middle));
     }
@@ -73,12 +73,13 @@ export async function sendLocationChunks(
      * 4xx batch rejection and would trigger a bisect (up to 2n-1 round trips) over points the server
      * had already stored. It propagates instead, so the caller retries the queue idempotently.
      */
-    const refusedIds = new Set(Array.isArray(refused) ? refused : []);
+    const refusedCodes = new Map<string, string | undefined>();
+    for (const entry of Array.isArray(refused) ? refused : []) refusedCodes.set(entry.id, entry.code);
     for (const point of chunk) {
-      if (refusedIds.has(point.id)) { await reject(point.id); continue; }
+      if (refusedCodes.has(point.id)) { await reject(point.id, refusedCodes.get(point.id)); continue; }
       await remove(point.id);
     }
-    sent += chunk.length - refusedIds.size;
+    sent += chunk.length - refusedCodes.size;
     return true;
   }
   for (let i = 0; i < locations.length; i += 80) {

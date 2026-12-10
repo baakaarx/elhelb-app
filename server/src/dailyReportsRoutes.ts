@@ -1,4 +1,4 @@
-import type { Express, RequestHandler } from 'express';
+import type { Express, Request, RequestHandler } from 'express';
 import type { Store } from './db.js';
 import type { Config } from './config.js';
 import { dayBounds, localDate } from './geo.js';
@@ -25,10 +25,19 @@ export type DailyReportDeps = {
   emitToAdmins: (event: string, payload: unknown) => void;
   /** The dashboard caches a day's KPIs; anything that changes a day must clear it. */
   refreshCaches: () => void;
+  /**
+   * A failure caught inside a route, written to the incident log.
+   *
+   * The global error handler only sees what is thrown past the route; the PDF build catches its
+   * own failure and answers 500, so without this the one failure an operator cannot reconstruct
+   * from outside — a report that will not render for a particular visit — reached `journald` and
+   * not the log they read. `finish` also sees the 500 but without the exception.
+   */
+  recordError: (req: Request, error: unknown, status: number) => void;
 };
 
 export function mountDailyReports(app: Express, deps: DailyReportDeps): void {
-  const { store, config, adminOnly, auth, repOnly, notifyUser } = deps;
+  const { store, config, adminOnly, auth, repOnly, notifyUser, recordError } = deps;
   const invalidateKpis = () => deps.refreshCaches();
   // A day that has not happened yet has nothing to report; asking for it is a typo, not an empty day.
   const DATE_FUTURE = { error: 'الفترة كلها بعد النهارده؛ مفيش بيانات تتقرأ منها. راجع السنة أو الشهر.', code: 'DATE_FUTURE' };
@@ -135,7 +144,12 @@ export function mountDailyReports(app: Express, deps: DailyReportDeps): void {
       res.setHeader('Content-Disposition', `attachment; filename="elhelb-daily-report-${report.reportDate}.pdf"`);
       res.setHeader('Cache-Control', 'private, no-store');
       res.send(pdf);
-    } catch (e) { console.error(e); res.status(500).json({ error: 'تعذر إنشاء ملف PDF.' }); return; }
+    } catch (e) {
+      recordError(req, e, 500);
+      console.error(e);
+      res.status(500).json({ error: 'تعذر إنشاء ملف PDF.' });
+      return;
+    }
   });
   /**
    * Deleting a signed daily report also drops its visit rows (`daily_report_visits` cascades from

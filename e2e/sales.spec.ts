@@ -214,7 +214,21 @@ test('فاتورة وتصحيح جزئي وإرجاع لاحق مع منع تك�
  await statement.getByRole('button',{name:'عرض الفاتورة'}).click();
  await expect(page.getByRole('button',{name:'طباعة الفاتورة'})).toBeInViewport();
  const invoice=page.locator('.invoice-print');await expect(invoice).toContainText('فاتورة معتمدة من مجموعة الهلب جروب');await expect(invoice).toContainText('رقم الفاتورة');await expect(invoice).not.toContainText(sale);await expect(invoice.getByRole('img',{name:'شعار الهلب جروب'})).toBeVisible();await expect(invoice).toContainText(p.name);
- await expect(invoice.locator('.invoice-total')).toHaveCount(3);await page.setViewportSize({width:390,height:844});const bounds=await invoice.locator('.kpi-table').evaluate(el=>({table:el.getBoundingClientRect().width,container:el.parentElement!.getBoundingClientRect().width}));expect(bounds.table).toBeLessThanOrEqual(bounds.container+1);
+ // Two panels, because the invoice total moved into the table.
+ //
+ // It used to be three: إجمالي الفاتورة / المدفوع وقت البيع / الباقي. `78a3972` deliberately moved
+ // the total — and the return and net lines under it — into closing rows of the items table, so the
+ // reader can subtract by eye down the column instead of holding a figure above and a figure below.
+ // Only «المدفوع» and «الباقي» remain in the panel row. The count here said 3 and had been failing
+ // ever since; the screen was right and the assertion was stale, which is the wrong way round for a
+ // test that exists to catch a wrong screen.
+ await expect(invoice.locator('.invoice-total')).toHaveCount(2);
+ await expect(invoice.locator('.invoice-total-row')).toHaveCount(1);
+ await expect(invoice.locator('.invoice-total-row')).toContainText('إجمالي الفاتورة');
+ // The closing rows carry the same numbers the panel does, in the same money format.
+ await expect(invoice.locator('.invoice-totals')).toContainText('المدفوع وقت البيع');
+ await expect(invoice.locator('.invoice-totals')).toContainText('الباقي على العميل');
+ await page.setViewportSize({width:390,height:844});const bounds=await invoice.locator('.kpi-table').evaluate(el=>({table:el.getBoundingClientRect().width,container:el.parentElement!.getBoundingClientRect().width}));expect(bounds.table).toBeLessThanOrEqual(bounds.container+1);
  await page.emulateMedia({media:'print'});await expect(invoice).toHaveCSS('visibility','visible');await expect(page.locator('.page-head')).toHaveCSS('visibility','hidden');
  // Do not force a browser footer in CDP: a custom footer is rendered differently across Chromium builds
  // and does not represent the user's print settings. Check our active page rule and the print content.

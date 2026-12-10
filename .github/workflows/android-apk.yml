@@ -8,7 +8,11 @@ on:
       api_url:
         description: 'API base URL the installed app should talk to (https://… or http://IP:3000)'
         required: true
-        default: 'https://tracking.example.com'
+        # No default on purpose. A default here is the one value nobody edits, and the APK bakes
+        # it in at build time — so an app built from a run where the box was left alone installs
+        # cleanly, opens, and can never reach a server. The step below refuses an empty value
+        # with a message naming the input, which is a much better failure than a dead APK.
+        default: ''
   push:
     tags: ['v*']
 
@@ -17,12 +21,46 @@ permissions:
   contents: read
 
 jobs:
+  # A `v*` tag fires this workflow as well as `release.yml`. On a tag the address comes from the
+  # repository variable, and a repository that has not set one yet is not a failure — it is a
+  # release that ships source only. Failing the tag would leave the release with no APK, no
+  # explanation, and a red run nobody can act on. A manual dispatch is the opposite case: somebody
+  # asked for an APK, so an empty address must stop the run loudly.
+  address:
+    name: resolve the api address
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      url: ${{ steps.check.outputs.url }}
+    steps:
+      - name: Decide whether there is an address to build against
+        id: check
+        env:
+          INPUT_URL: ${{ inputs.api_url }}
+          TAG_URL: ${{ vars.ELHELP_API_URL }}
+          ON_TAG: ${{ github.event_name == 'push' }}
+        run: |
+          set -euo pipefail
+          url="${INPUT_URL:-${TAG_URL:-}}"
+          if [ -z "$url" ]; then
+            if [ "$ON_TAG" = 'true' ]; then
+              echo "::notice title=No APK for this tag::ELHELP_API_URL is not set, so this tag ships the source only. Run this workflow by hand with an address when there is one to bake in."
+              echo "url=" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error title=API URL missing::Set the api_url input (or a repository variable ELHELP_API_URL) — the APK bakes this address in at build time."
+            exit 1
+          fi
+          echo "url=${url%/}" >> "$GITHUB_OUTPUT"
+
   apk:
     name: build apk
+    needs: address
+    if: needs.address.outputs.url != ''
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      API_URL: ${{ inputs.api_url || vars.ELHELP_API_URL }}
+      API_URL: ${{ needs.address.outputs.url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -41,13 +79,7 @@ jobs:
 
       # Runs the exact script a developer runs locally, so CI proves it still works.
       - name: Build release APK
-        run: |
-          set -euo pipefail
-          if [ -z "${API_URL:-}" ]; then
-            echo "::error title=API URL missing::Set the api_url input (or a repository variable ELHELP_API_URL) — the APK bakes this address in at build time."
-            exit 1
-          fi
-          npm run build:apk -- "${API_URL%/}"
+        run: npm run build:apk -- "${API_URL%/}"
 
       - name: Collect the APK
         run: |

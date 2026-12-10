@@ -10,12 +10,39 @@ permissions:
   contents: write
 
 jobs:
+  # The address is baked into the app at build time, so a release cannot invent one. When the
+  # repository variable is unset the tag still deserves a release: it carries the source, which is
+  # what an install on a VPS or a lab machine is built from. Without this split the whole workflow
+  # stopped at the first step and the tag produced no release at all — a version with no artefacts
+  # and no note saying why.
+  address:
+    name: resolve the api address
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      url: ${{ steps.check.outputs.url }}
+    steps:
+      - name: Decide whether there is an address to build against
+        id: check
+        env:
+          TAG_URL: ${{ vars.ELHELP_API_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAG_URL:-}" ]; then
+            echo "::notice title=Source-only release::ELHELP_API_URL is not set, so this release carries the source and no APK. Set the variable, then run this workflow by hand to attach one."
+            echo "url=" >> "$GITHUB_OUTPUT"
+          else
+            echo "url=${TAG_URL%/}" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
     name: apk + aab
+    needs: address
+    if: needs.address.outputs.url != ''
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      API_URL: ${{ vars.ELHELP_API_URL }}
+      API_URL: ${{ needs.address.outputs.url }}
       KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -39,7 +66,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${API_URL:-}" ]; then
-            echo "::error title=API URL missing::Set the repository variable ELHELP_API_URL (Settings > Secrets and variables > Actions > Variables) — every release bakes that address in."
+            echo "::error title=API URL missing::the address job passed no URL; this should be unreachable."
             exit 1
           fi
           echo "building against ${API_URL%/}"
@@ -56,7 +83,11 @@ jobs:
               echo "storeFile=${PWD}/mobile/elhelp-release.keystore"
               echo "storePassword=${KEYSTORE_PASSWORD}"
               echo "keyAlias=${KEY_ALIAS}"
-              echo "keyPassword=${KEY_PASSWORD}"
+              # Falls back to the store password, the same way `npm run keystore` does when
+              # KEY_PASSWORD is unset. Without the fallback, an operator who made their key with
+              # a single password — the documented default — gets an empty keyPassword here and
+              # a release that fails after the whole build.
+              echo "keyPassword=${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
             } > mobile/keystore.properties
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
@@ -71,6 +102,13 @@ jobs:
         if: steps.signing.outputs.enabled == 'true'
         run: npm run build:aab -- "${API_URL%/}"
 
+      # The key was written to disk for the build; the runner is disposable, but the step that
+      # publishes assets runs after this one and must not be able to pick it up. `android-aab.yml`
+      # has always removed its copy; this workflow created one and never did.
+      - name: Remove the key from the workspace
+        if: always()
+        run: rm -f mobile/elhelp-release.keystore mobile/keystore.properties
+
       - name: Publish the release
         run: |
           set -euo pipefail
@@ -79,5 +117,35 @@ jobs:
             --title "الهلب · مهندس الميدان ${GITHUB_REF_NAME}" \
             --notes "بناء آلي من ${GITHUB_SHA:0:7} — عنوان السيرفر: ${API_URL%/}" \
             $assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # The tag still gets a release, without artefacts to attach. This is the honest version of what
+  # the repository has: the source, a note saying no address was configured, and the exact command
+  # that attaches an APK once one is. A release whose only content is «the build did not run» is
+  # worse than no release — this one can be installed from.
+  source-release:
+    name: source only
+    needs: address
+    if: needs.address.outputs.url == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish the source-only release
+        run: |
+          set -euo pipefail
+          # The notes come from the file the tag was cut from, so the release says what the code
+          # does rather than repeating a template. Falling back keeps an older tag releasable.
+          notes=docs/RELEASE-${GITHUB_REF_NAME#v}.md
+          if [ ! -f "$notes" ]; then
+            notes=$(mktemp)
+            printf 'إصدار مصدري من `%s` — بلا APK.\n\nلم يُضبط عنوان الخادم (`ELHELP_API_URL`) وقت الإصدار، وعنوان الخادم يُحرق داخل التطبيق وقت البناء، فلا يصح تخمينه.\n\n**لتوليد APK من هذا الإصدار:** شغّل «Android APK» يدويًا من تبويب Actions وأدخل عنوان الخادم — يعمل من نفس الـtag بدون تغيير أي كود.\n' "${GITHUB_SHA:0:7}" > "$notes"
+          fi
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "الهلب · مهندس الميدان ${GITHUB_REF_NAME}" \
+            --notes-file "$notes"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

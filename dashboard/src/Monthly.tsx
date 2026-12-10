@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, apiBlob } from './api';
 import { ago, durationText, formatNumber } from './session';
 import { localMonth, shiftMonth } from './dates';
-import type { KpiResponse, KpiRow, Rep } from './types';
+import type { KpiResponse, Rep } from './types';
 
 type MonthlyResponse = KpiResponse & { month: string };
 
