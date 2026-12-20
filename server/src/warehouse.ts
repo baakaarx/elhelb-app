@@ -49,7 +49,11 @@ function transferBatches(store: Store, from: string, to: string, productId: stri
 
 export function createWarehouseRouter(store: Store) {
   const router = Router();
-  router.use((_req, res, next) => {
+  router.use((req, res, next) => {
+    // The one screen a field engineer may read: live availability, checked before he writes an
+    // order. It is a read of what the office already sees — no quantity, no movement, no price
+    // leaves his hands — so it passes the guard that keeps the rest of this router office-only.
+    if (req.path === '/available') { next(); return; }
     if (res.locals.user.role !== 'admin') { res.status(403).json({ error: 'المخازن لحسابات المكتب والمخازن فقط.' }); return; }
     next();
   });
@@ -161,6 +165,23 @@ export function createWarehouseRouter(store: Store) {
       throw e;
     }
     res.status(previousProductId ? 200 : 201).json({ok:true,duplicate:!!previousProductId,requestId:data.id,productId:previousProductId ?? productId});
+  });
+  /**
+   * What the shelf holds, summed across the warehouses the office still counts — the number the
+   * field engineer reads before he writes an order. Live by construction (no cache headers to
+   * stale, no client copy to drift): one query against the same balances the office screens show,
+   * minus the damaged warehouse, zero and inactive items. Read-only for every signed-in role.
+   */
+  router.get('/available', (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const rows = store.all(`SELECT p.id,p.name,p.category,p.unit,p.unit_size AS unitSize,SUM(s.milli_qty) AS milliQty
+      FROM warehouse_stock s
+      JOIN products p ON p.id=s.product_id
+      JOIN warehouses w ON w.id=s.warehouse_id
+      WHERE p.active=1 AND w.id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1)
+      GROUP BY p.id HAVING SUM(s.milli_qty)>0
+      ORDER BY p.name COLLATE NOCASE,p.id`) as Array<{ id: string; name: string; category: string; unit: string; unitSize: string; milliQty: number }>;
+    res.json({ items: rows.map(row => ({ id: row.id, name: row.name, category: row.category, unit: row.unit, unitSize: row.unitSize, qty: Number(row.milliQty) / 1000 })) });
   });
   router.get('/low-stock', (_req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');

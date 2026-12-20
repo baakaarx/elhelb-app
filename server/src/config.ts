@@ -109,6 +109,13 @@ export interface Config {
   /** Public contact address printed on the privacy policy page the stores link to. */
   privacyContact: string;
   /**
+   * VAPID key pair for browser push (Web Push protocol) — both or neither. Generated once per
+   * installation (`npx web-push generate-vapid-keys`) and kept out of the repository. Without
+   * them the dashboard hides its subscribe button and every other notification keeps working.
+   */
+  vapidPublicKey?: string;
+  vapidPrivateKey?: string;
+  /**
    * How far above what he owes a customer may deposit before the operator is asked to confirm.
    * Read here, with the rest of the configuration, so the central validation sees it and the
    * deployment guide's key is one the server actually honours.
@@ -223,5 +230,7 @@ export function readConfig(): Config {
     loginRateLimit: { windowMs: 60000, limit: 15 },
     apiRateLimit: { windowMs: 60000, limit: 600 },
     bodyGateLimit: Number(process.env.BODY_GATE_LIMIT || 1200),
+    vapidPublicKey: (process.env.VAPID_PUBLIC_KEY || '').trim(),
+    vapidPrivateKey: (process.env.VAPID_PRIVATE_KEY || '').trim(),
   };
 }

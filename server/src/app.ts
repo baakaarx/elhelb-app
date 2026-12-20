@@ -28,7 +28,8 @@ import { createPurchasesRouter } from './purchases.js';
 import { createStockLotsRouter } from './stockLots.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountWorkPriorities } from './workPriorities.js';
-import { createNotifier, mountPushRoutes } from './pushRoutes.js';
+import { createNotifier, mountPushRoutes, mountWebPushRoutes } from './pushRoutes.js';
+import { configureWebPush } from './webPush.js';
 import { mountDailyReports } from './dailyReportsRoutes.js';
 import { mountPriceTiers } from './priceTiersRoutes.js';
 import { mountTotpRoutes } from './totpRoutes.js';
@@ -404,6 +405,29 @@ export function createApp(overrides: Partial<Config> = {}) {
   // Notifications: token ownership, the device rule, and the one sender the rest of the API uses.
   const notifyUser = createNotifier(store);
   mountPushRoutes(app, { store, repOnly, registrationLimiter: pushRegistrationLimiter });
+  // Browser push for the office: off unless the installation generated a VAPID pair, in which
+  // case the dashboard shows its subscribe button and the same notifyUser reaches it.
+  configureWebPush(String(config.vapidPublicKey || ''), String(config.vapidPrivateKey || ''), `mailto:${config.privacyContact}`);
+  mountWebPushRoutes(app, { store, adminOnly, registrationLimiter: pushRegistrationLimiter, publicKey: String(config.vapidPublicKey || '') });
+  /**
+   * The manager's browser alert for a NEW order only. The socket `order` event also carries
+   * edits, customer changes and sales — pushing on every one of those would teach him to ignore
+   * the notification. A fresh order is the one that carries a noticeId, and it must still be
+   * `sent`; both guards live here so no future call site can skip them by accident.
+   */
+  const notifyAdminsOfNewOrder = (payload: { id?: unknown; noticeId?: unknown; customerName?: unknown; repName?: unknown }) => {
+    if (typeof payload.noticeId !== 'number') return;
+    const orderId = String(payload.id ?? '');
+    if (!orderId) return;
+    const order = store.get('SELECT status FROM orders WHERE id=?', orderId) as { status: string } | undefined;
+    if (order?.status !== 'sent') return;
+    const admins = store.all("SELECT id FROM users WHERE role='admin'") as Array<{ id: string }>;
+    if (!admins.length) return;
+    const customer = typeof payload.customerName === 'string' ? payload.customerName : '';
+    const rep = typeof payload.repName === 'string' ? payload.repName : '';
+    const body = customer ? `${customer}${rep ? ` · المهندس ${rep}` : ''}` : 'وصلت طلبية جديدة إلى مكتب الميدان.';
+    for (const admin of admins) notifyUser(admin.id, 'طلبية جديدة من الميدان', body, { type: 'new_order', orderId });
+  };
   app.post('/api/security/mock-location', repOnly, mockLocationLimiter, (req, res) => {
     const parsed = mockLocationSchema.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'بيانات رصد الموقع غير صالحة.' }); return; }
@@ -1650,26 +1674,50 @@ export function createApp(overrides: Partial<Config> = {}) {
     res.status(e.statusCode).json({ error: e.message, ...(e.code ? { code: e.code } : {}) });
     return true;
   };
-  app.post('/api/customers', adminOnly, (req, res) => {
+  // The office adds customers for the team; a field engineer adds the customers he brings
+  // himself. One route, two rules: the office assigns whoever it wants, while an engineer's new
+  // customer is his by definition — a body naming a colleague is refused rather than quietly
+  // reassigned, and the price list stays an office decision.
+  app.post('/api/customers', auth, (req, res) => {
+    const user = res.locals.user;
+    const isAdmin = user.role === 'admin';
     const parsed = newCustomer.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'بيانات العميل غير صحيحة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return;
     }
-    const data = parsed.data, name = data.name.trim(), id = randomUUID(), now = Date.now();
+    const data = parsed.data;
+    if (!isAdmin) {
+      if (data.priceTierId) { res.status(403).json({ error: 'نوع السعر للمكتب هو اللي بيحدده — سجّل العميل وسيبه من غير تحديد.', code: 'PRICE_TIER_FORBIDDEN' }); return; }
+      if (data.repId && data.repId !== user.id) { res.status(403).json({ error: 'العميل الجديد بيتسجّل باسمك أنت — نقله لمهندس تاني قرار المكتب.', code: 'CUSTOMER_ASSIGN_FORBIDDEN' }); return; }
+      // Pipeline state belongs to the office like the price list does: his row is born «new»
+      // whatever a crafted body says, and the edit screens own every later stage.
+      data.stage = 'new';
+      data.lostReason = '';
+    }
+    const name = data.name.trim(), id = randomUUID(), now = Date.now();
     let ownerName = 'الشركة';
     try {
       store.transaction(() => {
-        const owner = data.repId ? findActiveRep(data.repId) : undefined;
-        if (data.repId && !owner) throw customerGateError(404, 'المهندس غير موجود أو حسابه متوقف.');
+        const owner = isAdmin
+          ? (data.repId ? findActiveRep(data.repId) : undefined)
+          : { id: user.id, name: user.name };
+        if (isAdmin && data.repId && !owner) throw customerGateError(404, 'المهندس غير موجود أو حسابه متوقف.');
         if (owner) ownerName = owner.name;
-        const tier = data.priceTierId ? loadActiveTier(data.priceTierId) : undefined;
-        if (data.priceTierId && !tier) throw customerGateError(404, 'نوع السعر ده مش موجود أو موقوف.', 'TIER_NOT_FOUND');
+        const tier = isAdmin && data.priceTierId ? loadActiveTier(data.priceTierId) : undefined;
+        if (isAdmin && data.priceTierId && !tier) throw customerGateError(404, 'نوع السعر ده مش موجود أو موقوف.', 'TIER_NOT_FOUND');
         if (!owner && store.get('SELECT id FROM customers WHERE rep_id IS NULL AND name COLLATE NOCASE=?', name))
           throw customerGateError(409, `«${name}» موجود في قائمة الشركة بالفعل — عدّل السطر الموجود بدل إضافة نسخة.`, 'CUSTOMER_EXISTS');
+        if (!isAdmin) {
+          // His own list first: a double tap must not leave him two rows with one name.
+          if (store.get('SELECT id FROM customers WHERE rep_id=? AND name COLLATE NOCASE=?', user.id, name))
+            throw customerGateError(409, `«${name}» موجود في قائمتك بالفعل — افتحه بدل ما تضيف نسخة تانية.`, 'CUSTOMER_EXISTS');
+          if (store.get('SELECT id FROM customers WHERE rep_id IS NULL AND name COLLATE NOCASE=?', name))
+            throw customerGateError(409, `«${name}» موجود في قائمة الشركة — اطلب من المكتب يسندّه لك.`, 'CUSTOMER_EXISTS');
+        }
         store.run(`INSERT INTO customers(id,rep_id,name,phone,governorate,district,village,notes,stage,lost_reason,price_tier_id,lat,lng,created_at,updated_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, owner?.id ?? null, name, data.phone, data.governorate, data.district, data.village,
           data.notes, data.stage, data.lostReason, tier?.id ?? null, data.lat ?? null, data.lng ?? null, now, now);
-        store.audit(res.locals.user.id, 'customer.create', { customerId: id, repId: owner?.id ?? null, name, priceTierId: tier?.id ?? null });
+        store.audit(user.id, 'customer.create', { customerId: id, repId: owner?.id ?? null, name, priceTierId: tier?.id ?? null });
       });
     } catch (error) {
       if (sendCustomerGateError(error, res)) return;
@@ -2675,7 +2723,11 @@ export function createApp(overrides: Partial<Config> = {}) {
       throw error;
     }
     if (replay) { res.status(200).json({ order: orderRow(data.id, 'rep'), duplicate: true }); return; }
-    if (data.send) io.to('admins').emit('order', { ...orderRow(data.id, 'office'), noticeId });
+    if (data.send) {
+      const notice = { ...orderRow(data.id, 'office'), noticeId };
+      io.to('admins').emit('order', notice);
+      notifyAdminsOfNewOrder(notice);
+    }
     invalidateKpis(); broadcast();
     res.status(201).json({ order: orderRow(data.id, 'rep'), duplicate: false, ...(offline ? { recordedOffline: true } : {}) });
   });
@@ -2759,7 +2811,9 @@ export function createApp(overrides: Partial<Config> = {}) {
       throw error;
     }
     if (!moved) { res.json({ order: orderRow(order.id, 'rep'), duplicate: true }); return; }
-    io.to('admins').emit('order', { ...orderRow(order.id, 'office'), noticeId });
+    const notice = { ...orderRow(order.id, 'office'), noticeId };
+    io.to('admins').emit('order', notice);
+    notifyAdminsOfNewOrder(notice);
     invalidateKpis(); broadcast();
     res.json({ order: orderRow(order.id, 'rep'), duplicate: false });
   });

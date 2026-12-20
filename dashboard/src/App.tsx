@@ -82,6 +82,11 @@ export default function App() {
   const soundOnRef = useRef(false);
   const [soundOn, setSoundOn] = useState(false);
   const [soundError, setSoundError] = useState('');
+  /** The one-shot gesture unlock, kept reachable so logout can drop it with the session. */
+  const soundUnlockCleanup = useRef<(() => void) | null>(null);
+  /** Browser push: offered only where a browser can actually deliver it (secure context + SW). */
+  const [webPush, setWebPush] = useState({ supported: false, configured: false, subscribed: false, publicKey: '' });
+  const [webPushError, setWebPushError] = useState('');
   const [orderNotice, setOrderNotice] = useState('');
   const [openOrdersRequest, setOpenOrdersRequest] = useState(0);
   const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
@@ -106,20 +111,162 @@ export default function App() {
     });
   }, []);
   const enableOrderSound = useCallback(async () => {
+    // The choice is stored per account: two managers on one device must not inherit each
+    // other's setting, which is the same reason clearSession keeps resetting the in-memory flag.
+    const save = (value: 'true' | 'false') => {
+      if (!user) return;
+      try { localStorage.setItem(`mandoub.orderSound.${user.id}`, value); } catch { /* private mode: the toggle still works for this session */ }
+    };
     if (soundOnRef.current) {
-      soundOnRef.current = false; setSoundOn(false); setSoundError(''); return;
+      soundOnRef.current = false; setSoundOn(false); setSoundError(''); save('false'); return;
     }
     try {
       const Audio = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Audio) throw new Error('unsupported');
       const context = audioRef.current ?? new Audio(); audioRef.current = context;
       await orderChime(context);
-      soundOnRef.current = true; setSoundOn(true); setSoundError('');
+      soundOnRef.current = true; setSoundOn(true); setSoundError(''); save('true');
     } catch {
+      // The browser refused right now — that is not the manager choosing «off», so the stored
+      // choice stays untouched and the next load tries again.
       soundOnRef.current = false; setSoundOn(false); setSoundError('تعذر تشغيل الصوت. راجع صوت الجهاز وإعدادات المتصفح وحاول تاني.');
     }
-  }, []);
+  }, [user]);
   useEffect(() => () => { if (audioRef.current) void audioRef.current.close(); }, []);
+
+  /**
+   * Browser push is discovered, not assumed: the status endpoint answers only when the server
+   * has a VAPID pair, and the button exists only where the browser can really deliver — a
+   * plain-http tab has no service workers, so the button stays hidden instead of failing on click.
+   */
+  useEffect(() => {
+    if (!user) { setWebPush({ supported: false, configured: false, subscribed: false, publicKey: '' }); return; }
+    const supported = window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    if (!supported) { setWebPush({ supported: false, configured: false, subscribed: false, publicKey: '' }); return; }
+    let alive = true;
+    void api<{ configured: boolean; subscribed: boolean; publicKey?: string }>('/api/push/web/status')
+      .then(value => {
+        if (!alive) return;
+        setWebPush({
+          supported: true,
+          configured: !!value.configured,
+          subscribed: !!value.subscribed,
+          publicKey: typeof value.publicKey === 'string' ? value.publicKey : '',
+        });
+      })
+      .catch(() => {
+        // A network/auth failure lands here and hides the button rather than offering a
+        // control that cannot work; the real «not configured» answer arrives as `configured:false`.
+        if (alive) setWebPush({ supported: true, configured: false, subscribed: false, publicKey: '' });
+      });
+    return () => { alive = false; };
+  }, [user]);
+
+  /** base64url → bytes: the VAPID public key arrives as a string, the browser wants bytes. */
+  const vapidKeyBytes = (key: string) => {
+    const base64 = key.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  };
+
+  /**
+   * Subscribe / unsubscribe the browser. The server holds the row and is told first on the way
+   * in (so a row without permission is impossible) and last on the way out (so an endpoint that
+   * vanished locally is still cleaned up server-side). Every failure lands in a banner instead
+   * of an unhandled rejection — the button must never fail silently.
+   */
+  const toggleWebPush = useCallback(async () => {
+    if (!webPush.supported || !webPush.configured || !webPush.publicKey) return;
+    setWebPushError('');
+    try {
+      if (webPush.subscribed) {
+        const registration = await navigator.serviceWorker.ready;
+        const existing = await registration.pushManager.getSubscription();
+        const endpoint = existing?.endpoint;
+        if (existing) await existing.unsubscribe();
+        await api('/api/push/web/unsubscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint }),
+        });
+        setWebPush(value => ({ ...value, subscribed: false }));
+        return;
+      }
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        setWebPushError('المتصفح رفض إذن الإشعارات — راجع إعدادات الموقع في المتصفح وحاول تاني.');
+        return;
+      }
+      const registration = await navigator.serviceWorker.register('/sw.js');
+      await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: vapidKeyBytes(webPush.publicKey),
+      });
+      const keys = (subscription.toJSON() as { keys?: { p256dh?: string; auth?: string } }).keys || {};
+      await api('/api/push/web/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ endpoint: subscription.endpoint, p256dh: keys.p256dh, auth: keys.auth }),
+      });
+      setWebPush(value => ({ ...value, subscribed: true }));
+    } catch {
+      setWebPushError('تعذر تفعيل إشعارات المتصفح — جرّب تاني أو راجع إعدادات المتصفح.');
+    }
+  }, [webPush]);
+  /**
+   * The order sound defaults to ON, and the manager's choice lives in localStorage under his
+   * own account key. The browser still refuses audio before the first gesture — a hard rule no
+   * setting can override — so a suspended context gets exactly one quiet unlock attempt on the
+   * first pointer or key press. A refusal never flips the stored choice: «the browser said no
+   * now» is not «the manager turned it off».
+   */
+  useEffect(() => {
+    if (!user) return;
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(`mandoub.orderSound.${user.id}`); } catch { /* private mode */ }
+    const on = stored !== 'false'; // first time on this account: on
+    soundOnRef.current = on;
+    setSoundOn(on);
+    setSoundError('');
+    if (!on) return; // stays off across reloads and gestures, by the manager's own choice
+    const Audio = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Audio) return;
+    let context: AudioContext;
+    try {
+      context = audioRef.current ?? new Audio();
+      audioRef.current = context;
+    } catch {
+      // The browser will not give us an audio pipeline at all: same existing message, and the
+      // stored choice stays «on» so the next visit tries again.
+      soundOnRef.current = false; setSoundOn(false);
+      setSoundError('تعذر تشغيل الصوت. راجع صوت الجهاز وإعدادات المتصفح وحاول تاني.');
+      return;
+    }
+    if (context.state === 'running') return;
+    const unlock = () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+      soundUnlockCleanup.current = null;
+      void context.resume().catch(() => {
+        // Refused even with a gesture behind it: the existing message invites the re-enable
+        // that retries, and the stored choice is left alone either way.
+        if (!soundOnRef.current) return;
+        soundOnRef.current = false; setSoundOn(false);
+        setSoundError('الصوت اتوقف في المتصفح. اضغط تفعيل الصوت مرة أخرى.');
+      });
+    };
+    window.addEventListener('pointerdown', unlock, true);
+    window.addEventListener('keydown', unlock, true);
+    soundUnlockCleanup.current = () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+    };
+    return () => { soundUnlockCleanup.current?.(); soundUnlockCleanup.current = null; };
+  }, [user]);
   const clearSession = useCallback((preserveToken = false) => {
     if (preserveToken) unbindSession(); else clearBoundSession();
     liveRef.current = false;
@@ -405,6 +552,11 @@ export default function App() {
           </div>
           <div className="topbar-actions">
             <button className="btn ghost sm" type="button" onClick={() => void enableOrderSound()}>{soundOn ? 'إيقاف صوت الطلبيات' : 'تفعيل صوت الطلبيات'}</button>
+            {webPush.supported && webPush.configured && (
+              <button className="btn ghost sm" type="button" onClick={() => void toggleWebPush()}>
+                {webPush.subscribed ? 'إيقاف إشعارات المتصفح' : 'تفعيل إشعارات المتصفح'}
+              </button>
+            )}
             <button className="btn ghost sm refresh-button" onClick={() => refresh()}><DashboardIcon name="refresh" /> تحديث</button>
             <button className="btn ghost sm" onClick={async () => {
               if (await logout()) clearSession();
@@ -414,6 +566,7 @@ export default function App() {
         {error && <p className="error banner" role="alert">{error}</p>}
         {overview?.cleanupFailed === true && <p className="error banner" role="alert">تعذر إكمال تنظيف السجلات القديمة؛ قد تبقى بيانات بعد مدة الاحتفاظ. اطلب من فريق التشغيل مراجعة سجل السيرفر ومساحة القرص. ستُعاد المحاولة تلقائيًا.</p>}
         {soundError && <p className="error banner" role="alert">{soundError}</p>}
+        {webPushError && <p className="error banner" role="alert">{webPushError}</p>}
         {orderNotice && <div className="order-notice" role="status"><strong>{orderNotice}</strong><div className="confirm-pair"><button className="btn primary sm" onClick={() => { setOpenOrdersRequest(v => v + 1); navigate('reports'); setOrderNotice(''); }}>عرض الطلبيات</button><button className="btn ghost sm" onClick={() => setOrderNotice('')}>إغلاق التنبيه</button></div></div>}
         {tab === 'live' && (
           <section className="page live-page">

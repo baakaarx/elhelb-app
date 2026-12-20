@@ -42,9 +42,16 @@ const chimes = (page: Page) => page.evaluate(() => (window as any).__orderChimes
 test('طلبية المهندس تصل للوحة وتُسمع بعد تفعيل الصوت وتفتح القائمة', async ({ page, browser }) => {
   await instrumentAudio(page); await signInAsManager(page);
   await expect(page.getByText('متصل بالبث الحي').first()).toBeVisible();
-  await page.getByRole('button', { name: 'تفعيل صوت الطلبيات' }).click();
+  // First time on this account the sound is ON without anyone asking for it — that is the
+  // behaviour this spec exists to protect. Loading does not chime; only orders and the
+  // enable button do.
   await expect(page.getByRole('button', { name: 'إيقاف صوت الطلبيات' })).toBeVisible();
-  expect(await chimes(page)).toBe(1); // The enable button plays a test chime.
+  expect(await chimes(page)).toBe(0);
+  await page.getByRole('button', { name: 'إيقاف صوت الطلبيات' }).click(); // the manager can still turn it off…
+  await expect(page.getByRole('button', { name: 'تفعيل صوت الطلبيات' })).toBeVisible();
+  await page.getByRole('button', { name: 'تفعيل صوت الطلبيات' }).click(); // …and back on: the enable button plays a test chime.
+  await expect(page.getByRole('button', { name: 'إيقاف صوت الطلبيات' })).toBeVisible();
+  expect(await chimes(page)).toBe(1);
   const { phone, phoneContext, customer, product, rep } = await fixture(page, browser);
   try {
     const response = phone.waitForResponse(r => r.url().endsWith('/api/orders') && r.request().method() === 'POST');
@@ -68,20 +75,21 @@ test('طلبية بعد انقطاع الهاتف تصل مع صوت حتى لو
   await signInAsManager(page); await expect(page.getByText('وضع التحديث الدوري').first()).toBeVisible();
   // Ensure the fallback's baseline has loaded before the order is sent.
   await expect(page.getByText('طلبيات مستنية', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'تفعيل صوت الطلبيات' }).click();
+  // Default-on holds even with the live socket dead: the toggle shows the sound is on.
+  await expect(page.getByRole('button', { name: 'إيقاف صوت الطلبيات' })).toBeVisible();
   const { phone, phoneContext, customer, product } = await fixture(page, browser);
   try {
     await phone.route('**/api/orders', route => route.request().method() === 'POST' ? route.abort('failed') : route.continue());
     await phone.getByRole('button', { name: /ابعت الطلبية للمكتب/ }).click();
     await expect(phone.getByText(/الطلبية محفوظة على الهاتف، ولم نتأكد من وصولها للمكتب بعد/).first()).toBeVisible();
-    expect(await chimes(page)).toBe(1);
+    expect(await chimes(page)).toBe(0); // the office heard nothing: a failed send must not chime
     await phone.unroute('**/api/orders');
     await phone.getByRole('tab', { name: 'حسابي' }).click();
     const response = phone.waitForResponse(r => r.url().endsWith('/api/orders') && r.request().method() === 'POST');
     await phone.getByRole('button', { name: 'مزامنة الآن' }).click();
     expect((await response).status()).toBe(201);
     await expect(page.locator('.order-notice')).toContainText('وصلت طلبية جديدة');
-    await expect.poll(() => chimes(page), { timeout: 10000 }).toBe(2);
+    await expect.poll(() => chimes(page), { timeout: 10000 }).toBe(1);
     await page.getByRole('button', { name: 'عرض الطلبيات' }).click();
     const card = page.locator('.order-card').filter({ hasText: customer.name });
     await expect(card).toContainText(product.name); await expect(card).toContainText('٣');

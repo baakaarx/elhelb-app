@@ -97,6 +97,10 @@ function adminOnlyRoutes(): Array<[string, string, object?]> {
     ['GET', '/api/agent/status'], ['GET', '/api/agent/skills'], ['POST', '/api/agent/refresh'],
     ['PATCH', `/api/reports/${otherReportId}`, { status: 'reviewed' }],
     ['PATCH', `/api/daily-reports/${otherDailyId}`, { status: 'reviewed' }],
+    // The manager's browser channel: a subscription row is office state, and the test route
+    // pushes to an endpoint the caller names — neither is a field engineer's business.
+    ['GET', '/api/push/web/status'], ['POST', '/api/push/web/subscribe'],
+    ['POST', '/api/push/web/unsubscribe'], ['POST', '/api/push/web/test'],
   ];
 }
 
@@ -274,7 +278,7 @@ test('every route is either in the contract or declared public', async () => {
     'GET /api/agent/status', 'GET /api/agent/skills', 'POST /api/agent/refresh',
     'PATCH /api/reports/:id', 'DELETE /api/reports/:id', 'PATCH /api/daily-reports/:id',
     'GET /api/customers/areas', 'POST /api/customers/assign-area',
-    'POST /api/customers', 'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
+    'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
     'POST /api/customers/:id/assign', 'POST /api/products', 'PATCH /api/products/:id',
     'PUT /api/products/:id/prices', 'DELETE /api/products/:id', 'POST /api/orders/:id/price',
     // Cancelling a sent order is the office's call: the engineer already withdrew it by not sending it.
@@ -282,6 +286,9 @@ test('every route is either in the contract or declared public', async () => {
     'DELETE /api/visits/:id', 'PATCH /api/price-tiers/:id', 'POST /api/price-tiers',
     'DELETE /api/price-tiers/:id', 'POST /api/security/mock-location',
     'GET /api/sales/options/:list',
+    // The manager's browser notifications: subscribe, test, and status are office controls.
+    'GET /api/push/web/status', 'POST /api/push/web/subscribe',
+    'POST /api/push/web/unsubscribe', 'POST /api/push/web/test',
     // The buying side. A field engineer may see his own customers and his own route; what the
     // company pays for the goods it sells him is not part of his job, and a leaked cost is a leaked
     // margin. The profit report is the same decision: it is the office's number, not the field's.
@@ -304,6 +311,9 @@ test('every route is either in the contract or declared public', async () => {
     'POST /api/presence', 'POST /api/locations', 'POST /api/visits/check-in',
     'POST /api/visits/:id/check-out', 'POST /api/orders', 'PATCH /api/orders/:id',
     'POST /api/orders/:id/send', 'POST /api/reports', 'GET /api/reports', 'GET /api/reports/:id',
+    // The engineer adds the customers he brings, assigned to himself; the office keeps the
+    // edits, the deletes and every other assignment.
+    'POST /api/customers',
     'GET /api/customers', 'GET /api/products', 'GET /api/visits', 'GET /api/orders',
     'GET /api/idle-reports', 'GET /api/work-priorities', 'GET /api/price-tiers',
     'GET /api/push/status', 'POST /api/push/token', 'DELETE /api/push/token',
@@ -319,6 +329,9 @@ test('every route is either in the contract or declared public', async () => {
     'POST /api/stock/lots', 'POST /api/stock/lots/assign', 'GET /api/stock/lots',
     'GET /api/stock/expiring', 'GET /api/warehouse/products', 'POST /api/warehouse/products',
     'GET /api/warehouse/warehouses', 'POST /api/warehouse/warehouses', 'GET /api/warehouse/stock',
+    // The live availability view: the one warehouse read the field is allowed, guarded by an
+    // explicit path exemption in warehouse.ts rather than by this list.
+    'GET /api/warehouse/available',
     'GET /api/warehouse/movements', 'POST /api/warehouse/movements',
     'PATCH /api/warehouse/products/:id', 'POST /api/warehouse/settle-rejection',
     'POST /api/warehouse/stock-items', 'GET /api/warehouse/low-stock',
