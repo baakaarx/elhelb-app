@@ -2,6 +2,7 @@ import type { Express, RequestHandler } from 'express';
 import { z } from 'zod';
 import type { Store } from './db.js';
 import { isPushToken, sendPush } from './push.js';
+import { sendWebPush, webPushConfigured, type WebSubscription } from './webPush.js';
 
 /**
  * Notifications: the phone registers a token, and the office tells the rep something happened.
@@ -16,13 +17,22 @@ import { isPushToken, sendPush } from './push.js';
 export function createNotifier(store: Store) {
   return function notifyUser(userId: string, title: string, body: string, data: Record<string, unknown>): void {
     const tokens = store.all('SELECT token FROM push_tokens WHERE user_id=?', userId) as Array<{ token: string }>;
-    if (!tokens.length) return;
-    void sendPush(tokens.map(row => ({ to: String(row.token), title, body, data }))).then(result => {
+    // The browser subscription is read here, beside the phone tokens, on purpose: one send
+    // point, one cleanup for dead endpoints, no second notification system to reason about.
+    const subscriptions = store.all('SELECT endpoint, p256dh, auth FROM web_push_subscriptions WHERE user_id=?', userId) as WebSubscription[];
+    if (!tokens.length && !subscriptions.length) return;
+    if (tokens.length) void sendPush(tokens.map(row => ({ to: String(row.token), title, body, data }))).then(result => {
       try {
         for (const token of result.invalid) store.run('DELETE FROM push_tokens WHERE token=?', token);
         if (result.failed) console.warn(`[push] ${result.failed} notification(s) were not accepted; token records remain registered for future events.`);
       } catch (error) { console.error('[push] could not update push-token state:', error); }
     }).catch(error => console.error('[push] send failed without affecting the saved operation:', error));
+    if (subscriptions.length) void sendWebPush(subscriptions, { title, body, data }).then(result => {
+      try {
+        for (const endpoint of result.invalid) store.run('DELETE FROM web_push_subscriptions WHERE user_id=? AND endpoint=?', userId, endpoint);
+        if (result.failed) console.warn(`[web-push] ${result.failed} notification(s) were not accepted; subscriptions remain for future events.`);
+      } catch (error) { console.error('[web-push] could not update subscription state:', error); }
+    }).catch(error => console.error('[web-push] send failed without affecting the saved operation:', error));
   };
 }
 
@@ -74,5 +84,75 @@ export function mountPushRoutes(app: Express, deps: PushDeps): void {
     if (!parsed.success) { res.status(400).json({ error: 'معرّف الجهاز غير صالح.' }); return; }
     store.run('DELETE FROM push_tokens WHERE user_id=? AND device_id=?', res.locals.user.id, parsed.data.deviceId);
     res.json({ ok: true });
+  });
+}
+
+export type WebPushDeps = {
+  store: Store;
+  /** Managers only: the browser is the office's screen, not the field's. */
+  adminOnly: RequestHandler;
+  /** The same budget as token registration; a retry loop is a retry loop whatever it registers. */
+  registrationLimiter: RequestHandler;
+  /** From config; empty means the feature is off and the button stays hidden. */
+  publicKey: string;
+};
+
+/**
+ * The office half of notifications: subscribe, unsubscribe, and a test button. Gated on the VAPID
+ * pair being configured — an unconfigured server answers with a reason instead of a silent 200 the
+ * browser would treat as a working subscription.
+ */
+export function mountWebPushRoutes(app: Express, deps: WebPushDeps): void {
+  const { store } = deps;
+  const subscribeSchema = z.object({
+    endpoint: z.string().trim().min(20).max(512).refine(value => /^https:\/\//.test(value), 'عنوان الإشعار غير صالح.'),
+    p256dh: z.string().trim().regex(/^[A-Za-z0-9_-]{80,120}$/, 'مفتاح الاشتراك غير صالح.'),
+    auth: z.string().trim().regex(/^[A-Za-z0-9_-]{20,60}$/, 'مفتاح التحقق غير صالح.'),
+  }).strict();
+  const endpointSchema = z.object({ endpoint: z.string().trim().min(20).max(512) }).strict();
+  const notConfigured = (res: Parameters<RequestHandler>[1]) => {
+    res.status(409).json({ error: 'إشعارات المتصفح غير مفعّلة على السيرفر.', code: 'WEB_PUSH_NOT_CONFIGURED' });
+  };
+
+  app.get('/api/push/web/status', deps.adminOnly, (_req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    const configured = webPushConfigured();
+    const subscribed = !!store.get('SELECT 1 FROM web_push_subscriptions WHERE user_id=? LIMIT 1', res.locals.user.id);
+    res.json({ configured, subscribed, ...(configured ? { publicKey: deps.publicKey } : {}) });
+  });
+
+  app.post('/api/push/web/subscribe', deps.adminOnly, deps.registrationLimiter, (req, res) => {
+    if (!webPushConfigured()) { notConfigured(res); return; }
+    const parsed = subscribeSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'بيانات اشتراك الإشعارات غير صالحة.' }); return; }
+    const now = Date.now();
+    store.run(`INSERT INTO web_push_subscriptions(user_id,endpoint,p256dh,auth,created_at) VALUES (?,?,?,?,?)
+      ON CONFLICT(user_id,endpoint) DO UPDATE SET p256dh=excluded.p256dh, auth=excluded.auth`,
+    res.locals.user.id, parsed.data.endpoint, parsed.data.p256dh, parsed.data.auth, now);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/web/unsubscribe', deps.adminOnly, (req, res) => {
+    const parsed = endpointSchema.safeParse(req.body);
+    if (!parsed.success) { res.status(400).json({ error: 'عنوان الاشتراك غير صالح.' }); return; }
+    store.run('DELETE FROM web_push_subscriptions WHERE user_id=? AND endpoint=?', res.locals.user.id, parsed.data.endpoint);
+    res.json({ ok: true });
+  });
+
+  /** The manager proves the channel himself instead of trusting that the first order will carry. */
+  app.post('/api/push/web/test', deps.adminOnly, async (_req, res) => {
+    if (!webPushConfigured()) { notConfigured(res); return; }
+    const subscriptions = store.all('SELECT endpoint, p256dh, auth FROM web_push_subscriptions WHERE user_id=?', res.locals.user.id) as WebSubscription[];
+    if (!subscriptions.length) { res.status(409).json({ error: 'فعّل إشعارات المتصفح من الشريط أولًا.', code: 'WEB_PUSH_NOT_SUBSCRIBED' }); return; }
+    const result = await sendWebPush(subscriptions, {
+      title: 'إشعار تجريبي من الهلب جروب',
+      body: 'إشعارات المتصفح مفعّلة — هتوصل للمدير أول ما تيجي طلبية.',
+      data: { type: 'test' },
+    });
+    if (result.invalid.length) {
+      try { for (const endpoint of result.invalid) store.run('DELETE FROM web_push_subscriptions WHERE user_id=? AND endpoint=?', res.locals.user.id, endpoint); } catch { /* next test re-registers */ }
+    }
+    res.json({ ok: result.delivered > 0, delivered: result.delivered, failed: result.failed });
   });
 }

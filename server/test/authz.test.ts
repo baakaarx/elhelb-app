@@ -97,6 +97,10 @@ function adminOnlyRoutes(): Array<[string, string, object?]> {
     ['GET', '/api/agent/status'], ['GET', '/api/agent/skills'], ['POST', '/api/agent/refresh'],
     ['PATCH', `/api/reports/${otherReportId}`, { status: 'reviewed' }],
     ['PATCH', `/api/daily-reports/${otherDailyId}`, { status: 'reviewed' }],
+    // The manager's browser channel: a subscription row is office state, and the test route
+    // pushes to an endpoint the caller names — neither is a field engineer's business.
+    ['GET', '/api/push/web/status'], ['POST', '/api/push/web/subscribe'],
+    ['POST', '/api/push/web/unsubscribe'], ['POST', '/api/push/web/test'],
   ];
 }
 
@@ -282,6 +286,9 @@ test('every route is either in the contract or declared public', async () => {
     'DELETE /api/visits/:id', 'PATCH /api/price-tiers/:id', 'POST /api/price-tiers',
     'DELETE /api/price-tiers/:id', 'POST /api/security/mock-location',
     'GET /api/sales/options/:list',
+    // The manager's browser notifications: subscribe, test, and status are office controls.
+    'GET /api/push/web/status', 'POST /api/push/web/subscribe',
+    'POST /api/push/web/unsubscribe', 'POST /api/push/web/test',
     // The buying side. A field engineer may see his own customers and his own route; what the
     // company pays for the goods it sells him is not part of his job, and a leaked cost is a leaked
     // margin. The profit report is the same decision: it is the office's number, not the field's.

@@ -28,7 +28,8 @@ import { createPurchasesRouter } from './purchases.js';
 import { createStockLotsRouter } from './stockLots.js';
 import { mountAccountRoutes } from './accountRoutes.js';
 import { mountWorkPriorities } from './workPriorities.js';
-import { createNotifier, mountPushRoutes } from './pushRoutes.js';
+import { createNotifier, mountPushRoutes, mountWebPushRoutes } from './pushRoutes.js';
+import { configureWebPush } from './webPush.js';
 import { mountDailyReports } from './dailyReportsRoutes.js';
 import { mountPriceTiers } from './priceTiersRoutes.js';
 import { mountTotpRoutes } from './totpRoutes.js';
@@ -404,6 +405,29 @@ export function createApp(overrides: Partial<Config> = {}) {
   // Notifications: token ownership, the device rule, and the one sender the rest of the API uses.
   const notifyUser = createNotifier(store);
   mountPushRoutes(app, { store, repOnly, registrationLimiter: pushRegistrationLimiter });
+  // Browser push for the office: off unless the installation generated a VAPID pair, in which
+  // case the dashboard shows its subscribe button and the same notifyUser reaches it.
+  configureWebPush(String(config.vapidPublicKey || ''), String(config.vapidPrivateKey || ''), `mailto:${config.privacyContact}`);
+  mountWebPushRoutes(app, { store, adminOnly, registrationLimiter: pushRegistrationLimiter, publicKey: String(config.vapidPublicKey || '') });
+  /**
+   * The manager's browser alert for a NEW order only. The socket `order` event also carries
+   * edits, customer changes and sales — pushing on every one of those would teach him to ignore
+   * the notification. A fresh order is the one that carries a noticeId, and it must still be
+   * `sent`; both guards live here so no future call site can skip them by accident.
+   */
+  const notifyAdminsOfNewOrder = (payload: { id?: unknown; noticeId?: unknown; customerName?: unknown; repName?: unknown }) => {
+    if (typeof payload.noticeId !== 'number') return;
+    const orderId = String(payload.id ?? '');
+    if (!orderId) return;
+    const order = store.get('SELECT status FROM orders WHERE id=?', orderId) as { status: string } | undefined;
+    if (order?.status !== 'sent') return;
+    const admins = store.all("SELECT id FROM users WHERE role='admin'") as Array<{ id: string }>;
+    if (!admins.length) return;
+    const customer = typeof payload.customerName === 'string' ? payload.customerName : '';
+    const rep = typeof payload.repName === 'string' ? payload.repName : '';
+    const body = customer ? `${customer}${rep ? ` · المهندس ${rep}` : ''}` : 'وصلت طلبية جديدة إلى مكتب الميدان.';
+    for (const admin of admins) notifyUser(admin.id, 'طلبية جديدة من الميدان', body, { type: 'new_order', orderId });
+  };
   app.post('/api/security/mock-location', repOnly, mockLocationLimiter, (req, res) => {
     const parsed = mockLocationSchema.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'بيانات رصد الموقع غير صالحة.' }); return; }
@@ -2675,7 +2699,11 @@ export function createApp(overrides: Partial<Config> = {}) {
       throw error;
     }
     if (replay) { res.status(200).json({ order: orderRow(data.id, 'rep'), duplicate: true }); return; }
-    if (data.send) io.to('admins').emit('order', { ...orderRow(data.id, 'office'), noticeId });
+    if (data.send) {
+      const notice = { ...orderRow(data.id, 'office'), noticeId };
+      io.to('admins').emit('order', notice);
+      notifyAdminsOfNewOrder(notice);
+    }
     invalidateKpis(); broadcast();
     res.status(201).json({ order: orderRow(data.id, 'rep'), duplicate: false, ...(offline ? { recordedOffline: true } : {}) });
   });
@@ -2759,7 +2787,9 @@ export function createApp(overrides: Partial<Config> = {}) {
       throw error;
     }
     if (!moved) { res.json({ order: orderRow(order.id, 'rep'), duplicate: true }); return; }
-    io.to('admins').emit('order', { ...orderRow(order.id, 'office'), noticeId });
+    const notice = { ...orderRow(order.id, 'office'), noticeId };
+    io.to('admins').emit('order', notice);
+    notifyAdminsOfNewOrder(notice);
     invalidateKpis(); broadcast();
     res.json({ order: orderRow(order.id, 'rep'), duplicate: false });
   });

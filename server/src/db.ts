@@ -910,6 +910,18 @@ export class Store {
         UNIQUE(user_id, device_id)
       );
       CREATE INDEX IF NOT EXISTS push_tokens_user ON push_tokens(user_id);
+      -- Browser subscriptions ride the same notification path as push_tokens: notifyUser reads
+      -- both tables in one place and cleans dead endpoints from both. A parallel system would
+      -- mean two places to debug when a manager says he got nothing.
+      CREATE TABLE IF NOT EXISTS web_push_subscriptions (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, endpoint)
+      );
+      CREATE INDEX IF NOT EXISTS web_push_subscriptions_user ON web_push_subscriptions(user_id);
       -- A single OS-flagged simulated-location event per shift is enough for the manager to
       -- investigate, and prevents a fast GPS stream from turning detection into an event flood.
       CREATE TABLE IF NOT EXISTS mock_location_events (
