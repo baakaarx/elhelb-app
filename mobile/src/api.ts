@@ -405,3 +405,19 @@ export const myFieldCollections = () => get<{ collections: FieldCollection[] }>(
 
 export const cancelFieldCollection = (id: string) =>
   request<{ ok: true; state: string; requestId: string }>(`/api/field-collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+/**
+ * العميل الجديد اللي المهندس بيجيبه: بيتسجّل في السيرفر باسمه هو — الإسناد ذاتي، ونوع السعر
+ * والمكتب بيقرروا بعد كده. الطلب بيرجع العميل عشان القائمة تتحدّث فورًا.
+ */
+export const createCustomer = (input: { name: string; phone?: string; governorate?: string; district?: string; village?: string; notes?: string }) =>
+  post<{ customer: Customer }>('/api/customers', input);
+
+/** صنف واحد في شاشة «المخزن»: الكمية من المخازن مباشرة، لحظة القراءة. */
+export type AvailableItem = { id: string; name: string; category: string; unit: string; unitSize: string; qty: number };
+
+/**
+ * الرصيد المتاح لايف من السيرفر — نفس أرقام شاشة المكتب، من غير تخزين محلي: المهندس بيراجع
+ * الاستوك وهو عايزه الآن، مش نسخة امتحنت من أسبوع.
+ */
+export const availableStock = () => get<{ items: AvailableItem[] }>('/api/warehouse/available');

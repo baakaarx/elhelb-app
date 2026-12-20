@@ -1674,26 +1674,46 @@ export function createApp(overrides: Partial<Config> = {}) {
     res.status(e.statusCode).json({ error: e.message, ...(e.code ? { code: e.code } : {}) });
     return true;
   };
-  app.post('/api/customers', adminOnly, (req, res) => {
+  // The office adds customers for the team; a field engineer adds the customers he brings
+  // himself. One route, two rules: the office assigns whoever it wants, while an engineer's new
+  // customer is his by definition — a body naming a colleague is refused rather than quietly
+  // reassigned, and the price list stays an office decision.
+  app.post('/api/customers', auth, (req, res) => {
+    const user = res.locals.user;
+    const isAdmin = user.role === 'admin';
     const parsed = newCustomer.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'بيانات العميل غير صحيحة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return;
     }
-    const data = parsed.data, name = data.name.trim(), id = randomUUID(), now = Date.now();
+    const data = parsed.data;
+    if (!isAdmin) {
+      if (data.priceTierId) { res.status(403).json({ error: 'نوع السعر للمكتب هو اللي بيحدده — سجّل العميل وسيبه من غير تحديد.', code: 'PRICE_TIER_FORBIDDEN' }); return; }
+      if (data.repId && data.repId !== user.id) { res.status(403).json({ error: 'العميل الجديد بيتسجّل باسمك أنت — نقله لمهندس تاني قرار المكتب.', code: 'CUSTOMER_ASSIGN_FORBIDDEN' }); return; }
+    }
+    const name = data.name.trim(), id = randomUUID(), now = Date.now();
     let ownerName = 'الشركة';
     try {
       store.transaction(() => {
-        const owner = data.repId ? findActiveRep(data.repId) : undefined;
-        if (data.repId && !owner) throw customerGateError(404, 'المهندس غير موجود أو حسابه متوقف.');
+        const owner = isAdmin
+          ? (data.repId ? findActiveRep(data.repId) : undefined)
+          : { id: user.id, name: user.name };
+        if (isAdmin && data.repId && !owner) throw customerGateError(404, 'المهندس غير موجود أو حسابه متوقف.');
         if (owner) ownerName = owner.name;
-        const tier = data.priceTierId ? loadActiveTier(data.priceTierId) : undefined;
-        if (data.priceTierId && !tier) throw customerGateError(404, 'نوع السعر ده مش موجود أو موقوف.', 'TIER_NOT_FOUND');
+        const tier = isAdmin && data.priceTierId ? loadActiveTier(data.priceTierId) : undefined;
+        if (isAdmin && data.priceTierId && !tier) throw customerGateError(404, 'نوع السعر ده مش موجود أو موقوف.', 'TIER_NOT_FOUND');
         if (!owner && store.get('SELECT id FROM customers WHERE rep_id IS NULL AND name COLLATE NOCASE=?', name))
           throw customerGateError(409, `«${name}» موجود في قائمة الشركة بالفعل — عدّل السطر الموجود بدل إضافة نسخة.`, 'CUSTOMER_EXISTS');
+        if (!isAdmin) {
+          // His own list first: a double tap must not leave him two rows with one name.
+          if (store.get('SELECT id FROM customers WHERE rep_id=? AND name COLLATE NOCASE=?', user.id, name))
+            throw customerGateError(409, `«${name}» موجود في قائمتك بالفعل — افتحه بدل ما تضيف نسخة تانية.`, 'CUSTOMER_EXISTS');
+          if (store.get('SELECT id FROM customers WHERE rep_id IS NULL AND name COLLATE NOCASE=?', name))
+            throw customerGateError(409, `«${name}» موجود في قائمة الشركة — اطلب من المكتب يسندّه لك.`, 'CUSTOMER_EXISTS');
+        }
         store.run(`INSERT INTO customers(id,rep_id,name,phone,governorate,district,village,notes,stage,lost_reason,price_tier_id,lat,lng,created_at,updated_at)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, owner?.id ?? null, name, data.phone, data.governorate, data.district, data.village,
           data.notes, data.stage, data.lostReason, tier?.id ?? null, data.lat ?? null, data.lng ?? null, now, now);
-        store.audit(res.locals.user.id, 'customer.create', { customerId: id, repId: owner?.id ?? null, name, priceTierId: tier?.id ?? null });
+        store.audit(user.id, 'customer.create', { customerId: id, repId: owner?.id ?? null, name, priceTierId: tier?.id ?? null });
       });
     } catch (error) {
       if (sendCustomerGateError(error, res)) return;

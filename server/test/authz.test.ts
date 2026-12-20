@@ -278,7 +278,7 @@ test('every route is either in the contract or declared public', async () => {
     'GET /api/agent/status', 'GET /api/agent/skills', 'POST /api/agent/refresh',
     'PATCH /api/reports/:id', 'DELETE /api/reports/:id', 'PATCH /api/daily-reports/:id',
     'GET /api/customers/areas', 'POST /api/customers/assign-area',
-    'POST /api/customers', 'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
+    'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
     'POST /api/customers/:id/assign', 'POST /api/products', 'PATCH /api/products/:id',
     'PUT /api/products/:id/prices', 'DELETE /api/products/:id', 'POST /api/orders/:id/price',
     // Cancelling a sent order is the office's call: the engineer already withdrew it by not sending it.
@@ -311,6 +311,9 @@ test('every route is either in the contract or declared public', async () => {
     'POST /api/presence', 'POST /api/locations', 'POST /api/visits/check-in',
     'POST /api/visits/:id/check-out', 'POST /api/orders', 'PATCH /api/orders/:id',
     'POST /api/orders/:id/send', 'POST /api/reports', 'GET /api/reports', 'GET /api/reports/:id',
+    // The engineer adds the customers he brings, assigned to himself; the office keeps the
+    // edits, the deletes and every other assignment.
+    'POST /api/customers',
     'GET /api/customers', 'GET /api/products', 'GET /api/visits', 'GET /api/orders',
     'GET /api/idle-reports', 'GET /api/work-priorities', 'GET /api/price-tiers',
     'GET /api/push/status', 'POST /api/push/token', 'DELETE /api/push/token',
@@ -326,6 +329,9 @@ test('every route is either in the contract or declared public', async () => {
     'POST /api/stock/lots', 'POST /api/stock/lots/assign', 'GET /api/stock/lots',
     'GET /api/stock/expiring', 'GET /api/warehouse/products', 'POST /api/warehouse/products',
     'GET /api/warehouse/warehouses', 'POST /api/warehouse/warehouses', 'GET /api/warehouse/stock',
+    // The live availability view: the one warehouse read the field is allowed, guarded by an
+    // explicit path exemption in warehouse.ts rather than by this list.
+    'GET /api/warehouse/available',
     'GET /api/warehouse/movements', 'POST /api/warehouse/movements',
     'PATCH /api/warehouse/products/:id', 'POST /api/warehouse/settle-rejection',
     'POST /api/warehouse/stock-items', 'GET /api/warehouse/low-stock',

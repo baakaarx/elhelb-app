@@ -63,9 +63,12 @@ test('the office enters a customer before anybody owns him', async () => {
   const alone = await makeRep('مهندس لسه داخل');
   const mine = await client.get('/api/customers').set(alone.auth);
   assert.deepEqual(mine.body.customers, [], 'a customer nobody owns is not on anybody list yet');
-  // The phone is not a way into the book: the office is the one that enters it.
+  // The phone IS a way into the book — for the customers the engineer brings himself. The row
+  // is born his, which is exactly what the office's «المهندس» column then shows; filing under
+  // someone else, editing, and deleting stay the office's alone (checked right below).
   const fieldAdd = await client.post('/api/customers').set(alone.auth).send({ name: 'عميل من الشارع' });
-  assert.equal(fieldAdd.status, 403, 'refused, not quietly filed under the manager');
+  assert.equal(fieldAdd.status, 201, JSON.stringify(fieldAdd.body));
+  assert.equal(fieldAdd.body.customer.repId, alone.id, 'filed under the engineer who brought him, not the manager');
   const fieldEdit = await client.patch(`/api/customers/${pooled.body.customer.id}`).set(alone.auth).send({ phone: '01099999999' });
   assert.equal(fieldEdit.status, 403);
   const fieldDelete = await client.delete(`/api/customers/${pooled.body.customer.id}`).set(alone.auth);
