@@ -4,6 +4,10 @@ import { signInAsManager, submitLogin } from './helpers';
 
 // These tests exercise the sign-in form itself, so they start without a session. Every other
 // spec runs with the manager session global-setup saved (see playwright.config.ts).
+//
+// The last test here performs a REAL logout, which deletes that shared session row — so this
+// file must stay the last spec that borrows global-setup's token. Anything later either sorts
+// before it or signs in fresh with submitLogin, the way timezone.spec does.
 test.describe('تسجيل الدخول', () => {
   test.use({ storageState: { cookies: [], origins: [] } });
 

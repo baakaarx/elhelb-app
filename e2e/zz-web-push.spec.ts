@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
-import { signInAsManager } from './helpers';
+import { E2E_ADMIN } from './fixtures';
+import { submitLogin } from './helpers';
 
 /*
  * The manager's browser channel, end to end against the real routes: playwright.config gives
@@ -23,7 +24,13 @@ test('المدير يفعّل إشعارات المتصفح ويعطّلها و�
     Object.defineProperty(ServiceWorkerRegistration.prototype, 'pushManager', { configurable: true, get: () => pushManager });
   });
 
-  await signInAsManager(page);
+  // session.spec ends the shared manager session with a real logout (it deletes the row), so
+  // the global-setup token is gone by the time this file's turn comes — sign in fresh, exactly
+  // as the specs that run after it already do. The e2e server's login budget is built for it.
+  await page.goto('/');
+  await submitLogin(page, E2E_ADMIN.email, E2E_ADMIN.password);
+  await expect(page.getByRole('button', { name: 'خروج' })).toBeVisible();
+
   // A CI retry starts from attempt one's leftovers: close whatever row the previous try stored,
   // so the first assertion sees the same «off» state a fresh manager would.
   const cleared = await page.request.post('/api/push/web/unsubscribe', { data: {} });
