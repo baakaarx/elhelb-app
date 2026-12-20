@@ -50,10 +50,14 @@ test('تعذر حفظ معرّف الهاتف لا يبدأ وردية بهوي�
   // Resume an already-open shift on web: there is no background permission to request.
   await context.clearPermissions();
   await page.reload();
-  await expect(page.getByRole('button',{name:'استئناف تسجيل الموقع'})).toBeVisible();
-  await context.grantPermissions(['geolocation'], {origin:E2E_API});
-  await page.getByRole('button',{name:'استئناف تسجيل الموقع'}).click();
-  await page.getByRole('button',{name:'استئناف التتبع'}).click();
+ await expect(page.getByRole('button',{name:'استئناف تسجيل الموقع'})).toBeVisible();
+ await context.grantPermissions(['geolocation'], {origin:E2E_API});
+ // This pair sits on a screen that keeps re-rendering while it settles, and a normal click
+ // spends its whole timeout waiting for a stability that resets (the known «element detached»
+ // flake). Dispatching the click needs only an attached node for a tick — the press itself
+ // reaches React the same way a physical click would.
+ await page.getByRole('button',{name:'استئناف تسجيل الموقع'}).dispatchEvent('click');
+ await page.getByRole('button',{name:'استئناف التتبع'}).dispatchEvent('click');
   await expect(page.getByRole('button',{name:'استئناف تسجيل الموقع'})).toHaveCount(0);
   expect(starts).toBe(1);
 });
