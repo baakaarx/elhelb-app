@@ -30,9 +30,12 @@ test('تعذر حفظ معرّف الهاتف لا يبدأ وردية بهوي�
   await page.route('**/api/shifts/start',async route=>{starts++;await route.continue();});
   await page.getByRole('button',{name:'بدء الوردية وتسجيل الموقع'}).click();
   await page.getByRole('checkbox').click();
-  await page.getByRole('button',{name:'موافق، ابدأ الوردية'}).click();
-  await expect(page.getByRole('alert')).toContainText('لم نرسل العملية بمعرّف جديد');
-  expect(starts).toBe(0);
+ await page.getByRole('button',{name:'موافق، ابدأ الوردية'}).click();
+ // toContainText fails fast if a parent re-render replaces the alert node mid-read; polling the
+ // texts re-resolves the locator every attempt, so a detach costs a retry instead of the run.
+ await expect.poll(async()=>(await page.getByRole('alert').allTextContents()).join('\n'),{timeout:15000})
+   .toContain('لم نرسل العملية بمعرّف جديد');
+ expect(starts).toBe(0);
   expect(await page.evaluate(()=>localStorage.getItem('mandoub_device_id'))).toBeNull();
   await page.evaluate(()=>{(window as any).__allowDeviceWrite=true;});
   const startResponse = page.waitForResponse(r=>r.url().endsWith('/api/shifts/start') && r.request().method()==='POST');
