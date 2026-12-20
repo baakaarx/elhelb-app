@@ -82,6 +82,8 @@ export default function App() {
   const soundOnRef = useRef(false);
   const [soundOn, setSoundOn] = useState(false);
   const [soundError, setSoundError] = useState('');
+  /** The one-shot gesture unlock, kept reachable so logout can drop it with the session. */
+  const soundUnlockCleanup = useRef<(() => void) | null>(null);
   const [orderNotice, setOrderNotice] = useState('');
   const [openOrdersRequest, setOpenOrdersRequest] = useState(0);
   const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
@@ -106,20 +108,78 @@ export default function App() {
     });
   }, []);
   const enableOrderSound = useCallback(async () => {
+    // The choice is stored per account: two managers on one device must not inherit each
+    // other's setting, which is the same reason clearSession keeps resetting the in-memory flag.
+    const save = (value: 'true' | 'false') => {
+      if (!user) return;
+      try { localStorage.setItem(`mandoub.orderSound.${user.id}`, value); } catch { /* private mode: the toggle still works for this session */ }
+    };
     if (soundOnRef.current) {
-      soundOnRef.current = false; setSoundOn(false); setSoundError(''); return;
+      soundOnRef.current = false; setSoundOn(false); setSoundError(''); save('false'); return;
     }
     try {
       const Audio = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Audio) throw new Error('unsupported');
       const context = audioRef.current ?? new Audio(); audioRef.current = context;
       await orderChime(context);
-      soundOnRef.current = true; setSoundOn(true); setSoundError('');
+      soundOnRef.current = true; setSoundOn(true); setSoundError(''); save('true');
     } catch {
+      // The browser refused right now — that is not the manager choosing «off», so the stored
+      // choice stays untouched and the next load tries again.
       soundOnRef.current = false; setSoundOn(false); setSoundError('تعذر تشغيل الصوت. راجع صوت الجهاز وإعدادات المتصفح وحاول تاني.');
     }
-  }, []);
+  }, [user]);
   useEffect(() => () => { if (audioRef.current) void audioRef.current.close(); }, []);
+  /**
+   * The order sound defaults to ON, and the manager's choice lives in localStorage under his
+   * own account key. The browser still refuses audio before the first gesture — a hard rule no
+   * setting can override — so a suspended context gets exactly one quiet unlock attempt on the
+   * first pointer or key press. A refusal never flips the stored choice: «the browser said no
+   * now» is not «the manager turned it off».
+   */
+  useEffect(() => {
+    if (!user) return;
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(`mandoub.orderSound.${user.id}`); } catch { /* private mode */ }
+    const on = stored !== 'false'; // first time on this account: on
+    soundOnRef.current = on;
+    setSoundOn(on);
+    setSoundError('');
+    if (!on) return; // stays off across reloads and gestures, by the manager's own choice
+    const Audio = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Audio) return;
+    let context: AudioContext;
+    try {
+      context = audioRef.current ?? new Audio();
+      audioRef.current = context;
+    } catch {
+      // The browser will not give us an audio pipeline at all: same existing message, and the
+      // stored choice stays «on» so the next visit tries again.
+      soundOnRef.current = false; setSoundOn(false);
+      setSoundError('تعذر تشغيل الصوت. راجع صوت الجهاز وإعدادات المتصفح وحاول تاني.');
+      return;
+    }
+    if (context.state === 'running') return;
+    const unlock = () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+      soundUnlockCleanup.current = null;
+      void context.resume().catch(() => {
+        // Refused even with a gesture behind it: the existing message invites the re-enable
+        // that retries, and the stored choice is left alone either way.
+        if (!soundOnRef.current) return;
+        soundOnRef.current = false; setSoundOn(false);
+        setSoundError('الصوت اتوقف في المتصفح. اضغط تفعيل الصوت مرة أخرى.');
+      });
+    };
+    window.addEventListener('pointerdown', unlock, true);
+    window.addEventListener('keydown', unlock, true);
+    soundUnlockCleanup.current = () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+    };
+    return () => { soundUnlockCleanup.current?.(); soundUnlockCleanup.current = null; };
+  }, [user]);
   const clearSession = useCallback((preserveToken = false) => {
     if (preserveToken) unbindSession(); else clearBoundSession();
     liveRef.current = false;
