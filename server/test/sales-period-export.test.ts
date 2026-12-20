@@ -30,7 +30,12 @@ for(const id of [saleA,saleB,withoutRep])instance.store.run('UPDATE office_sales
 instance.store.run('UPDATE office_sales_v1 SET created_at=? WHERE id=?',dayBounds('2025-02-05','Africa/Cairo').start,saleC);
 instance.store.run('UPDATE users SET active=0 WHERE id=?',repB.id);
 const url=(period:string,ext='')=>`/api/sales/period-report${ext}?period=${period}`;
-function sheet(buffer:Buffer){let off=0;while(buffer.readUInt32LE(off)===0x04034b50){const method=buffer.readUInt16LE(off+8),size=buffer.readUInt32LE(off+18),nl=buffer.readUInt16LE(off+26),extra=buffer.readUInt16LE(off+28),name=buffer.subarray(off+30,off+30+nl).toString(),start=off+30+nl+extra;if(name==='xl/worksheets/sheet1.xml')return (method===8?inflateRawSync(buffer.subarray(start,start+size)):buffer.subarray(start,start+size)).toString();off=start+size;}throw Error('missing sheet');}
+/*
+ * The workbook is three sheets now — summary, engineers, items — so the text asserted below is
+ * spread across all of them. Joining every worksheet keeps these assertions about the information
+ * the file carries, and the sheet-by-sheet layout is covered in xlsx-multi-sheet.test.ts.
+ */
+function sheet(buffer:Buffer){let off=0;const parts:string[]=[];while(off<buffer.length-4&&buffer.readUInt32LE(off)===0x04034b50){const method=buffer.readUInt16LE(off+8),size=buffer.readUInt32LE(off+18),nl=buffer.readUInt16LE(off+26),extra=buffer.readUInt16LE(off+28),name=buffer.subarray(off+30,off+30+nl).toString(),start=off+30+nl+extra;if(name.startsWith('xl/worksheets/sheet'))parts.push((method===8?inflateRawSync(buffer.subarray(start,start+size)):buffer.subarray(start,start+size)).toString());off=start+size;}if(!parts.length)throw Error('missing sheet');return parts.join('\n');}
 
 test('monthly and annual sales reports use net confirmed invoices and preserve units, periods and inactive engineer ranking',async()=>{
  const jan=await client.get(url('2025-01')).set(auth);assert.equal(jan.status,200,JSON.stringify(jan.body));

@@ -1,16 +1,46 @@
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_ADVANCE_ALLOWANCE_PIASTERS } from './paymentCeiling.js';
 
 const envFile = resolve(fileURLToPath(new URL('..', import.meta.url)), '.env');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
+/**
+ * Where the incident log goes when `INCIDENT_LOG` says nothing.
+ *
+ * The default is *beside the database*, not inside the code tree: `DB_PATH=/var/lib/elhelp/mandoub.db`
+ * already names the one directory a deployment made persistent, so `…/logs/elhelp.log` inherits
+ * that disk and that ownership without anybody remembering a second path. With the template's
+ * default DB_PATH it lands in `server/data/logs/`, which is where a developer running it on a
+ * laptop will look.
+ *
+ * A blank value is a decision, not an omission: `INCIDENT_LOG=` disables the log.
+ */
+function resolveIncidentLog(explicit: string | undefined, dbPath: string | undefined): string | null {
+  const chosen = explicit === undefined ? '' : explicit.trim();
+  if (explicit !== undefined && chosen === '') return null;
+  if (chosen) return chosen;
+  const base = dbPath && dbPath.trim()
+    ? dbPath.trim()
+    : fileURLToPath(new URL('../data/mandoub.db', import.meta.url));
+  return `${dirname(base)}/logs/elhelp.log`;
+}
+
 /** Recognize both the current template and the placeholder used by older guides. */
 export const EXAMPLE_ADMIN_EMAIL = 'admin@your-company.com';
 const EXAMPLE_ADMIN_EMAILS = new Set([EXAMPLE_ADMIN_EMAIL, 'manager@your-company.com']);
 /** Minimum length of an administrator password; enforced at every start, not only in production. */
 export const MIN_ADMIN_PASSWORD_LENGTH = 12;
+/**
+ * Minimum length of an engineer's password.
+ *
+ * It was the literal `10` in three schemas and in every screen that collected one — the mobile
+ * settings screen, the new-engineer form and the reset dialog each printed their own copy. The
+ * admin threshold already had a name and a route that published it; this one had neither, so a
+ * change here would have left four screens quoting a number the server no longer used.
+ */
+export const MIN_REP_PASSWORD_LENGTH = 10;
 /**
  * One threshold for "we lost the engineer's signal", shared by the manager alerts and the
  * dashboard status text. Three minutes was too trigger-happy (a phone indoors misses a
@@ -57,6 +87,16 @@ export interface Config {
   host: string;
   production: boolean;
   dbPath: string;
+  /**
+   * Where the incident log is written: failures, refused requests, and the bursts that look like
+   * an attempt rather than a mistake. It sits beside the database by default, because that is the
+   * directory a deployment already made persistent — a log on the ephemeral layer is lost on the
+   * first restart, which is the one occasion it is needed.
+   *
+   * `INCIDENT_LOG=` (empty) disables it. That exists for tests and for a deployment that would
+   * rather have `journald` and nothing else.
+   */
+  incidentLogPath: string | null;
   retentionDays: number;
   timezone: string;
   adminEmail: string;
@@ -164,6 +204,7 @@ export function readConfig(): Config {
     host: String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0',
     production,
     dbPath: process.env.DB_PATH || fileURLToPath(new URL('../data/mandoub.db', import.meta.url)),
+    incidentLogPath: resolveIncidentLog(process.env.INCIDENT_LOG, process.env.DB_PATH),
     retentionDays,
     timezone,
     adminEmail,

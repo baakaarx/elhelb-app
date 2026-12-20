@@ -186,7 +186,7 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
         busy={field.busy}
         error={field.error}
       />
-      <CheckInSheet visible={checkInOpen} onClose={() => setCheckInOpen(false)} field={field} user={user} />
+      <CheckInSheet visible={checkInOpen} onClose={() => setCheckInOpen(false)} field={field} />
       <OrderSheet visible={orderOpen} onClose={() => setOrderOpen(false)} field={field} visit={orderVisit}
         onSubmitted={result => setOrderMessage(result === 'queued' ? 'الطلبية محفوظة على الهاتف، ولم نتأكد من وصولها للمكتب بعد. راجع المزامنة ولا تكرر الطلبية.' : 'الطلبية وصلت للمكتب وبقت مستنية المراجعة.')} />
       <CollectionSheet visible={collectionOpen} customers={field.customers}

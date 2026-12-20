@@ -35,6 +35,12 @@ jobs:
         run: npm ci
       - name: Typecheck all workspaces
         run: npm run typecheck
+      # Before the tests, not after: the delivery tests open `dashboard/dist` and `mobile/dist`,
+      # and a test that skips because the artifact was not built yet is a test that never ran on
+      # CI. The build takes about thirty seconds and it is what the office receives, so it is
+      # also the thing the tests should be pointed at.
+      - name: Build server + dashboard + engineer export
+        run: npm run build
       - name: API tests
         id: tests
         # Tee the TAP stream: node --test writes the failing assertion there, and the next step
@@ -56,8 +62,6 @@ jobs:
             test-summary.md
           if-no-files-found: ignore
           retention-days: 5
-      - name: Build server + dashboard
-        run: npm run build
       - name: Upload dashboard bundle
         uses: actions/upload-artifact@v4
         with:
@@ -146,11 +150,25 @@ jobs:
             echo "Using the runner's browser at $found"
           fi
       - name: Playwright
+        id: e2e
         env:
           PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: ${{ steps.browser.outputs.path }}
         run: |
           set -o pipefail
           npm run test:e2e 2>&1 | tee playwright.log
+      # The browser check on the delivered artifacts.
+      #
+      # `test:e2e` above drives the dashboard through Vite's development server. This builds the
+      # bundle, serves it through `scripts/delivery-server.ts` — which mounts `dashboard/dist` and
+      # `mobile/dist` and nothing else — and opens it. A separate step for a separate question:
+      # not «does the product behave», which the suite above answers, but «does what we hand over
+      # open». It builds its own artifact rather than reusing `dashboard-dist` from the earlier
+      # job, which is on another runner.
+      - name: Delivered artifacts in a browser
+        if: always() && !cancelled()
+        env:
+          PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH: ${{ steps.browser.outputs.path }}
+        run: npm run test:delivery
       # Build logs are not always reachable from automation; surface the failing test in the
       # check-run annotations so a red run is self-explanatory.
       - name: Explain the failure

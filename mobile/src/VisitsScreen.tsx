@@ -7,7 +7,7 @@ import CatalogueSheet from './CatalogueSheet';
 import ListTools from './ListTools';
 import { listMatches, useListDisplay } from './listSearch';
 import { dayText, hhmmss, isToday, timeText } from './format';
-import { customerStageLabels, visitPurposeLabels, type User, type Visit } from './types';
+import { visitPurposeLabels, type User, type Visit } from './types';
 import type { FieldBundle } from './useField';
 
 export default function VisitsScreen({ user, field }: { user: User; field: FieldBundle }) {
@@ -163,7 +163,7 @@ export default function VisitsScreen({ user, field }: { user: User; field: Field
         <Text style={styles.footnote}>كل زيارة تُسجَّل بالموقع والدقة وتظهر فورًا في لوحة المدير.</Text>
       </ScrollView>
 
-      <CheckInSheet visible={checkInOpen} onClose={() => setCheckInOpen(false)} field={field} user={user} />
+      <CheckInSheet visible={checkInOpen} onClose={() => setCheckInOpen(false)} field={field} />
       <CheckOutSheet visit={checkOutVisit} onClose={() => setCheckOutVisit(null)} field={field} />
       <CatalogueSheet visible={catalogueOpen} onClose={() => setCatalogueOpen(false)} field={field} />
     </>

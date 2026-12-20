@@ -23,8 +23,25 @@ function readProperties(contents) {
   return values;
 }
 
+/**
+ * Where `mobile/` is, independent of what the command's working directory happens to be.
+ *
+ * `props.projectRoot` is not always provided, and the old fallback — `process.cwd()` — is only
+ * correct when the build was started from `mobile/`. Expo also accepts `--project-dir`, and the
+ * build scripts here run `npx expo prebuild` with `cwd: mobile`, so today both agree. But a
+ * plugin that silently stops signing when it is invoked from the repository root is the worst
+ * kind of failure: the build succeeds, the bundle is produced, and Play rejects the upload
+ * afterwards with a signature error that names nothing in this file.
+ *
+ * Resolving from this file's own location cannot drift: `plugins/` sits directly under `mobile/`,
+ * so `..` is the project root by construction.
+ */
+function projectRootOf(props) {
+  return props.projectRoot || path.resolve(__dirname, '..');
+}
+
 module.exports = function withReleaseSigning(config, props = {}) {
-  const projectRoot = props.projectRoot || process.cwd();
+  const projectRoot = projectRootOf(props);
   const propertiesFile = path.join(projectRoot, 'keystore.properties');
   if (!fs.existsSync(propertiesFile)) return config;
 

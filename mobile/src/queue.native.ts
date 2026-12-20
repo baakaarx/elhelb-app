@@ -74,7 +74,13 @@ export async function createQueue(): Promise<Outbox> {
     async countRejectedLocations() { return db.getFirstSync<{ c: number }>("SELECT COUNT(*) AS c FROM outbox WHERE kind='location' AND rejected=1")?.c ?? 0; },
     async remove(key: string) { db.runSync('DELETE FROM outbox WHERE key=?', key); },
     async bump(key: string) { db.runSync('UPDATE outbox SET attempts=attempts+1 WHERE key=?', key); },
-    async reject(key: string) { db.runSync('UPDATE outbox SET rejected=1 WHERE key=?', key); },
+    async reject(key: string, code?: string) {
+      db.runSync('UPDATE outbox SET rejected=1, rejected_code=? WHERE key=?', code ?? null, key);
+    },
+    async rejectedLocationReasons() {
+      return db.getAllSync<{ code: string; count: number }>(
+        "SELECT COALESCE(rejected_code,'UNKNOWN') AS code, COUNT(*) AS count FROM outbox WHERE kind='location' AND rejected=1 GROUP BY code ORDER BY count DESC");
+    },
     async replacePayload(key: string, payload: unknown) { db.runSync('UPDATE outbox SET payload=? WHERE key=?', JSON.stringify(payload), key); },
     async unreject(key: string) { db.runSync('UPDATE outbox SET rejected=0 WHERE key=?', key); },
     async count(kind?: OutboxKind) {

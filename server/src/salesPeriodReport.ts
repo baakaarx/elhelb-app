@@ -56,16 +56,48 @@ export function salesPeriodReport(store:Store,timezone:string,period:string):Sal
  }catch(error){try{store.db.exec('ROLLBACK');}catch{}throw error;}
 }
 
-/** Text is stored as text (never formulas); quantities retain their own units. */
+/**
+ * Text is stored as text (never formulas); quantities retain their own units.
+ *
+ * Three tables, three sheets. They answer three separate questions and share no columns, so one
+ * sheet forced them into one column layout: «رقم المهندس» sat above «العميل», a heading row landed
+ * mid-table, and every figure below row 1 appeared to belong to the wrong column. Each sheet now
+ * carries its own headings in its own row 1, with the period and the totals repeated on the first
+ * one so a sheet that gets printed or forwarded alone still says what it is.
+ */
 export function salesPeriodXlsx(report:SalesPeriodReport):Buffer {
- const rows:CellValue[][]=[['تقرير المبيعات المؤكدة',report.period,'إجمالي صافي المبيعات (ج.م)',report.total],
-  ['صافي وقت إنشاء التقرير؛ يشمل التصحيحات اللاحقة على فواتير الفترة. الطلبيات غير المفوترة والدفعات ليست مبيعات.'],
-  ['تاريخ الإنشاء UTC',new Date(report.generatedAt).toISOString(),'المنطقة الزمنية للفترة',report.timezone],
-  ['الأسماء الحالية للعملاء والمهندسين؛ الحساب المتوقف يظهر (مفصول)، والبيع غير المنسوب أو لحساب محذوف خارج الترتيب.'],
-  ['قيمة غير منسوبة أو لحساب محذوف (ج.م)',report.unassignedTotal],[],
-  ['ترتيب المهندسين حسب صافي قيمة البيع','عدد الفواتير','قيمة البيع (ج.م)','رقم المهندس'],
-  ...report.reps.map((r):CellValue[]=>[r.name,r.count,r.amount,r.id]),[],
+ const summary:CellValue[][]=[
+  ['تقرير المبيعات المؤكدة'],
+  [],
+  ['الفترة',report.period],
+  ['المنطقة الزمنية',report.timezone],
+  ['تاريخ الإنشاء (UTC)',new Date(report.generatedAt).toISOString()],
+  [],
+  ['إجمالي صافي المبيعات (ج.م)',report.total],
+  ['قيمة غير منسوبة أو لحساب محذوف (ج.م)',report.unassignedTotal],
+  [],
+  ['ملاحظات'],
+  ['صافي وقت إنشاء التقرير؛ يشمل التصحيحات اللاحقة على فواتير الفترة.'],
+  ['الطلبيات غير المفوترة والدفعات ليست مبيعات.'],
+  ['الأسماء الحالية للعملاء والمهندسين؛ الحساب المتوقف يظهر (مفصول).'],
+  ['البيع غير المنسوب أو لحساب محذوف خارج ترتيب المهندسين.'],
+ ];
+
+ const reps:CellValue[][]=[
+  ['المهندس','عدد الفواتير','قيمة البيع (ج.م)','رقم المهندس'],
+  ...report.reps.map((r):CellValue[]=>[r.name,r.count,r.amount,r.id]),
+ ];
+ /* The ranking is expressed by row order here; the number means nothing on its own. */
+ if(report.reps.length)reps.push([], ['الترتيب من الأعلى مبيعًا إلى الأقل.']);
+
+ const items:CellValue[][]=[
   ['الشهر','العميل','رقم العميل','الصنف','الوحدة','حجم العبوة','الكمية','القيمة (ج.م)','رقم الصنف'],
-  ...report.items.map((i):CellValue[]=>[i.month,i.customerName,i.customerId,i.productName,i.unit,i.unitSize,i.qty,i.amount,i.productId])];
- return buildXlsx(rows,{name:'تقرير المبيعات',headerRows:1,widths:[34,28,38,30,16,18,15,20,38]});
+  ...report.items.map((i):CellValue[]=>[i.month,i.customerName,i.customerId,i.productName,i.unit,i.unitSize,i.qty,i.amount,i.productId]),
+ ];
+
+ return buildXlsx([
+  {name:'الملخص',rows:summary,headerRows:0,widths:[46,30]},
+  {name:'المهندسون',rows:reps,headerRows:1,widths:[36,16,20,38]},
+  {name:'الأصناف',rows:items,headerRows:1,widths:[12,28,38,26,12,14,12,18,38]},
+ ]);
 }

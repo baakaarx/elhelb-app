@@ -158,6 +158,8 @@ export interface OutboxItem {
   key: string; kind: OutboxKind; payload: string; createdAt: number; attempts: number;
   /** A permanent server rejection is retained but paused until the engineer manually retries. */
   rejected?: boolean;
+  /** The server's reason for refusing it — see `rejectedLocationReasons`. */
+  rejectedCode?: string;
 }
 
 /* ------------------------------------------------ الطلبيات: الكميات اللي الميدان اتفق عليها */

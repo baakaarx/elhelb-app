@@ -18,6 +18,14 @@ export default defineConfig({
   testDir: './e2e',
   fullyParallel: false,
   workers: 1,
+  /*
+   * One worker, run in file-name order. Several specs share one seeded database — the manager
+   * account, three engineers, their shifts and visits — and a handful of them narrow what is left
+   * for the next. A prefix of `z` is how a spec asks to run after the shared picture has been
+   * read; `z` grows longer as more are added. The prefix is load-bearing: renaming
+   * `zz-offline-window.spec.ts` to `offline-window.spec.ts` moves it earlier in the run, where it
+   * sees a different database and fails for reasons that have nothing to do with the code it tests.
+   */
   timeout: 45000,
   /*
    * One retry on CI, none locally.

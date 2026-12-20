@@ -96,13 +96,27 @@ test('طابور الويب يحفظ البيانات القديمة والتغ�
   // read 1). Logged rather than asserted, so a failing run carries the answer in its output.
   let diagnostic = '';
   try {
+    /*
+     * Measured in `second`, the tab that performed the later bump.
+     *
+     * The comment above says this and the assertion did not do it: it took `Math.max` over both
+     * tabs, which is an assertion about Chromium's storage-event timing rather than about the
+     * lock. A write is visible to the tab that made it immediately and to the other tab when the
+     * event arrives; on a loaded runner that is long enough that this test failed three separate
+     * runs at three different lines, twice inside the 20-second window and once outside it.
+     *
+     * `Promise.all` resolves when both have finished. The second `evaluate` was started after the
+     * first, so its `bump` is the later write by construction, and a `localStorage` write is
+     * readable by its own tab in the same task. A lost increment still reads 1 here and still
+     * fails — the thing this assertion exists for is unchanged.
+     */
     await expect.poll(async () => {
       const [inA, inB] = await Promise.all([
-        read(page).then(r => r.find(x => x.key === 'legacy')?.attempts),
-        read(second).then(r => r.find(x => x.key === 'legacy')?.attempts),
+        read(page).then(r => r.find(x => x.key === 'legacy')?.attempts ?? -1),
+        read(second).then(r => r.find(x => x.key === 'legacy')?.attempts ?? -1),
       ]);
       diagnostic = `first=${inA} second=${inB}`;
-      return Math.max(inA ?? -1, inB ?? -1);
+      return inB;
     }, { timeout: 20_000, message: 'ترقية واحدة ضاعت' }).toBe(2);
   } catch (error) {
     console.log(`[outbox-lock] attempts after both bumps — ${diagnostic}`);

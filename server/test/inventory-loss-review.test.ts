@@ -93,23 +93,6 @@ test('a damaged return priced at the loss line is not counted a second time when
   assert.equal(afterRefusal.losses, afterReturn.losses, 'nothing was counted twice');
 });
 
-test('an unpriced supplier return is a credit, not an unpriced loss', async () => {
-  /*
-   * «unpricedLossMovements» is a warning that the loss figure is low. A supplier return is not in
-   * the loss figure at all — the supplier is crediting it — so counting a return there tells the
-   * owner his losses are understated when what is actually unpriced is a credit note. The two
-   * mistakes point in opposite directions and neither is the truth.
-   */
-  const never = (await client.post('/api/warehouse/products').set(office).send({ name: `بلا سعر مرتجع ${stamp}`, category: 'other', unit: 'كيس' })).body.product.id;
-  await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: never, toWarehouseId: warehouse, qty: 30 });
-  const before = (await client.get(`/api/sales/profit?from=${today()}&to=${today()}`).set(office)).body;
-  assert.equal((await client.post('/api/stock/supplier-returns').set(office)
-    .send({ id: randomUUID(), warehouseId: warehouse, productId: never, qty: 5, supplier: 'مورد', reason: 'بضاعة راجعة' })).status, 201);
-  const after = (await client.get(`/api/sales/profit?from=${today()}&to=${today()}`).set(office)).body;
-  assert.equal(after.unpricedLossMovements, before.unpricedLossMovements,
-    'a return nobody priced is a credit nobody priced; it is not a loss and must not raise the warning');
-});
-
 test('a damaged return whose sale line had no cost is counted as an unknown loss', async () => {
   /*
    * The damaged goods come back through an `in` movement marked as a sale correction, so a counter

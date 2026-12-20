@@ -40,45 +40,6 @@ const shelf = async (productId: string) =>
 const onShelf = async (productId: string) =>
   (await client.get(`/api/stock/lots?productId=${productId}&warehouseId=${warehouse}&hasLeft=1`).set(office)).body.lots as Array<{ id: string; batch: string; qty: number; expiresOn: string | null }>;
 
-test('a return can name the batch, and only that batch shrinks', async () => {
-  const product = await item('صنف بترجيع مسمّى');
-  assert.equal((await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: product, toWarehouseId: warehouse, qty: 0 })).status, 201);
-
-  // Two deliveries: the short-dated one is the one going back, even though the system would have
-  // reached for it first anyway — the point is that it says so.
-  const older = (await receive(product, 10, day(30))).body.lot.id;
-  await receive(product, 20, day(300));
-  assert.equal(await shelf(product), 30);
-
-  const returned = await client.post('/api/stock/supplier-returns').set(office).send({
-    id: randomUUID(), warehouseId: warehouse, productId: product, qty: 10, supplier: 'المورد', reason: 'منتهي', lotId: older,
-  });
-  assert.equal(returned.status, 201, JSON.stringify(returned.body));
-  assert.equal(await shelf(product), 20);
-
-  const lots = await onShelf(product);
-  const named = lots.find(lot => lot.id === older);
-  assert.equal(named, undefined, 'the named batch is what left, and it is gone');
-  assert.equal(lots.length, 1);
-  assert.equal(lots[0].qty, 20, 'the other delivery was untouched');
-});
-
-test('naming a batch that cannot cover the return is refused, and nothing moves', async () => {
-  const product = await item('صنف ترجيع أكبر من التشغيلة');
-  assert.equal((await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: product, toWarehouseId: warehouse, qty: 0 })).status, 201);
-  const small = (await receive(product, 3, day(60))).body.lot.id;
-  await receive(product, 30, day(200));
-
-  const before = await shelf(product);
-  const refused = await client.post('/api/stock/supplier-returns').set(office).send({
-    id: randomUUID(), warehouseId: warehouse, productId: product, qty: 10, supplier: 'المورد', reason: 'خطأ', lotId: small,
-  });
-  assert.equal(refused.status, 409);
-  assert.equal(refused.body.code, 'LOT_SHORT');
-  assert.equal(await shelf(product), before, 'the shelf did not move');
-  assert.ok((await onShelf(product)).some(lot => lot.id === small), 'and the named batch still holds its three');
-});
-
 test('the opening balance can be given a batch, so a later sale is not refused', async () => {
   const product = await item('صنف رصيد افتتاحي بلا تشغيلة');
   // 40 on the shelf from before anyone recorded deliveries.

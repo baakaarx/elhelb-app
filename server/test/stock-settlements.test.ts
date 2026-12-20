@@ -5,11 +5,10 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 
 /**
- * «الجرد والتسويات ومرتجع المورد».
+ * «الجرد والتسويات».
  *
- * What must never happen here: a stocktake that invents stock, a supplier return that takes more
- * than the shelf holds, or a repeated click that applies the same correction twice. Each test below
- * is one of those ways to get a warehouse balance wrong.
+ * What must never happen here: a stocktake that invents stock, or a repeated click that applies the
+ * same correction twice. Each test below is one of those ways to get a warehouse balance wrong.
  */
 const instance = createApp({ dbPath: ':memory:', production: false, timezone: 'Africa/Cairo', adminEmail: 'office@test.local', adminPassword: 'AdminPassword123!', allowedOrigins: [] });
 test.after(async () => instance.close());
@@ -88,38 +87,11 @@ test('the same stocktake id is a replay; a different payload is a conflict', asy
   assert.equal(await stockOf(), 7);
 });
 
-test('a supplier return takes stock away, and never more than the shelf holds', async () => {
-  const before = await stockOf();
-  const returned = await client.post('/api/stock/supplier-returns').set(office).send({ id: randomUUID(), warehouseId: warehouse, productId: product, qty: 2, supplier: 'مورد الأسمدة', reason: 'بضاعة معيبة' });
-  assert.equal(returned.status, 201, JSON.stringify(returned.body));
-  assert.equal(returned.body.remainingQty, before - 2);
-  assert.equal(await stockOf(), before - 2);
 
-  const tooMuch = await client.post('/api/stock/supplier-returns').set(office).send({ id: randomUUID(), warehouseId: warehouse, productId: product, qty: 1000, supplier: 'مورد الأسمدة', reason: 'بضاعة معيبة' });
-  assert.equal(tooMuch.status, 409);
-  assert.equal(tooMuch.body.code, 'INSUFFICIENT_STOCK');
-  assert.equal(await stockOf(), before - 2, 'nothing moved');
 
-  const zero = await client.post('/api/stock/supplier-returns').set(office).send({ id: randomUUID(), warehouseId: warehouse, productId: product, qty: 0, supplier: 'مورد', reason: 'بضاعة معيبة' });
-  assert.equal(zero.status, 400);
-
-  const noSupplier = await client.post('/api/stock/supplier-returns').set(office).send({ id: randomUUID(), warehouseId: warehouse, productId: product, qty: 1, supplier: '  ', reason: 'بضاعة معيبة' });
-  assert.equal(noSupplier.status, 400, 'a return without a supplier is not a paper trail');
-});
-
-test('a supplier return shows up in the warehouse history with its supplier', async () => {
-  const movements = (await client.get(`/api/warehouse/movements?warehouseId=${warehouse}`).set(office)).body.movements;
-  const returned = movements.filter((m: any) => m.kind === 'supplier_return');
-  assert.equal(returned.length, 1);
-  assert.equal(returned[0].qty, 2);
-  assert.match(String(returned[0].note), /مورد الأسمدة/);
-  assert.equal(String(returned[0].fromName).length > 0, true);
-});
-
-test('the settlement log lists counts and returns with both numbers', async () => {
+test('the settlement log lists counts with both numbers', async () => {
   const log = (await client.get('/api/stock/settlements').set(office)).body;
   assert.equal(log.counts.length, 4, 'every count recorded above');
-  assert.equal(log.returns.length, 1);
   const short = log.counts.find((c: any) => c.diffQty === -1.5);
   assert.equal(short.bookQty, 10);
   assert.equal(short.countQty, 8.5);
@@ -129,27 +101,12 @@ test('the settlement log lists counts and returns with both numbers', async () =
   const other = (await client.get(`/api/stock/settlements?warehouseId=${damagedWarehouse}`).set(office)).body;
   assert.equal(other.counts.length, 0);
 
-  // An engineer is not an inventory clerk: the log, the count and the return are office-only.
+  // An engineer is not an inventory clerk: the log and the count are office-only.
   const rep = await client.post('/api/reps').set(office).send({ name: 'مهندس مخزن', email: 'stockrep@test.local', password: 'RepPassword123!', region: 'القاهرة' });
   assert.equal(rep.status, 201);
   const engineer = await login('stockrep@test.local', 'RepPassword123!');
   assert.equal((await client.get('/api/stock/settlements').set(engineer)).status, 403);
   assert.equal((await client.post('/api/stock/counts').set(engineer).send({ id: randomUUID(), warehouseId: warehouse, productId: product, countedQty: 1, reason: 'جرد' })).status, 403);
-  assert.equal((await client.post('/api/stock/supplier-returns').set(engineer).send({ id: randomUUID(), warehouseId: warehouse, productId: product, qty: 1, supplier: 'مورد', reason: 'مرتجع' })).status, 403);
-});
-
-test('two supplier returns for the same last kilograms cannot both succeed', async () => {
-  const place = (await client.post('/api/warehouse/warehouses').set(office).send({ name: `مخزن سباق ${Date.now()}` })).body.warehouse.id;
-  const item = (await client.post('/api/warehouse/products').set(office).send({ name: `صنف سباق ${Date.now()}`, category: 'other', unit: 'كيس' })).body.product.id;
-  await client.post('/api/warehouse/movements').set(office).send({ id: randomUUID(), kind: 'opening', productId: item, toWarehouseId: place, qty: 3 });
-  const body = (n: string) => ({ id: randomUUID(), warehouseId: place, productId: item, qty: 2, supplier: `مورد ${n}`, reason: 'بضاعة معيبة' });
-  const [a, b] = await Promise.all([
-    client.post('/api/stock/supplier-returns').set(office).send(body('أ')),
-    client.post('/api/stock/supplier-returns').set(office).send(body('ب')),
-  ]);
-  assert.deepEqual([a.status, b.status].sort(), [201, 409], 'only one takes the stock');
-  const left = (await client.get(`/api/warehouse/stock?warehouseId=${place}`).set(office)).body.stock.find((x: any) => x.id === item).qty;
-  assert.equal(left, 1, 'never negative');
 });
 
 test('a stocktake replay is a replay even for the same payload after a decision', async () => {

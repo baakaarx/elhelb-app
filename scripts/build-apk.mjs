@@ -57,6 +57,25 @@ if (/^https?:\/\/(localhost|127\.0\.0\.1)/i.test(apiUrl)) {
   fail(`"${apiUrl}" points at the phone itself, not at the server.`,
     'Use the PC address from `ipconfig` (same Wi-Fi) or the server domain.');
 }
+/*
+ * Plain HTTP to a name on a network is not «a local install», it is every password in clear.
+ *
+ * The engineer's phone sends the password, the session token and the customers' phone numbers on
+ * this address. Over `http://` on a LAN that is visible to anyone on the same Wi-Fi; over
+ * `http://` on the internet it is visible to every hop. The one honest use of plain http is a
+ * server reached by its IP on a network the owner controls — which is what `http://55.0.55.70:3000`
+ * in this script's own examples is — so that is allowed and called out, and everything else is
+ * refused until the operator says explicitly that they meant it.
+ */
+const plainHttp = /^http:\/\//i.test(apiUrl);
+const byIp = /^http:\/\/\d{1,3}(\.\d{1,3}){3}(:\d+)?\/?$/i.test(apiUrl);
+if (plainHttp && !byIp && !flags.has('--allow-plain-http')) {
+  fail(`"${apiUrl}" is a name over plain HTTP — every password would travel in clear.`,
+    'Use https:// for a domain. If this really is a private network and you accept that, add --allow-plain-http.');
+}
+if (plainHttp && byIp) {
+  console.log('\n  NOTE: plain HTTP to an IP address. Fine on a private network, never over the internet.');
+}
 
 step(`API base URL: ${apiUrl}`);
 console.log('  passed to the build process — mobile/.env is left unchanged.');

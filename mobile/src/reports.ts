@@ -22,6 +22,35 @@ const outbox = () => (queuePromise ??= createQueue());
  * owns its pending rows so a session expiry followed by another engineer's login cannot upload the
  * first engineer's reports under the second engineer's name.
  */
+/**
+ * What the engineer can do about each refusal, in his words.
+ *
+ * The server has always named its reason and the phone kept only the count, so the screen said «a
+ * point the server did not accept» — true, actionable by nobody. The three causes need three
+ * different responses, and one of them is a ten-second fix in the phone's settings.
+ */
+function explainRefusedPoints(reasons: Array<{ code: string; count: number }>): string {
+  const why = (code: string): string => {
+    switch (code) {
+      case 'LOCATION_OUTSIDE_SHIFT':
+        return 'وقتها خارج الوردية — الوردية اتقفلت قبل كده، فالمكتب لازم يراجع توقيت الإغلاق.';
+      case 'LOCATION_IMPLAUSIBLE':
+        return 'المسافة بينها وبين النقطة اللي قبلها مستحيلة في الوقت ده — غالبًا قفزة GPS وقت دخول نفق أو برج.';
+      case 'LOCATION_PINNED_PROVIDER':
+        return 'نفس الإحداثيات بالظبط مع كل قراءة في الدفعة — ده شكل موقع مزيّف أو محاكي، والسيرفر بيرفضه.';
+      case 'LOCATION_ID_CONFLICT':
+        return 'نفس رقم النقطة اتبعت قبل كده بإحداثيات مختلفة.';
+      case 'LOCAL_UNREADABLE':
+        return 'البيانات المحفوظة على الهاتف تالفة ومش قابلة للقراءة.';
+      case 'CLOCK_SKEW':
+        return 'ساعة الهاتف متقدمة عن السيرفر — فعّل «الوقت التلقائي» في إعدادات الهاتف.';
+      default:
+        return 'سبب غير معروف.';
+    }
+  };
+  return reasons.map(r => `${r.count} × ${why(r.code)}`).join(' ');
+}
+
 export async function activateOutboxUser(userId: string): Promise<void> {
   activeUserId = userId;
   await setActiveUserId(userId);
@@ -248,7 +277,8 @@ async function flushOnce(requestedUserId?: string, retryRejected = false): Promi
   }
   const rejectedLocations = await queue.countRejectedLocations();
   if (rejectedLocations) {
-    const gpsNotice = `في ${rejectedLocations} نقطة موقع محفوظة على الهاتف لم يقبلها السيرفر أو تعذر قراءتها؛ قد يكون وقتها خارج الوردية أو مدة الاحتفاظ. المسار غير مكتمل. لا تمسح بيانات التطبيق، وراجع المكتب؛ يمكن إعادة المحاولة من «مزامنة الآن».`;
+    const reasons = await queue.rejectedLocationReasons();
+    const gpsNotice = `في ${rejectedLocations} نقطة موقع محفوظة على الهاتف لم يقبلها السيرفر. ${explainRefusedPoints(reasons)} المسار غير مكتمل. لا تمسح بيانات التطبيق؛ يمكن إعادة المحاولة من «مزامنة الآن» بعد إصلاح السبب.`;
     notice = notice ? `${notice} ${gpsNotice}` : gpsNotice;
   }
   const pending = await queue.count();

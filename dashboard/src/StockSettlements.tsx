@@ -4,24 +4,29 @@ import { dateTimeText } from './dates';
 import { normalizeDecimal } from './decimal';
 
 /**
- * «الجرد والتسويات ومرتجع المورد».
+ * «الجرد والتسويات».
  *
  * Before this screen, correcting a shelf meant recording an ordinary movement with a note, so the
  * history could not say what the counter actually found — only what somebody decided to write. Here
  * the office enters the counted quantity and the server records both numbers: the book and the
  * shelf. The difference is the movement, and a count that matches changes nothing at all.
  *
- * A supplier return is the other half of the same problem: goods leaving for a supplier look exactly
- * like a mistake if the supplier's name lives in a free-text note. It is a column now.
+ * There is no supplier direction here. We manufacture what we sell, so there is no supplier to send
+ * goods back to: the only return that exists is the customer's, and it puts goods *back* and is
+ * filed against the invoice, on `CustomerReturn`. The supplier-return form that used to sit on this
+ * panel asked for the name of a supplier nobody has and a quantity that was not tied to any
+ * invoice, which is not what a sales team returns against.
  */
 type Stock = { id: string; name: string; unit: string; unitSize: string; active: boolean; qty: number | null };
 type Count = {
   id: string; warehouseId: string; warehouseName: string; productName: string; unit: string; unitSize: string;
   countQty: number; bookQty: number; diffQty: number; reason: string; actorName: string; createdAt: number;
 };
-type SupplierReturn = {
-  id: string; warehouseId: string; warehouseName: string; productName: string; unit: string; unitSize: string;
-  qty: number; supplier: string; reason: string; actorName: string; createdAt: number;
+/** Goods a customer sent back damaged: still counted, never sellable, explained by the invoice. */
+type DamagedReturn = {
+  correctionId: string; lineId: string; warehouseId: string; warehouseName: string | null;
+  productName: string; unit: string; unitSize: string; qty: number; reason: string;
+  actorName: string; createdAt: number;
 };
 type ManualOut = {
   id: string; warehouseId: string; warehouseName: string; productName: string; unit: string; unitSize: string;
@@ -39,31 +44,25 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
   const [warehouseId, setWarehouseId] = useState('');
   const [stock, setStock] = useState<Stock[] | null>(null);
   const [counts, setCounts] = useState<Count[]>([]);
-  const [returns, setReturns] = useState<SupplierReturn[]>([]);
   const [manualOut, setManualOut] = useState<ManualOut[]>([]);
+  const [damagedReturns, setDamagedReturns] = useState<DamagedReturn[]>([]);
   const [countProduct, setCountProduct] = useState('');
   const [counted, setCounted] = useState('');
   const [countReason, setCountReason] = useState('');
-  const [returnProduct, setReturnProduct] = useState('');
-  const [returnQty, setReturnQty] = useState('');
-  /**
-   * The batch going back, when the storekeeper knows it.
-   *
-   * Without a choice the server removes the shortfall «earliest expiry first», which is the rule a
-   * sale follows and a guess for a return: the person is holding the crate. Naming it keeps the
-   * history true for a recall.
-   */
-  const [returnLotId, setReturnLotId] = useState('');
-  const [returnLots, setReturnLots] = useState<Array<{ id: string; batch: string; qty: number; expiresOn: string | null }>>([]);
-  const [supplier, setSupplier] = useState('');
-  const [returnReason, setReturnReason] = useState('');
   const [busy, setBusy] = useState(false);
+  /*
+   * The failure to *load* the panel is kept apart from the stocktake's own result.
+   *
+   * They were one pair once, and the panel draws it above the form — so a load failure read as if
+   * the count the person had just submitted was refused. `error` belongs to the panel, and the
+   * result lines below belong to the single form that produces them.
+   */
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
+  const [countError, setCountError] = useState('');
+  const [countMessage, setCountMessage] = useState('');
   // A request id per form, kept until a definite answer: a reload or a double click must be the
   // same operation, not two corrections of the same shelf.
   const countId = useRef<string | null>(null);
-  const returnId = useRef<string | null>(null);
   const request = useRef(0);
 
   const loadWarehouses = useCallback(async () => {
@@ -80,13 +79,13 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
     try {
       const [stockResult, log] = await Promise.all([
         api<{ stock: Stock[] }>(`/api/warehouse/stock?warehouseId=${encodeURIComponent(warehouseId)}`),
-        api<{ counts: Count[]; returns: SupplierReturn[]; manualOut: ManualOut[] }>(`/api/stock/settlements?warehouseId=${encodeURIComponent(warehouseId)}`),
+        api<{ counts: Count[]; manualOut: ManualOut[]; damagedReturns: DamagedReturn[] }>(`/api/stock/settlements?warehouseId=${encodeURIComponent(warehouseId)}`),
       ]);
       if (ticket !== request.current) return;
       setStock(stockResult.stock);
       setCounts(log.counts);
-      setReturns(log.returns);
       setManualOut(log.manualOut);
+      setDamagedReturns(log.damagedReturns ?? []);
       setError('');
     } catch (e) {
       if (ticket !== request.current) return;
@@ -101,13 +100,12 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
   const current = warehouses.find(w => w.id === warehouseId);
   const known = (stock ?? []).filter(item => item.qty !== null && item.active);
   const chosenCount = known.find(item => item.id === countProduct);
-  const chosenReturn = known.find(item => item.id === returnProduct);
 
   async function submitCount(event: React.FormEvent) {
     event.preventDefault();
     const value = parseQty(counted);
     if (!chosenCount || !Number.isFinite(value)) return;
-    setBusy(true); setError(''); setMessage('');
+    setBusy(true); setCountError(''); setCountMessage('');
     const id = countId.current ?? crypto.randomUUID();
     countId.current = id;
     try {
@@ -115,7 +113,7 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         id, warehouseId, productId: countProduct, countedQty: value, reason: countReason.trim(),
       });
       const { bookQty, countedQty, diffQty } = result.stocktake;
-      setMessage(result.duplicate
+      setCountMessage(result.duplicate
         ? `الجرد ده كان مسجل قبل كده: الدفتري ${qtyText(bookQty)} والفارق ${diffText(diffQty)}.`
         : diffQty === 0
           ? `الجرد مطابق للدفتري (${qtyText(countedQty)} ${chosenCount.unit}). مفيش حركة اتسجلت.`
@@ -123,52 +121,17 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
       countId.current = null;
       setCounted(''); setCountReason(''); setCountProduct('');
       await load();
-    } catch (e) { setError(e instanceof Error ? e.message : 'تعذر تسجيل الجرد.'); }
+    } catch (e) { setCountError(e instanceof Error ? e.message : 'تعذر تسجيل الجرد.'); }
     finally { setBusy(false); }
   }
 
-  // The batches of the product being returned, so the person can name the crate in his hands.
-  useEffect(() => {
-    if (!warehouseId || !returnProduct) { setReturnLots([]); setReturnLotId(''); return; }
-    let live = true;
-    api<{ lots: Array<{ id: string; batch: string; qty: number; expiresOn: string | null }> }>(
-      `/api/stock/lots?warehouseId=${encodeURIComponent(warehouseId)}&productId=${encodeURIComponent(returnProduct)}&hasLeft=1`,
-    ).then(result => { if (live) setReturnLots(result.lots); }).catch(() => { if (live) setReturnLots([]); });
-    // A batch from the previous product is not this product's batch.
-    setReturnLotId('');
-    return () => { live = false; };
-  }, [warehouseId, returnProduct]);
-
-  async function submitReturn(event: React.FormEvent) {
-    event.preventDefault();
-    const value = parseQty(returnQty);
-    if (!chosenReturn || !Number.isFinite(value) || value <= 0) return;
-    setBusy(true); setError(''); setMessage('');
-    const id = returnId.current ?? crypto.randomUUID();
-    returnId.current = id;
-    try {
-      const result = await post<{ duplicate: boolean; remainingQty: number }>('/api/stock/supplier-returns', {
-        id, warehouseId, productId: returnProduct, qty: value, supplier: supplier.trim(), reason: returnReason.trim(),
-        // Omitted when nothing was chosen: the server then takes the oldest batch, as before.
-        ...(returnLotId ? { lotId: returnLotId } : {}),
-      });
-      setMessage(result.duplicate
-        ? 'المرتجع ده كان مسجل قبل كده؛ الرصيد ما اتغيّرش تاني.'
-        : `اتسجل مرتجع ${qtyText(value)} ${chosenReturn.unit} للمورد. المتبقي في المخزن ${qtyText(result.remainingQty)}.`);
-      returnId.current = null;
-      setReturnQty(''); setSupplier(''); setReturnReason(''); setReturnProduct(''); setReturnLotId(''); setReturnLots([]);
-      await load();
-    } catch (e) { setError(e instanceof Error ? e.message : 'تعذر تسجيل مرتجع المورد.'); }
-    finally { setBusy(false); }
-  }
-
-  return <section className="panel" aria-label="الجرد والتسويات ومرتجع المورد">
-    <h3>الجرد والتسويات ومرتجع المورد</h3>
-    <p className="muted small">الجرد بيسجّل الكمية الفعلية اللي عدّيتها جانب الكمية الدفترية، والفرق بس هو اللي بيتحرك. المرتجع للمورد بيسحب من المخزن ويسجّل اسم المورد وسببه.</p>
+  return <section className="panel" aria-label="الجرد والتسويات">
+    <h3>الجرد والتسويات</h3>
+    <p className="muted small">الجرد بيسجّل الكمية الفعلية اللي عدّيتها جانب الكمية الدفترية، والفرق بس هو اللي بيتحرك. المرتجع الوحيد في النظام هو مرتجع العميل، ومسجّل على الفاتورة في تاب «المبيعات».</p>
+    {/* Only a failure to *load* belongs here: it is about the panel, not about either form. */}
     {error && <p className="error" role="alert">{error}</p>}
-    {message && <p className="ok-text" role="status">{message}</p>}
     <label className="field inline"><span>المخزن</span>
-      <select value={warehouseId} onChange={e => { setWarehouseId(e.target.value); setCountProduct(''); setReturnProduct(''); }}>
+      <select value={warehouseId} onChange={e => { setWarehouseId(e.target.value); setCountProduct(''); }}>
         <option value="">اختار مخزن</option>
         {warehouses.map(w => <option key={w.id} value={w.id}>{w.name}{w.damaged ? ' · تالف غير قابل للبيع' : ''}</option>)}
       </select>
@@ -178,6 +141,9 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
 
     {warehouseId && stock !== null && !current?.damaged && <>
       <form className="work-form" role="form" onSubmit={submitCount} aria-label="جرد صنف">
+        {/* The stocktake's own outcome, in the stocktake's own form. */}
+        {countError && <p className="error" role="alert">{countError}</p>}
+        {countMessage && <p className="ok-text" role="status">{countMessage}</p>}
         <h4>جرد صنف</h4>
         <label className="field inline"><span>الصنف</span>
           <select required value={countProduct} onChange={e => { setCountProduct(e.target.value); setCounted(''); }}>
@@ -195,53 +161,18 @@ export default function StockSettlements({ timezone }: { timezone?: string }) {
         {chosenCount && Number.isFinite(parseQty(counted)) && <p className="muted small">هيتسجل فرق {diffText(parseQty(counted) - chosenCount.qty!)} {chosenCount.unit} عن الدفتري.</p>}
       </form>
 
-      <form className="work-form" role="form" onSubmit={submitReturn} aria-label="مرتجع مورد">
-        <h4>مرتجع لمورد</h4>
-        <label className="field inline"><span>الصنف</span>
-          <select required value={returnProduct} onChange={e => setReturnProduct(e.target.value)}>
-            <option value="">اختار الصنف</option>
-            {known.map(item => <option key={item.id} value={item.id}>{item.name} · المتاح {qtyText(item.qty!)} {item.unit}</option>)}
-          </select>
-        </label>
-        <label className="field inline"><span>المورد</span>
-          <input required maxLength={200} value={supplier} onChange={e => setSupplier(e.target.value)} placeholder="اسم المورد" />
-        </label>
-        {returnLots.length > 0 && (
-          <label className="field inline"><span>التشغيلة (اختياري)</span>
-            <select value={returnLotId} onChange={e => setReturnLotId(e.target.value)} aria-describedby="lot-choice-hint">
-              <option value="">الأقدم أولًا (تلقائي)</option>
-              {returnLots.map(lot => (
-                <option key={lot.id} value={lot.id}>
-                  {lot.batch} · متبقي {qtyText(lot.qty)}{lot.expiresOn ? ` · ينتهي ${lot.expiresOn}` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        {returnLots.length > 0 && (
-          <p id="lot-choice-hint" className="muted small">
-            لو عارف التشغيلة اللي راجعة، اختارها — السجل يبقى دقيق لو حصل استدعاء. لو سبتها تلقائي، النظام ياخد الأقدم أولًا.
-          </p>
-        )}
-        <label className="field inline"><span>كمية المرتجع</span>
-          <input required inputMode="decimal" value={returnQty} onChange={e => setReturnQty(e.target.value)} placeholder="مثال: 2" />
-        </label>
-        <label className="field inline"><span>السبب</span>
-          <input required minLength={3} maxLength={500} value={returnReason} onChange={e => setReturnReason(e.target.value)} placeholder="مثال: بضاعة معيبة" />
-        </label>
-        <button className="btn primary sm" disabled={busy || !chosenReturn || !returnQty || !supplier.trim()}>{busy ? 'جارٍ الحفظ…' : 'تسجيل المرتجع'}</button>
-      </form>
-
       <h4>سجل التسويات</h4>
-      {counts.length === 0 && returns.length === 0 && manualOut.length === 0 ? <p className="muted">مفيش جرد ولا مرتجع ولا صرف يدوي في المخزن ده لسه.</p> : <ul className="stack-list">
+      {counts.length === 0 && manualOut.length === 0 && damagedReturns.length === 0 ? <p className="muted">مفيش جرد ولا صرف يدوي في المخزن ده لسه.</p> : <ul className="stack-list">
         {counts.map(row => <li key={`count-${row.id}`}>
           <strong>جرد</strong> · {row.productName} · الدفتري {qtyText(row.bookQty)} · الفعلي {qtyText(row.countQty)} · {diffText(row.diffQty)} {row.unit} · {row.reason} · {row.actorName} · {dateTimeText(row.createdAt, timezone)}
         </li>)}
-        {returns.map(row => <li key={`return-${row.id}`}>
-          <strong>مرتجع مورد</strong> · {row.productName} · {qtyText(row.qty)} {row.unit} · {row.supplier} · {row.reason} · {row.actorName} · {dateTimeText(row.createdAt, timezone)}
-        </li>)}
         {/* A sale is explained by its invoice and a stocktake by its count; this is the one way
             stock leaves a shelf with nothing else pointing at it. */}
+        {damagedReturns.map(row => <li key={`damaged-${row.correctionId}-${row.lineId}`}>
+          <strong>مرتجع عميل تالف</strong> · {row.productName} · {qtyText(row.qty)} {row.unit} {row.unitSize}
+          {' '}· {row.reason} · {row.actorName} · {dateTimeText(row.createdAt, timezone)}
+          {' '}<em className="muted">(اتسجل في {row.warehouseName ?? 'مخزن التالف'} — مش للبيع)</em>
+        </li>)}
         {manualOut.map(row => <li key={`manual-${row.id}`}>
           <strong>صرف يدوي</strong> · {row.productName} · {qtyText(row.qty)} {row.unit} · {row.reason || 'من غير سبب مكتوب'} · {row.actorName} · {dateTimeText(row.createdAt, timezone)}
         </li>)}

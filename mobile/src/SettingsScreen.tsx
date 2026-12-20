@@ -1,7 +1,7 @@
 import { Alert, Platform, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
 import { useEffect, useRef, useState } from 'react';
-import { API_BASE, changeMyPassword, deleteMyAccount, getSessionGeneration, pushStatus } from './api';
+import { API_BASE, changeMyPassword, deleteMyAccount, getPasswordPolicy, getSessionGeneration, pushStatus } from './api';
 import { disablePushNotifications, enablePushNotifications, notificationPermission } from './push';
 import { flushOutbox } from './reports';
 import { deleteAccountAfterSync } from './accountDeletion';
@@ -125,7 +125,9 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
 
   // The manager hands out the first password, so the owner needs a way to replace it without
   // asking anyone to touch the server. Every other device is signed out by the server.
-  const canChangePassword = !changing && currentPassword.length > 0 && nextPassword.length >= 10;
+  // The server owns the rule; this screen used to quote «١٠» as a literal.
+  const passwordNeed = getPasswordPolicy()?.minimumLength ?? null;
+  const canChangePassword = !changing && currentPassword.length > 0 && (passwordNeed === null ? nextPassword.length > 0 : nextPassword.length >= passwordNeed);
 
   async function savePassword() {
     setChanging(true);
@@ -226,7 +228,7 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
       </Card>
 
       <Card>
-        <SectionTitle title="كلمة المرور" action={nextPassword.length >= 10 ? <Pill label="جاهزة" tone="mint" /> : <Pill label="١٠ أحرف على الأقل" />} />
+        <SectionTitle title="كلمة المرور" action={(passwordNeed !== null && nextPassword.length >= passwordNeed) ? <Pill label="جاهزة" tone="mint" /> : <Pill label={passwordNeed === null ? 'بشرط السيرفر' : `${passwordNeed} أحرف على الأقل`} />} />
         <Body muted>كلمة المرور الأولى يجعلها مدير المتابعة؛ غيّرها من هنا في أي وقت. الأجهزة الأخرى هتتسجّل خروجها تلقائيًا.</Body>
         <TextInput
           value={currentPassword}

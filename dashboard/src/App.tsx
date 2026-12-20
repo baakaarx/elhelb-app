@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { io, type Socket } from 'socket.io-client';
 import { API_AUTH_REQUIRED_EVENT, API_SESSION_CHANGED_EVENT, ApiError, api, clearBoundSession, unbindSession, del, getToken, getSessionGeneration, patch, post } from './api';
 import { dateTimeText, localDay, localDateText, timeText } from './dates';
-import { ago, durationText, formatNumber, isManager, logout, me } from './session';
+import { ago, durationText, formatNumber, isManager, logout, me, passwordPolicy } from './session';
 import Login from './Login';
 import MapView from './MapView';
 import LocationName from './LocationName';
@@ -17,18 +17,16 @@ import Customers from './Customers';
 import Sales from './Sales';
 import Collections from './Collections';
 import Warehouses from './Warehouses';
-import Purchases from './Purchases';
 import Staff from './Staff';
 import SearchableList from './SearchableList';
 import { orderChime } from './orderSound';
-import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, Report, RouteResponse, User, Visit } from './types';
+import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, RouteResponse, User, Visit } from './types';
 import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
 import StockSettlements from './StockSettlements';
-import StockLots from './StockLots';
-import StorageReport from './Storage';
+import CustomerReturn from './CustomerReturn';
 
-type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections' | 'storage' | 'purchases';
+type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections';
 const tabs: { id: Tab; label: string }[] = [
   { id: 'live', label: 'مركز العمليات' },
   { id: 'monthly', label: 'السجل الشهري' },
@@ -37,10 +35,8 @@ const tabs: { id: Tab; label: string }[] = [
   { id: 'customers', label: 'العملاء' },
   { id: 'products', label: 'المبيعات' },
   { id: 'collections', label: 'تحصيل الميدان' },
-  { id: 'purchases', label: 'المشتريات والربح' },
   { id: 'warehouses', label: 'المخازن' },
   { id: 'stocktakes', label: 'الجرد والتسويات' },
-  { id: 'storage', label: 'المساحة' },
   { id: 'staff', label: 'حسابات المكتب' },
   { id: 'team', label: 'فريق الميدان' },
   { id: 'agent', label: 'المساعد الذكي' },
@@ -563,16 +559,14 @@ export default function App() {
         {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} onInvoice={id=>{setInvoiceOrderId(id);navigate('products');}} version={reportsVersion} ordersVersion={ordersVersion} openOrdersRequest={openOrdersRequest} sentOrders={overview?.sentOrders ?? 0} timezone={overview?.timezone} />}
         {tab === 'customers' && <Customers timezone={overview?.timezone} />}
         {tab === 'products' && (typeof globalThis.crypto?.randomUUID === 'function' ? <Sales timezone={overview?.timezone} userId={user.id} ordersVersion={ordersVersion} requestedOrderId={invoiceOrderId} onOrderRequestHandled={()=>setInvoiceOrderId(null)} /> : <section className="page"><h2>المبيعات</h2><p className="error" role="alert">المتصفح لا يوفر حماية معرّفات العمليات على هذا الرابط. افتح اللوحة على نفس جهاز السيرفر عبر localhost، أو استخدم رابط HTTPS آمنًا ومتصفحًا حديثًا.</p></section>)}
-        {tab === 'purchases' && <Purchases timezone={overview?.timezone} />}
         {tab === 'warehouses' && <Warehouses userId={user.id} />}
         {tab === 'stocktakes' && <>
+          <CustomerReturn timezone={overview?.timezone} />
           <StockSettlements timezone={overview?.timezone} />
-          <StockLots />
         </>}
         {tab === 'collections' && <Collections timezone={overview?.timezone} />}
-        {tab === 'storage' && <StorageReport />}
         {tab === 'staff' && <Staff />}
-  {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} />}
+  {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} minimumPasswordLength={passwordPolicy?.repMinimumLength ?? null} />}
         {tab === 'agent' && <AgentPanel alerts={alerts} onNavigate={navigate} timezone={overview?.timezone} />}
         {tab === 'account' && <Account user={user} overview={overview} onDeleted={clearSession} />}
       </main>
@@ -679,7 +673,7 @@ function impactText(impact: RepImpact): string {
   return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه وردية مفتوحة هتتقفل.' : ''} الطلبيات ${formatNumber(impact.orders)} هتفضل محفوظة باسم المهندس${impact.pendingOrders ? `، منها ${formatNumber(impact.pendingOrders)} مستنية فاتورة` : ''}.${money}`;
 }
 
-function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; onChange: () => void | Promise<void>; timezone?: string; onAddWarehouseStaff: () => void }) {
+function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLength }: { reps: Rep[]; onChange: () => void | Promise<void>; timezone?: string; onAddWarehouseStaff: () => void; minimumPasswordLength: number | null }) {
   const [error, setError] = useState('');
   const [newRep, setNewRep] = useState({ name: '', email: '', password: '', phone: '', region: '' });
   const [createdReps, setCreatedReps] = useState<Rep[]>([]);
@@ -740,7 +734,8 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
   const [passwordError, setPasswordError] = useState('');
   async function savePassword() {
     if (!passwordFor) return;
-    if (passwordValue.trim().length < 10) { setPasswordError('كلمة المرور الجديدة قصيرة — ١٠ أحرف على الأقل.'); return; }
+    const need = minimumPasswordLength;
+    if (need !== null && passwordValue.trim().length < need) { setPasswordError(`كلمة المرور الجديدة قصيرة — ${formatNumber(need)} أحرف على الأقل.`); return; }
     setPasswordError('');setSavingPassword(true);
     try {
       await post(`/api/reps/${passwordFor.id}/password`, { password: passwordValue.trim() });
@@ -811,7 +806,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
       {error && <p className="error banner" role="alert">{error}</p>}
       <div className="panel">
         <h3 className="panel-title">إنشاء حساب مهندس</h3>
-        <p className="muted small">أنشئ الحساب من هنا، ثم أرسل للمهندس بريده وكلمة المرور التي اخترتها عبر قناة آمنة. كلمة المرور ١٠ أحرف على الأقل.</p>
+        <p className="muted small">أنشئ الحساب من هنا، ثم أرسل للمهندس بريده وكلمة المرور التي اخترتها عبر قناة آمنة. كلمة المرور {minimumPasswordLength === null ? 'بشرط السيرفر' : `${formatNumber(minimumPasswordLength)} أحرف على الأقل`}.</p>
         <button type="button" className="btn ghost sm" onClick={onAddWarehouseStaff}>إضافة حساب مسؤول مخازن</button>
         <form className="stack" onSubmit={event => void createRep(event)}>
           <div className="two-col">
@@ -827,7 +822,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
             </label>
             <label className="field">
               <span>كلمة المرور الأولية</span>
-              <input type="password" dir="ltr" required minLength={10} maxLength={200} autoComplete="new-password"
+              <input type="password" dir="ltr" required minLength={minimumPasswordLength ?? undefined} maxLength={200} autoComplete="new-password"
                 value={newRep.password} onChange={event => setNewRep(current => ({ ...current, password: event.target.value }))} />
             </label>
             <label className="field">
@@ -925,7 +920,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff }: { reps: Rep[]; 
                 <label className="field inline">
                   <span>كلمة المرور</span>
                   <input type="password" dir="ltr" autoComplete="new-password" value={passwordValue}
-                    placeholder="10 أحرف على الأقل" onChange={event => setPasswordValue(event.target.value)} />
+                    placeholder={minimumPasswordLength === null ? 'كلمة المرور الجديدة' : `${formatNumber(minimumPasswordLength)} أحرف على الأقل`} onChange={event => setPasswordValue(event.target.value)} />
                 </label>
                 <button className="btn primary sm" onClick={() => void savePassword()} disabled={savingPassword}>
                   {savingPassword ? 'جارٍ الحفظ…' : 'حفظ'}
@@ -1057,7 +1052,8 @@ function ChangePasswordPanel() {
   const [next, setNext] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
-  const ready = !busy && current.length > 0 && next.length >= 12;
+  const need = passwordPolicy?.minimumLength ?? null;
+  const ready = !busy && current.length > 0 && (need === null ? next.length > 0 : next.length >= need);
 
   async function save() {
     setBusy(true); setMessage(null);
@@ -1074,7 +1070,7 @@ function ChangePasswordPanel() {
     <div className="panel">
       <h3 className="panel-title">كلمة المرور</h3>
       <p className="muted small">
-        كلمة مرور المدير ١٢ حرفًا على الأقل. بعد التغيير تُلغى جلسات كل الأجهزة الأخرى، وتبقى هذه الجلسة مفتوحة.
+        كلمة مرور المدير {need === null ? 'بشرط السيرفر' : `${formatNumber(need)} أحرف على الأقل`}. بعد التغيير تُلغى جلسات كل الأجهزة الأخرى، وتبقى هذه الجلسة مفتوحة.
       </p>
       <div className="filters">
         <label className="field inline">

@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
-import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import express, { type Express, type Request, type Response } from 'express';
 import { contentSecurityPolicy } from './csp.js';
 
 const unavailable = (_req: Request, res: Response) => {
@@ -11,8 +11,19 @@ const unavailable = (_req: Request, res: Response) => {
     <p><a href="/">لوحة متابعة الإدارة</a></p></main></body></html>`);
 };
 
+/**
+ * A failure while serving the engineer shell, written to the incident log.
+ *
+ * This mount lives outside `createApp` — `index.ts` adds it after the app is built — so a 500 from
+ * here never reaches the app's middleware stack or its error handler, and the default Express
+ * handler answers with a stack trace printed to stderr and nothing else. A shell that cannot be
+ * read is the failure that makes every engineer's phone show a blank page, which is exactly the
+ * kind an operator has to be told about.
+ */
+export type RecordShellError = (req: Request, error: unknown, status: number) => void;
+
 /** Mount the Expo engineer client without letting its deep links fall through to the manager SPA. */
-export function mountEngineerWebClient(app: Express, directory: string): void {
+export function mountEngineerWebClient(app: Express, directory: string, recordError?: RecordShellError): void {
   const root = resolve(directory);
   const index = join(root, 'index.html');
 
@@ -34,9 +45,22 @@ export function mountEngineerWebClient(app: Express, directory: string): void {
     return;
   }
 
-  const sendIndex = (_req: Request, res: Response, next: NextFunction) => {
+  /*
+   * One failure, one line.
+   *
+   * `sendFile` reports its error to this callback, and the response it produces is also seen by
+   * the app's `finish` watcher — so the line could be written twice. It is not, because the two
+   * callers answer the failure themselves (no `next(error)`, so Express never reaches its default
+   * handler) and the reporter passed in from `index.ts` marks the request as recorded. A direct
+   * test asserts the count rather than trusting that reasoning.
+   */
+  const sendIndex = (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.sendFile(index, error => { if (error) next(error); });
+    res.sendFile(index, error => {
+      if (!error) return;
+      recordError?.(req, error, 500);
+      res.status(500).end();
+    });
   };
 
   // Expo's filenames are content-hashed. Keep those assets cacheable, while the HTML shell is
@@ -58,8 +82,6 @@ export function mountEngineerWebClient(app: Express, directory: string): void {
       res.setHeader('Cache-Control', 'no-store');
       return res.status(404).type('text/plain').send('Not found');
     }
-    return sendIndex(req, res, error => {
-      if (error) res.status(500).end();
-    });
+    return sendIndex(req, res);
   });
 }

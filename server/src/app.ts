@@ -7,11 +7,13 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { createServer } from 'node:http';
+import { IncidentLogger } from './incidents.js';
+import { createIncidentWatch } from './incidentWatch.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { Server } from 'socket.io';
 import { z } from 'zod';
 import { AUTO_CLOSED_OUTCOME, DELETED_REP_ID, runCleanup, runReclaim, Store } from './db.js';
-import { MIN_ADMIN_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
+import { MIN_ADMIN_PASSWORD_LENGTH, MIN_REP_PASSWORD_LENGTH, readConfig, type Config } from './config.js';
 import { clientHint, clientRoleMismatch, createSession, hashPassword, publicUser, requestToken, requireAuth, sessionUser, verifyPassword, tokenHash, setSessionCookie, clearSessionCookies, setSessionExpiryHeaders, SESSION_MS } from './auth.js';
 import { dayBounds, distanceMeters, haversine, identicalRun, implausibleMove, localDate, type GeoPoint } from './geo.js';
 import { classifySilence, LOW_BATTERY_PERCENT, PRESENT_FRESH_MS, stationaryMinutes } from './fieldStatus.js';
@@ -61,7 +63,7 @@ const oauthLogin = z.object({
 });
 const newRep = z.object({
   name: z.string().trim().min(2).max(80), email: z.email().max(254).transform(x => x.toLowerCase().trim()),
-  password: z.string().min(10).max(200), phone: z.string().trim().max(30).default(''), region: z.string().trim().min(1).max(80),
+  password: z.string().min(MIN_REP_PASSWORD_LENGTH).max(200), phone: z.string().trim().max(30).default(''), region: z.string().trim().min(1).max(80),
 });
 /**
  * Each engineer needs their own colour: the live map draws one pin per account, and every
@@ -272,6 +274,17 @@ export function createApp(overrides: Partial<Config> = {}) {
   }
   const app = express();
   const httpServer = createServer(app);
+  /*
+   * The incident log is created before any middleware, so everything that can refuse a request is
+   * already watched by the time the first one arrives. `config.incidentLogPath === null` turns it
+   * off entirely: the tests that assert on responses do not need a file, and a deployment may
+   * prefer journald.
+   */
+  const incidents = new IncidentLogger({
+    file: config.incidentLogPath ?? '',
+    enabled: config.incidentLogPath !== null,
+  });
+  const watch = createIncidentWatch(incidents);
   const originCheck = (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
     callback(null, !origin || config.allowedOrigins.includes(origin));
   };
@@ -302,6 +315,9 @@ export function createApp(overrides: Partial<Config> = {}) {
     next();
   });
   app.use(cors({ origin: originCheck, exposedHeaders: ['X-Mandoub-Session-Expires-At', 'X-Mandoub-Session-Remaining-Ms'] }));
+  // Before every router: this is the only place that sees the status of a request that a router
+  // refused on its own, and the only one that sees a 404 from the catch-all at the end.
+  app.use(watch.middleware);
   // A receipt photo is a base64 data URL and cannot fit the ordinary 128 KB budget, so this one
   // route gets its own parser before the global one. It is still finite, and the router refuses a
   // string longer than its own cap with an Arabic sentence the engineer can act on.
@@ -366,7 +382,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     io.to('admins').emit('order',{id:orderId,sold:true});invalidateKpis();broadcast();
     const order=store.get('SELECT user_id AS userId FROM orders WHERE id=?',orderId);
     if(order?.userId) notifyUser(String(order.userId),'تم تسجيل فاتورة طلبك','المكتب سجل فاتورة لطلبية من طلبياتك. افتح التطبيق لمراجعة حالتها.',{type:'order_invoiced',orderId});
-  }));
+  }, watch.recordError));
   // Field collections: the engineer files, the office decides. Mounted with plain `auth` because
   // the engineer files his own; each route checks the role it needs.
   app.use('/api/field-collections', auth, createFieldCollectionsRouter(store));
@@ -1001,12 +1017,27 @@ export function createApp(overrides: Partial<Config> = {}) {
     invalidateKpis(); broadcast();
     res.json({ user: publicUser(store.get('SELECT * FROM users WHERE id=?', user.id)!) });
   });
-  app.get('/api/auth/me', auth, (_req, res) => { res.json({ user: publicUser(res.locals.user) }); });
+  /*
+   * The password rules travel with the session, not with one screen.
+   *
+   * `GET /api/staff` published the admin minimum and «حسابات المكتب» used it, but the answers for
+   * an engineer's password — and for the manager's own — were three separate literals in three
+   * screens. A deployment that changed the rule would have had one screen quoting the server and
+   * three quoting the old number, which is what the operator would notice first.
+   *
+   * Sent as the rule that applies to *this* caller: a manager is held to a longer password than
+   * an engineer, and the screen he is typing into should say so before he submits.
+   */
+  app.get('/api/auth/me', auth, (_req, res) => {
+    const user = res.locals.user;
+    const required = user.role === 'admin' ? MIN_ADMIN_PASSWORD_LENGTH : MIN_REP_PASSWORD_LENGTH;
+    res.json({ user: publicUser(user), passwordPolicy: { minimumLength: required, adminMinimumLength: MIN_ADMIN_PASSWORD_LENGTH, repMinimumLength: MIN_REP_PASSWORD_LENGTH } });
+  });
   // The manager creates accounts with a password they chose; the owner must be able to replace
   // it without asking anyone to edit the database by hand.
   const passwordChangeSchema = z.object({
     currentPassword: z.string().min(1).max(200),
-    newPassword: z.string().min(10).max(200),
+    newPassword: z.string().min(Math.min(MIN_REP_PASSWORD_LENGTH, MIN_ADMIN_PASSWORD_LENGTH)).max(200),
   }).strict();
   app.post('/api/me/password', auth, (req, res) => {
     const parsed = passwordChangeSchema.safeParse(req.body ?? {});
@@ -1082,23 +1113,6 @@ export function createApp(overrides: Partial<Config> = {}) {
   });
 
   app.get('/api/overview', adminOnly, (_req, res) => res.json(overview()));
-  /*
-   * Where the disk went. A receipt photo is up to 400 KB and lives in `field_collections_v1`, so the
-   * database and every backup of it grow with the field work. This is not a defect to fix — it is a
-   * curve an operator should see before a disk fills, rather than discover from a failed write.
-   */
-  app.get('/api/storage', adminOnly, (_req, res) => {
-    const usage = store.storage();
-    res.setHeader('Cache-Control', 'private, no-store');
-    res.json({
-      bytes: usage.bytes, freeBytes: usage.freeBytes, megabytes: Math.round(usage.bytes / 1024 / 1024 * 10) / 10,
-      // Space the disk has left, as opposed to free pages inside the file. `null` in-memory.
-      diskFreeBytes: store.diskFreeBytes(),
-      // The tables worth watching, largest first, capped so the response stays readable.
-      tables: usage.tables.slice(0, 20),
-      receiptsBytes: Number(store.get("SELECT COALESCE(SUM(LENGTH(receipt_image)),0) AS b FROM field_collections_v1")?.b ?? 0),
-    });
-  });
   app.get('/api/reps', adminOnly, (_req, res) => res.json({ reps: overview().reps }));
   app.post('/api/reps', adminOnly, (req, res) => {
     const parsed = newRep.safeParse(req.body);
@@ -1416,6 +1430,10 @@ export function createApp(overrides: Partial<Config> = {}) {
     store.run('INSERT INTO idle_reports(id,user_id,shift_id,lat,lng,accuracy,reason,duration_minutes,device_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
       id, res.locals.user.id, shift?.id ?? null, parsed.data.location.lat, parsed.data.location.lng, parsed.data.location.accuracy ?? null, parsed.data.reason, idleMinutes, parsed.data.deviceId, now);
     store.audit(res.locals.user.id, 'shift.idle_report', { idleMinutes });
+    // The same push the identified branch above makes, and for the same reason: the manager's
+    // «سكون بدون تبرير» alert is derived from the overview, so a stop filed without an ID used to
+    // clear the alert on the phone while the office kept showing it until someone reloaded.
+    invalidateKpis(); broadcast();
     res.status(201).json({ id, idleMinutes, duplicate });
   });
   app.post('/api/shifts/stop', repOnly, (req, res) => {
@@ -3188,7 +3206,7 @@ export function createApp(overrides: Partial<Config> = {}) {
    * the sign-in screen told the engineer to "ask the manager", who had no such button.
    * All of that account's sessions are dropped with the change.
    */
-  const repPasswordSchema = z.object({ password: z.string().min(10).max(200) }).strict();
+  const repPasswordSchema = z.object({ password: z.string().min(MIN_REP_PASSWORD_LENGTH).max(200) }).strict();
   app.post('/api/reps/:id/password', adminOnly, (req, res) => {
     const parsed = repPasswordSchema.safeParse(req.body ?? {});
     if (!parsed.success) { res.status(400).json({ error: 'كلمة المرور الجديدة قصيرة — ١٠ أحرف على الأقل.', code: 'PASSWORD_TOO_SHORT' }); return; }
@@ -3645,6 +3663,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     store, config, auth, adminOnly, repOnly, notifyUser,
     emitToAdmins: (event, payload) => { io.to('admins').emit(event, payload as never); },
     refreshCaches: () => { invalidateKpis(); broadcast(); },
+    recordError: watch.recordError,
   });
 
   // ---- Local Agent (بدون API خارجي) ----
@@ -3671,6 +3690,8 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (status === 413) { res.status(413).json({ error: 'حجم الطلب أكبر من المسموح.' }); return; }
       res.status(status).json({ error: 'الطلب غير صالح — راجع العنوان والبيانات.' }); return;
     }
+    // The one place a 500 is known to be a server fault rather than a refusal: keep the frames.
+    watch.recordError(_req, error, 500);
     console.error(error);
     res.status(500).json({ error: 'حدث خطأ في الخادم. حاول مرة أخرى.' });
   });
@@ -3705,5 +3726,5 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (httpServer.listening) await new Promise<void>(resolve => httpServer.close(() => resolve()));
     store.close();
   }
-  return { app, httpServer, io, store, config, close, overview };
+  return { app, httpServer, io, store, config, close, overview, incidents, watch };
 }

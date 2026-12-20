@@ -64,6 +64,27 @@ function piasters(amount: number): number | null {
 
 type Outcome = 'ok' | 'replay' | 'conflict' | 'cancelled' | 'warehouse' | 'product' | 'damaged' | 'product_changed' | 'precision';
 
+/**
+ * What the shop still owes one supplier, in piasters.
+ *
+ * This is the arithmetic behind both `GET /suppliers` and the payment endpoint, and it lives in one
+ * place on purpose: two formulas for one balance is how a payment screen and a list start
+ * disagreeing by a credit note. Receipts, minus what was paid at purchase time, minus later
+ * payments, minus returns.
+ */
+function supplierBalance(store: Store, supplier: string): number {
+  const row = store.get(`SELECT
+      COALESCE((SELECT SUM(r.unit_cost_piasters * r.milli_qty / 1000) FROM purchase_receipts_v1 r
+        WHERE r.supplier=? AND NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=r.id)),0)
+      - COALESCE((SELECT SUM(r.paid_piasters) FROM purchase_receipts_v1 r
+        WHERE r.supplier=? AND NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=r.id)),0)
+      - COALESCE((SELECT SUM(amount_piasters) FROM supplier_payments_v1 WHERE supplier=?),0)
+      - COALESCE((SELECT SUM(v.amount_piasters) FROM supplier_return_values_v1 v
+          JOIN supplier_returns_v1 r ON r.id=v.return_id WHERE r.supplier=?),0) AS owed`,
+    supplier, supplier, supplier, supplier) as Record<string, any> | undefined;
+  return Math.round(Number(row?.owed ?? 0));
+}
+
 export function createPurchasesRouter(store: Store) {
   const router = Router();
   const isAdmin = (res: any) => res.locals.user.role === 'admin';
@@ -319,21 +340,25 @@ export function createPurchasesRouter(store: Store) {
       store.transaction(() => {
         const previous = store.get('SELECT actor_id, request_json FROM supplier_payments_v1 WHERE id=?', data.id);
         if (previous) {
-          outcome = String(previous.actor_id) === actor.id && String(previous.request_json ?? '') === request ? 'replay' : 'conflict';
+          /*
+           * A retried request reports the balance this payment left behind, not zero.
+           *
+           * The early return used to skip the arithmetic below entirely, so `owed` kept its
+           * initial 0 and a replayed payment answered `{duplicate: true, owed: 0}` while the
+           * supplier still had 700 pounds outstanding. The screen reads `owed` to tell the clerk
+           * what is left; a phone that retried on a dropped connection would show the supplier
+           * settled. The balance is computed for the replay too — it costs one query, and it is
+           * the same query the first call ran.
+           */
+          if (String(previous.actor_id) === actor.id && String(previous.request_json ?? '') === request) {
+            outcome = 'replay';
+            owed = supplierBalance(store, data.supplier);
+          } else {
+            outcome = 'conflict';
+          }
           return;
         }
-        // The same arithmetic as `GET /suppliers`, in the same order. Two formulas for one balance
-        // is how a payment screen and a list start disagreeing by a credit note.
-        const balance = store.get(`SELECT
-            COALESCE((SELECT SUM(r.unit_cost_piasters * r.milli_qty / 1000) FROM purchase_receipts_v1 r
-              WHERE r.supplier=? AND NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=r.id)),0)
-            - COALESCE((SELECT SUM(r.paid_piasters) FROM purchase_receipts_v1 r
-              WHERE r.supplier=? AND NOT EXISTS(SELECT 1 FROM cancelled_purchases_v1 c WHERE c.id=r.id)),0)
-            - COALESCE((SELECT SUM(amount_piasters) FROM supplier_payments_v1 WHERE supplier=?),0)
-            - COALESCE((SELECT SUM(v.amount_piasters) FROM supplier_return_values_v1 v
-                JOIN supplier_returns_v1 r ON r.id=v.return_id WHERE r.supplier=?),0) AS owed`,
-          data.supplier, data.supplier, data.supplier, data.supplier) as Record<string, any> | undefined;
-        const current = Math.round(Number(balance?.owed ?? 0));
+        const current = supplierBalance(store, data.supplier);
         owed = current;
         // A supplier with no purchases is not a supplier this system knows; paying them here would
         // create a negative balance under a name nobody can reconcile.

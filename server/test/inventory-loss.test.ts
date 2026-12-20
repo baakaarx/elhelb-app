@@ -74,19 +74,6 @@ test('a stocktake shortfall is a loss at cost; a surplus is not', async () => {
   assert.equal(lossOf(surplusId), undefined, 'finding more stock is not a loss');
 });
 
-test('a supplier return is recorded as a credit, and the profit report keeps it out of the loss line', async () => {
-  const returnId = randomUUID();
-  assert.equal((await client.post('/api/stock/supplier-returns').set(office)
-    .send({ id: returnId, warehouseId: warehouse, productId: priced, qty: 2, supplier: 'مورد', reason: 'بضاعة مرفوضة' })).status, 201);
-  const row = lossOf(returnId);
-  assert.ok(row, 'the goods left the shelf and their cost is accounted for');
-  assert.equal(String(row.source), 'supplier_return');
-  // It is a credit, so it must not be counted as a loss in the report — the shop is whole.
-  const report = (await client.get(`/api/sales/profit?from=${today()}&to=${today()}`).set(office)).body;
-  assert.equal(report.lossesBySource.find((row: any) => row.source === 'supplier_return'), undefined,
-    'the credit is not on the loss screen');
-});
-
 test('a loss on an item nobody priced is counted as unknown, not as zero', async () => {
   const movementId = randomUUID();
   assert.equal((await client.post('/api/warehouse/movements').set(office)
