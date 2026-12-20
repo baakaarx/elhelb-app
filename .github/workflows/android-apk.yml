@@ -78,8 +78,17 @@ jobs:
         run: npm ci
 
       # Runs the exact script a developer runs locally, so CI proves it still works.
+      # The script writes its diagnosis to stderr, and run logs are only readable in a browser —
+      # so on failure the tail is also surfaced as an annotation, which the API can read from
+      # anywhere. Without it a red build says nothing more than "exit code 1".
       - name: Build release APK
-        run: npm run build:apk -- "${API_URL%/}"
+        run: |
+          set -o pipefail
+          if ! npm run build:apk -- "${API_URL%/}" 2>&1 | tee build-output.log; then
+            msg="$(tail -n 30 build-output.log | tr '\n' ' ' | sed 's/%/%25/g' | cut -c1-1800)"
+            echo "::error title=APK build failed::${msg}"
+            exit 1
+          fi
 
       - name: Collect the APK
         run: |
