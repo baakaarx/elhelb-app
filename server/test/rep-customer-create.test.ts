@@ -96,6 +96,14 @@ test('the office keeps its decisions: price tier, assignment, duplicates', async
   const copy = await client.post('/api/customers').set(repB).send({ name: 'عميل الشركة' });
   assert.equal(copy.status, 409, JSON.stringify(copy.body));
   assert.equal(copy.body.code, 'CUSTOMER_EXISTS');
+
+  // Pipeline state is the office's column too: a crafted body cannot birth a customer as
+  // «lost» — his row starts at «new» exactly as the office's edit screens expect.
+  const staged = await client.post('/api/customers').set(repA)
+    .send({ name: 'عميل مصطنع المرحلة', stage: 'lost', lostReason: 'محاولة تزوير' });
+  assert.equal(staged.status, 201, JSON.stringify(staged.body));
+  assert.equal(staged.body.customer.stage, 'new', 'the field cannot stamp a pipeline stage');
+  assert.equal(staged.body.customer.lostReason, '');
 });
 
 test('the office path itself is unchanged', async () => {

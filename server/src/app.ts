@@ -1689,6 +1689,10 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!isAdmin) {
       if (data.priceTierId) { res.status(403).json({ error: 'نوع السعر للمكتب هو اللي بيحدده — سجّل العميل وسيبه من غير تحديد.', code: 'PRICE_TIER_FORBIDDEN' }); return; }
       if (data.repId && data.repId !== user.id) { res.status(403).json({ error: 'العميل الجديد بيتسجّل باسمك أنت — نقله لمهندس تاني قرار المكتب.', code: 'CUSTOMER_ASSIGN_FORBIDDEN' }); return; }
+      // Pipeline state belongs to the office like the price list does: his row is born «new»
+      // whatever a crafted body says, and the edit screens own every later stage.
+      data.stage = 'new';
+      data.lostReason = '';
     }
     const name = data.name.trim(), id = randomUUID(), now = Date.now();
     let ownerName = 'الشركة';
