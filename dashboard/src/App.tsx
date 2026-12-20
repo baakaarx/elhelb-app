@@ -566,7 +566,7 @@ export default function App() {
         {error && <p className="error banner" role="alert">{error}</p>}
         {overview?.cleanupFailed === true && <p className="error banner" role="alert">تعذر إكمال تنظيف السجلات القديمة؛ قد تبقى بيانات بعد مدة الاحتفاظ. اطلب من فريق التشغيل مراجعة سجل السيرفر ومساحة القرص. ستُعاد المحاولة تلقائيًا.</p>}
         {soundError && <p className="error banner" role="alert">{soundError}</p>}
-      {webPushError && <p className="error banner" role="alert">{webPushError}</p>}
+        {webPushError && <p className="error banner" role="alert">{webPushError}</p>}
         {orderNotice && <div className="order-notice" role="status"><strong>{orderNotice}</strong><div className="confirm-pair"><button className="btn primary sm" onClick={() => { setOpenOrdersRequest(v => v + 1); navigate('reports'); setOrderNotice(''); }}>عرض الطلبيات</button><button className="btn ghost sm" onClick={() => setOrderNotice('')}>إغلاق التنبيه</button></div></div>}
         {tab === 'live' && (
           <section className="page live-page">

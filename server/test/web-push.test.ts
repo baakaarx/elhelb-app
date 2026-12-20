@@ -5,7 +5,7 @@ import webpush from 'web-push';
 import request from 'supertest';
 
 import { createApp } from '../src/app.js';
-import { configureWebPush, setWebPushSender } from '../src/webPush.js';
+import { configureWebPush, setWebPushSender, sendWebPush } from '../src/webPush.js';
 
 /**
  * The manager's browser channel, end to end: real VAPID keys so the routes take the configured
@@ -104,6 +104,18 @@ test('the manager subscribes once, tests the channel, and can leave it', async (
   assert.equal(Number(instance.store.get('SELECT COUNT(*) AS c FROM web_push_subscriptions')?.c), 0);
   // Leaving the channel is silent: nothing was pushed for the removal itself.
   assert.equal(sent.length, 1);
+
+  // Drift: the browser has no local subscription left (site data was cleared), so it cannot
+  // name an endpoint — «turn it off» must still work and close the account's channel instead
+  // of the button sticking on a row the client can no longer reach.
+  const resub = await client.post('/api/push/web/subscribe').set(admin)
+    .send({ endpoint, p256dh, auth: authSecret });
+  assert.equal(resub.status, 200, JSON.stringify(resub.body));
+  const cleared = await client.post('/api/push/web/unsubscribe').set(admin).send({});
+  assert.equal(cleared.status, 200, JSON.stringify(cleared.body));
+  assert.equal(Number(instance.store.get('SELECT COUNT(*) AS c FROM web_push_subscriptions')?.c), 0,
+    'no endpoint means every row for this account');
+  assert.equal((await client.get('/api/push/web/status').set(admin)).body.subscribed, false);
 });
 
 test("the manager's channel refuses every other role", async () => {
@@ -236,4 +248,16 @@ test('without VAPID keys the button never appears and subscribe is refused', asy
     // This app reconfigured the module-level state; hand the keys back to the suite.
     configureWebPush(vapid.publicKey, vapid.privateKey, 'mailto:office@webpush.test');
   }
+});
+
+test('a message that cannot be serialised is dropped loudly, never thrown', async () => {
+  // sendWebPush promises «never rejects»; JSON.stringify is the one line that could still
+  // break it, and a rejection here would hang the notifying request instead of logging.
+  const circular: Record<string, unknown> = { title: 'x', body: 'y' };
+  circular.self = circular;
+  const result = await sendWebPush(
+    [{ endpoint: 'https://push.example/circular', p256dh: 'A'.repeat(88), auth: 'b'.repeat(32) }],
+    { title: 'x', body: 'y', data: circular },
+  );
+  assert.deepEqual(result, { delivered: 0, invalid: [], failed: 0 }, 'nothing sent, nothing thrown');
 });

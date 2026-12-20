@@ -53,7 +53,8 @@ export default function StockScreen() {
       </Text>
       <Text style={styles.qty}>{item.qty.toLocaleString('ar-EG', { maximumFractionDigits: 3 })} {item.unit}</Text>
     </Card>) : null}
-    {loadedAt !== null && !error ? <Body muted>آخر قراءة: {new Date(loadedAt).toLocaleTimeString('ar-EG')}</Body> : null}
+    {/* عرض عمر الرقم أهم وقت الفشل: التحديث وقع والأرقام المعروضة قديمة — لازم يتقال إمتى. */}
+    {loadedAt !== null ? <Body muted>آخر قراءة: {new Date(loadedAt).toLocaleTimeString('ar-EG')}</Body> : null}
   </ScrollView>;
 }
 

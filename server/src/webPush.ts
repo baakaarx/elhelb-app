@@ -75,7 +75,11 @@ async function deliver(subscription: WebSubscription, payload: string): Promise<
 export async function sendWebPush(subscriptions: WebSubscription[], message: WebPushMessage): Promise<WebPushResult> {
   const result: WebPushResult = { delivered: 0, invalid: [], failed: 0 };
   if (!configured || !subscriptions.length) return result;
-  const payload = JSON.stringify(message);
+  // The contract above is «never rejects», and JSON.stringify is the one line here that can
+  // still throw on a caller's malformed data — so it gets the same treatment as the network.
+  let payload: string;
+  try { payload = JSON.stringify(message); }
+  catch { console.warn('[web-push] message could not be serialised; nothing was sent'); return result; }
   for (const subscription of subscriptions) {
     try {
       const response = await deliver(subscription, payload);

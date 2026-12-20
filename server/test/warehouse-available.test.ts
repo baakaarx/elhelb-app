@@ -38,6 +38,10 @@ test('set the installation up: a manager and an engineer', async () => {
   rep = headers(await login('rep@avail.test', 'RepPassword123!'), 'rep');
 });
 
+test('the shelf needs a signed-in account like every other route', async () => {
+  assert.equal((await client.get('/api/warehouse/available')).status, 401, 'anonymous sees no numbers');
+});
+
 test('availability is the shelf summed live: zero, inactive and damaged stay out', async () => {
   const w1 = (await client.post('/api/warehouse/warehouses').set(admin).send({ name: 'المخزن الأساسي' })).body.warehouse.id as string;
   const w2 = (await client.post('/api/warehouse/warehouses').set(admin).send({ name: 'المخزن الثاني' })).body.warehouse.id as string;

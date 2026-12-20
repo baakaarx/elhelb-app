@@ -109,7 +109,11 @@ export function mountWebPushRoutes(app: Express, deps: WebPushDeps): void {
     p256dh: z.string().trim().regex(/^[A-Za-z0-9_-]{80,120}$/, 'مفتاح الاشتراك غير صالح.'),
     auth: z.string().trim().regex(/^[A-Za-z0-9_-]{20,60}$/, 'مفتاح التحقق غير صالح.'),
   }).strict();
-  const endpointSchema = z.object({ endpoint: z.string().trim().min(20).max(512) }).strict();
+  // Endpoint is optional on purpose: with one, only that browser leaves; without one, the
+  // browser has nothing local left to unsubscribe (site data cleared, permission revoked) and
+  // «turn it off» must still work — so the account's whole channel closes instead of the
+  // button sticking on a row the client can no longer name.
+  const endpointSchema = z.object({ endpoint: z.string().trim().min(20).max(512).optional() }).strict();
   const notConfigured = (res: Parameters<RequestHandler>[1]) => {
     res.status(409).json({ error: 'إشعارات المتصفح غير مفعّلة على السيرفر.', code: 'WEB_PUSH_NOT_CONFIGURED' });
   };
@@ -136,7 +140,8 @@ export function mountWebPushRoutes(app: Express, deps: WebPushDeps): void {
   app.post('/api/push/web/unsubscribe', deps.adminOnly, (req, res) => {
     const parsed = endpointSchema.safeParse(req.body);
     if (!parsed.success) { res.status(400).json({ error: 'عنوان الاشتراك غير صالح.' }); return; }
-    store.run('DELETE FROM web_push_subscriptions WHERE user_id=? AND endpoint=?', res.locals.user.id, parsed.data.endpoint);
+    if (parsed.data.endpoint) store.run('DELETE FROM web_push_subscriptions WHERE user_id=? AND endpoint=?', res.locals.user.id, parsed.data.endpoint);
+    else store.run('DELETE FROM web_push_subscriptions WHERE user_id=?', res.locals.user.id);
     res.json({ ok: true });
   });
 
