@@ -32,8 +32,11 @@ test('المدير يفعّل إشعارات المتصفح ويعطّلها و�
   await expect(page.getByRole('button', { name: 'خروج' })).toBeVisible();
 
   // A CI retry starts from attempt one's leftovers: close whatever row the previous try stored,
-  // so the first assertion sees the same «off» state a fresh manager would.
-  const cleared = await page.request.post('/api/push/web/unsubscribe', { data: {} });
+  // so the first assertion sees the same «off» state a fresh manager would. page.request does
+  // not carry localStorage, so the token goes the way every dashboard request sends it.
+  const token = await page.evaluate(() => localStorage.getItem('mandoub.token'));
+  const headers = { 'X-Mandoub-Token': token!, 'X-Mandoub-Client': 'admin' };
+  const cleared = await page.request.post('/api/push/web/unsubscribe', { headers, data: {} });
   expect(cleared.status()).toBe(200);
   await page.reload();
 
