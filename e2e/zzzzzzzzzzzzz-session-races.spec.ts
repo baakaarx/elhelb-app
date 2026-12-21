@@ -24,6 +24,7 @@ for (const sameUser of [false,true]) test(`رد انتهاء جلسة قديمة
   });
   await page.getByRole('tab',{name:'الزيارات'}).click();await started;
   await logout(page);await login(page,E2E_REPS[sameUser?0:1].email);
+  await page.waitForFunction(()=>localStorage.getItem('mandoub_token')!==null);
   const currentToken=await page.evaluate(()=>localStorage.getItem('mandoub_token'));
   release();await done;await page.waitForTimeout(400);
   await expect(page.getByPlaceholder('rep@company.com')).toHaveCount(0);
