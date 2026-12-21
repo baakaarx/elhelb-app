@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { colors, fonts, radius, space } from './theme';
 import { Body, Button, Card, Empty } from './ui';
-import CollectionSheet from './CollectionSheet';
 import NewCustomerSheet from './NewCustomerSheet';
 import ListTools from './ListTools';
 import { listMatches, useListDisplay } from './listSearch';
@@ -13,7 +12,6 @@ const normalize = (value: string) => value.toLocaleLowerCase().replace(/[٠-٩]/
 /** The company book assigned to this engineer, not the device's private contacts. */
 export default function CustomersScreen({ field }: { field: FieldBundle }) {
   const [error, setError] = useState('');
-  const [collectOpen, setCollectOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [addedNotice, setAddedNotice] = useState('');
   useEffect(() => { void field.loadCustomers(); }, [field.loadCustomers]);
@@ -31,7 +29,6 @@ export default function CustomersScreen({ field }: { field: FieldBundle }) {
     <ListTools label="العملاء" placeholder="ابحث عن عميل" query={list.query} onQuery={list.changeQuery} collapsed={list.collapsed} setCollapsed={list.setCollapsed} all={list.all} setAll={list.setAll} count={list.filtered.length} shown={list.displayed.length} />
     <View style={styles.rowGap}>
       <Button style={{ flex: 1 }} variant="soft" size="sm" label={field.customersLoading ? 'جارٍ تحديث العملاء…' : 'تحديث العملاء'} onPress={() => { void field.loadCustomers(); }} disabled={field.customersLoading} />
-      <Button style={{ flex: 1 }} size="sm" label="قبضت من عميل" onPress={() => setCollectOpen(true)} />
     </View>
     {/* العميل الجديد من حق اللي يجيبه: زر مباشِر هنا، مش عبر المكتب — والصف بيتسجّل مسنَدًا للمهندس. */}
     <Button label="+ عميل جديد" onPress={() => { setAddedNotice(''); setAddOpen(true); }} />
@@ -48,7 +45,6 @@ export default function CustomersScreen({ field }: { field: FieldBundle }) {
       {customer.phone ? <Pressable accessibilityRole="button" accessibilityLabel={`اتصل بـ ${customer.name}`} onPress={() => { void call(customer.phone); }} style={styles.call}><Text style={styles.callText}>اتصال</Text></Pressable> : null}
     </Card>))}
   </ScrollView>
-    <CollectionSheet visible={collectOpen} customers={field.customers} onClose={() => setCollectOpen(false)} />
     <NewCustomerSheet
       visible={addOpen}
       onClose={() => setAddOpen(false)}

@@ -11,7 +11,7 @@ test('استعادة التتبع على الويب تحفظ يوم عمل حي�
  const started=await page.request.post(`${E2E_API}/api/shifts/start`,{headers:{Authorization:`Bearer ${(await rep.json()).token}`},data:{consentVersion:'1.0',location:{lat:31.2,lng:29.9,accuracy:8},deviceId:`shift-test-${Date.now()}`}});expect(started.ok(),await started.text()).toBeTruthy();
  await page.setViewportSize({width:420,height:850});await page.goto(`${E2E_API}/app/`);
  await page.getByPlaceholder('rep@company.com').fill(email);await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
- await page.getByRole('button',{name:'دخول',exact:true}).click();await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
+ await page.getByRole('button',{name:'دخول',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>sessionStorage.getItem('mandoub_active_shift')),{timeout:12000}).toBeTruthy();
  const saved=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('mandoub_tracking_binding_v1') || 'null'));
  expect(saved).toMatchObject({version:1,shiftId:(await started.json()).shift.id,ownerId:(await created.json()).user.id});

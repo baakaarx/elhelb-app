@@ -7,6 +7,6 @@ test('شاشة المزامنة توضح نافذة الأسبوع وحدود ا
  await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
  await page.getByRole('button',{name:'دخول',exact:true}).click();
  await page.getByRole('tab',{name:'حسابي'}).click();
- await expect(page.getByText('يمكن مزامنة الزيارة ونتيجتها والطلبية حتى ٧ أيام',{exact:false})).toBeVisible();
+ await expect(page.getByText('يمكن مزامنة الزيارة ونتيجتها حتى ٧ أيام',{exact:false})).toBeVisible();
  await expect(page.getByText('إغلاق يوم عمل تلقائيًا أو انتهاء الجلسة لا يتغير بهذه المدة',{exact:false})).toBeVisible();
 });

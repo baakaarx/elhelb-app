@@ -73,7 +73,7 @@ export function CustomerPicker({ field, selected, search, onSearch, onSelect }: 
       {field.customersNotice ? <Text style={styles.notice}>{field.customersNotice}</Text> : null}
       <Field label="دوّر بالاسم أو التليفون" value={search} onChangeText={onSearch} placeholder="مثال: محمود أو 010" autoCapitalize="none" />
       {matches.length === 0 ? (
-        <Text style={styles.error}>مفيش عميل في قائمتك بالاسم ده. لو ده عميل جديد، لازم المكتب يضيفه الأول — الطلبية والزيارة ما يتسجلوش على اسم مكتوب بإيدك.</Text>
+        <Text style={styles.error}>مفيش عميل في قائمتك بالاسم ده. لو ده عميل جديد، لازم المكتب يضيفه الأول — الزيارة ما تتسجلش على اسم مكتوب بإيدك.</Text>
       ) : null}
       {shown.map(row => (
         <Pressable key={row.id} onPress={() => onSelect(row)} accessibilityRole="button" style={({ pressed }) => [styles.pickRow, pressed && styles.pickRowPressed]}>

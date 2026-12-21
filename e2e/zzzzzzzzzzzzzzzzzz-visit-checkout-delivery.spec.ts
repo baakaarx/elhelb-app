@@ -59,7 +59,7 @@ test('نتيجة الزيارة تحفظ قبل الإرسال وتتعافى ع
   await expect.poll(()=>committed,{timeout:20000}).toBe(true);
   await page.evaluate(()=>(window as any).__restoreOutbox());
   expect(savedBeforeSend).toBe(true);
-  await page.reload();release();await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
+  await page.reload();release();
   await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem('mandoub.outbox')||'[]').some((x:{key:string})=>x.key===`checkout:${id}`),visitId)).toBe(true);
   allowReplay=true;await page.getByRole('tab',{name:'حسابي'}).click();await page.getByRole('button',{name:'مزامنة الآن'}).click();
   await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem('mandoub.outbox')||'[]').some((x:{key:string})=>x.key===`checkout:${id}`),visitId)).toBe(false);

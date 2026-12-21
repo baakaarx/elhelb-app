@@ -116,7 +116,7 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
         )}
         <p className="muted small">الإجمالي يشمل كل الفريق، ولا يتغير بالبحث أو طي القائمة.</p>
         <p className="muted small" style={{ marginTop: 10 }}>
-          {formatNumber(reps.length)} مهندس على الحساب · المبالغ الميدانية القديمة ليست دفعات مبيعات ولا تخصم من حساب العميل؛ راجع المبيعات قبل تسجيل أي دفعة.
+          {formatNumber(reps.length)} مهندس على الحساب · المبالغ الميدانية القديمة ليست دفعات مبيعات ولا تخصم من حساب العميل؛ راجع المكتب قبل تسجيل أي دفعة.
           المسافة تُستبعد منها النقاط الضعيفة الدقة، وهي تقديرية.
         </p>
       </div>

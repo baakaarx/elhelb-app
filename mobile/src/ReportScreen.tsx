@@ -12,7 +12,6 @@ import type { ReportInput, ReportType } from './types';
 
 const types: { id: ReportType; label: string; icon: string }[] = [
   { id: 'visit', label: 'زيارة', icon: '◉' },
-  { id: 'order', label: 'طلبية', icon: '▣' },
   { id: 'note', label: 'ملاحظة', icon: '✎' },
   { id: 'issue', label: 'مشكلة', icon: '!' },
   { id: 'other', label: 'أخرى', icon: '…' },
@@ -76,7 +75,7 @@ export default function ReportScreen({ ownerId, onPending, refreshKey = 0 }: { o
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
       <View>
         <Text style={styles.title}>تقرير سريع</Text>
-        <Text style={styles.sub}>يوصل للمدير فورًا: زيارة، طلبية أو ملاحظة سوق.</Text>
+        <Text style={styles.sub}>يوصل للمدير فورًا: زيارة أو ملاحظة سوق.</Text>
       </View>
 
       <Card>
@@ -108,7 +107,7 @@ export default function ReportScreen({ ownerId, onPending, refreshKey = 0 }: { o
           <View key={item.id} style={styles.recentRow}>
             <View style={{ flex: 1 }}>
               <Text style={styles.recentTitle}>{item.title}</Text>
-              <Text style={styles.recentMeta}>{agoText(item.createdAt)} · {types.find(t => t.id === item.type)?.label ?? (item.type === 'collection' ? 'تحصيل ميداني قديم' : item.type)}</Text>
+              <Text style={styles.recentMeta}>{agoText(item.createdAt)} · {types.find(t => t.id === item.type)?.label ?? (item.type === 'collection' ? 'تحصيل ميداني قديم' : item.type === 'order' ? 'طلبية قديمة' : item.type)}</Text>
             </View>
             <Pill label={item.status === 'new' ? 'جديد' : 'تمت المراجعة'} tone={item.status === 'new' ? 'warn' : 'mint'} />
           </View>

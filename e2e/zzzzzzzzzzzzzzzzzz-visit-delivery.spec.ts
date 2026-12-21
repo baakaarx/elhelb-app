@@ -13,7 +13,6 @@ test('بداية الزيارة تحفظ قبل الشبكة وتستعيد ال
  await page.setViewportSize({width:420,height:850});await page.goto(`${E2E_API}/app/`);
  await page.evaluate(()=>localStorage.setItem('mandoub_device_id','test-visit-device'));
  await page.getByPlaceholder('rep@company.com').fill(email);await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);await page.getByRole('button',{name:'دخول',exact:true}).click();
- await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
  await page.getByRole('tab',{name:'الزيارات'}).click();await page.getByRole('button',{name:'+ تسجيل زيارة جديدة'}).click();
  await page.getByRole('button',{name:/عميل اختبار حفظ الزيارة/}).click();
  let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve});let committed=false,allowReplay=false,duplicate=false;let id='';const ids:string[]=[];
@@ -33,7 +32,6 @@ test('بداية الزيارة تحفظ قبل الشبكة وتستعيد ال
   await expect.poll(()=>committed,{timeout:20000}).toBe(true);
   // Simulate closing the runtime after commit but before its response is delivered.
   await page.reload();release();
-  await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
   await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem('mandoub.outbox')||'[]').some((x:{key:string})=>x.key===id),id)).toBe(true);
   allowReplay=true;await page.getByRole('tab',{name:'حسابي'}).click();await page.getByRole('button',{name:'مزامنة الآن'}).click();
   await expect.poll(()=>page.evaluate(id=>JSON.parse(localStorage.getItem('mandoub.outbox')||'[]').some((x:{key:string})=>x.key===id),id)).toBe(false);

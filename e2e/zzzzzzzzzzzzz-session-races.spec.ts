@@ -5,7 +5,6 @@ async function login(page:Page,email:string) {
   await page.getByPlaceholder('rep@company.com').fill(email);
   await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
   await page.getByRole('button',{name:'دخول',exact:true}).click();
-  await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
 }
 async function logout(page:Page) {
   await page.getByRole('tab',{name:'حسابي'}).click();

@@ -24,7 +24,6 @@ test('تعذر حفظ معرّف الهاتف لا يبدأ يوم عمل بهو
   await page.getByPlaceholder('rep@company.com').fill(email);
   await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
   await page.getByRole('button',{name:'دخول',exact:true}).click();
-  await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
   await expect(page.getByRole('button',{name:'بدء يوم عمل وتسجيل الموقع'})).toBeVisible();
   let starts=0;
   await page.route('**/api/shifts/start',async route=>{starts++;await route.continue();});

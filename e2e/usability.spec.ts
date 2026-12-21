@@ -110,7 +110,7 @@ test('الانتقال من أولويات العمل يفتح الصفحة من
   await signIn(page);
   await page.getByRole('button',{name:'المساعد الذكي',exact:true}).click();
   await page.getByText('أولويات الشغل الحالية').click();
-  await page.getByRole('button',{name:'افتح الطلبيات والزيارات'}).click();
+  await page.getByRole('button',{name:'افتح الزيارات والتقارير'}).click();
   await expect(page.getByRole('heading',{level:1,name:'الزيارات والتقارير'})).toBeInViewport();
   await expect(page.locator('header.topbar')).toBeFocused();
 });

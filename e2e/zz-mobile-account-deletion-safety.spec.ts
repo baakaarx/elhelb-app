@@ -7,7 +7,6 @@ async function settings(page: Page) {
   await page.getByPlaceholder('rep@company.com').fill(E2E_REPS[0].email);
   await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
   await page.getByRole('button', { name: 'دخول', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'تسجيل طلبية' })).toBeVisible();
   await page.getByRole('tab', { name: 'حسابي' }).click();
   await page.getByLabel('تأكيد البريد الإلكتروني').fill(E2E_REPS[0].email);
 }
