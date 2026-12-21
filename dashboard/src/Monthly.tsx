@@ -26,7 +26,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
     const id = ++requestId.current;
     setLoading(true); setError(''); setResult(null);
     try { const data = await api<MonthlyResponse>(`/api/monthly?month=${month}`); if (id === requestId.current && currentKey.current === key) setResult({ key, data }); }
-    catch (e) { if (id === requestId.current && currentKey.current === key) setError(e instanceof Error ? e.message : 'تعذر تحميل السجل الشهري.'); }
+    catch (e) { if (id === requestId.current && currentKey.current === key) setError(e instanceof Error ? e.message : 'تعذر تحميل سجل الفريق.'); }
     finally { if (id === requestId.current && currentKey.current === key) setLoading(false); }
   }, [month, timezone]);
 
@@ -47,7 +47,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
   async function exportExcel() {
     setExporting(true);
     try {
-      const blob = await apiBlob(`/api/monthly.xlsx?month=${month}`, {}, 'تعذر تصدير السجل الشهري. حاول مرة أخرى.');
+      const blob = await apiBlob(`/api/monthly.xlsx?month=${month}`, {}, 'تعذر تصدير سجل الفريق. حاول مرة أخرى.');
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a'); a.href = url; a.download = `elhelb-monthly-${month}.xlsx`; document.body.appendChild(a); a.click(); a.remove();
       // Let the browser finish starting the download before releasing its blob URL.
@@ -67,7 +67,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
     <section className="page">
       <header className="page-head">
         <div>
-          <h2>السجل الشهري</h2>
+          <h2>سجل الفريق</h2>
           <p className="muted">سجل شهري لكل مهندس: عدد الزيارات وعدد التقارير (ميدانية + يومية) — جاهز للمراجعة والتصدير.</p>
         </div>
       </header>
@@ -98,7 +98,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
       <div className="panel">
         <h3 className="panel-title">سجل {month} · {formatNumber(rows.length)} مهندس</h3>
         {rows.length === 0 && !loading ? <p className="empty">لا توجد بيانات لهذا الشهر.</p> : (
-          <SearchableList label="السجل الشهري" items={rows} text={r=>[r.name,r.region,r.repId]}>{visibleRows=><div className="kpi-table-wrap">
+          <SearchableList label="سجل الفريق" items={rows} text={r=>[r.name,r.region,r.repId]}>{visibleRows=><div className="kpi-table-wrap">
             <table className="kpi-table">
               <thead>
                 <tr>

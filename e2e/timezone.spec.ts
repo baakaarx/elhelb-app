@@ -39,7 +39,7 @@ test('report date defaults follow a late server timezone and preserve manual cho
 
   // Monthly mounts before /api/overview completes. Its provisional Cairo default must not be
   // queried or left selected once the configured timezone arrives.
-  await page.getByRole('button', { name: 'السجل الشهري' }).click();
+  await page.getByRole('button', { name: 'سجل الفريق' }).click();
   const monthSelect = page.getByLabel('الشهر', { exact: true });
   await expect(monthSelect).toBeDisabled();
   await expect(monthSelect).toHaveValue('2026-01');
@@ -58,7 +58,7 @@ test('report date defaults follow a late server timezone and preserve manual cho
 
   // Performance defaults are derived from the latest timezone, and change if it changes before
   // the manager edits either date.
-  await page.getByRole('button', { name: /مؤشرات التأثير/ }).click();
+  await page.getByRole('button', { name: /KPI/ }).click();
   const fromInput = page.getByLabel('من');
   const toInput = page.getByLabel('إلى');
   await expect(fromInput).toHaveValue('2026-01-25');

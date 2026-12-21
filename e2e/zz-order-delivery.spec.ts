@@ -6,7 +6,7 @@ for (const gatewayStatus of [503, 400]) test(`حفظ الطلب قبل الإر�
   const manager = await page.context().newPage();
   await manager.goto('/');
   await submitLogin(manager, E2E_ADMIN.email, E2E_ADMIN.password);
-  const managerTab = manager.locator('button.nav-item').filter({ hasText: 'الزيارات والطلبيات' });
+  const managerTab = manager.locator('button.nav-item').filter({ hasText: 'الزيارات والتقارير' });
   await managerTab.click();
   await manager.getByRole('tab', { name: /الطلبيات/ }).click();
   await expect(manager.locator('.order-card').first()).toBeVisible();

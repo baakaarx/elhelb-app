@@ -7,7 +7,7 @@ test('الطلبية لا تتكرر إذا حفظها السيرفر وتأخر
   const manager = await page.context().newPage();
   await manager.goto('/');
   await submitLogin(manager, E2E_ADMIN.email, E2E_ADMIN.password);
-  const tab = manager.locator('button.nav-item').filter({hasText:'الزيارات والطلبيات'});
+  const tab = manager.locator('button.nav-item').filter({hasText:'الزيارات والتقارير'});
   await tab.click(); await manager.getByRole('tab',{name:/الطلبيات/}).click();
   await page.setViewportSize({width:420,height:850}); await page.goto(`${E2E_API}/app/`);
   await page.getByPlaceholder('rep@company.com').fill(E2E_REPS[0].email);

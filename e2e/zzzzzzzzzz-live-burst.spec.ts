@@ -23,8 +23,9 @@ test('burst of live orders refreshes the dashboard in batches without losing the
   const product = (await post('/api/warehouse/products', { name: `صنف تدفق ${suffix}`, category: 'other', unit: 'عبوة' })).product;
   const login = await post('/api/auth/login', { email, password }, {});
   const repHeaders = { Authorization: `Bearer ${login.token}`, 'X-Mandoub-Client': 'rep' };
-  await page.getByRole('button', { name: 'المبيعات', exact: true }).click();
-  await expect(page.getByText('صافي الفواتير المسجّلة')).toBeVisible();
+  await page.locator('button.nav-item').filter({ hasText: 'الزيارات والتقارير' }).click();
+  await page.getByRole('tab', { name: /الطلبيات/ }).click();
+  await expect(page.getByRole('searchbox', { name: 'بحث في الطلبيات' })).toBeVisible();
   await page.waitForTimeout(1500); // settle the initial socket connection and screen load
   let overviewRequests = 0;
   const errors: number[] = [];

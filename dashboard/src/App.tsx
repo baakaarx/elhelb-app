@@ -13,9 +13,6 @@ import Reports from './Reports';
 import Performance from './Performance';
 import AgentPanel from './AgentPanel';
 import Monthly from './Monthly';
-import Customers from './Customers';
-import Sales from './Sales';
-import Collections from './Collections';
 import Warehouses from './Warehouses';
 import Staff from './Staff';
 import SearchableList from './SearchableList';
@@ -23,20 +20,13 @@ import { orderChime } from './orderSound';
 import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, RouteResponse, User, Visit } from './types';
 import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
-import StockSettlements from './StockSettlements';
-import CustomerReturn from './CustomerReturn';
 
-type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections';
+type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'team' | 'account' | 'agent' | 'staff';
 const tabs: { id: Tab; label: string }[] = [
-  { id: 'live', label: 'مركز العمليات' },
-  { id: 'monthly', label: 'السجل الشهري' },
-  { id: 'performance', label: 'مؤشرات التأثير' },
-  { id: 'reports', label: 'الزيارات والطلبيات' },
-  { id: 'customers', label: 'العملاء' },
-  { id: 'products', label: 'المبيعات' },
-  { id: 'collections', label: 'تحصيل الميدان' },
-  { id: 'warehouses', label: 'المخازن' },
-  { id: 'stocktakes', label: 'الجرد والتسويات' },
+  { id: 'live', label: 'مركز العمليات (GPS)' },
+  { id: 'monthly', label: 'سجل الفريق' },
+  { id: 'performance', label: 'KPI' },
+  { id: 'reports', label: 'الزيارات والتقارير' },
   { id: 'staff', label: 'حسابات المكتب' },
   { id: 'team', label: 'فريق الميدان' },
   { id: 'agent', label: 'المساعد الذكي' },
@@ -50,7 +40,7 @@ export default function App() {
   const [idleReports, setIdleReports] = useState<IdleReport[]>([]);
   const [tab, setTab] = useState<Tab>('live');
   const pageHeader = useReveal<HTMLElement>();
-  const navigate = (next:Tab) => {if(next!=='products')setInvoiceOrderId(null);setTab(next);pageHeader.reveal();};
+  const navigate = (next:Tab) => {setTab(next);pageHeader.reveal();};
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectionJump, setSelectionJump] = useState(0);
   const [selectedIdleId, setSelectedIdleId] = useState<string | null>(null);
@@ -89,7 +79,6 @@ export default function App() {
   const [webPushError, setWebPushError] = useState('');
   const [orderNotice, setOrderNotice] = useState('');
   const [openOrdersRequest, setOpenOrdersRequest] = useState(0);
-  const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
   const orderNoticeOrderId = useRef<string | null>(null);
   const updateOrderNotice = useCallback((id: unknown, detail?: { id?: unknown; sold?: unknown; customerName?: unknown; repName?: unknown }, initial = false) => {
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) return;
@@ -283,7 +272,7 @@ export default function App() {
     setConnected(false);
     setSyncedAt(null);
     setError('');
-    orderNoticeCursor.current = null; orderNoticeOrderId.current = null; setOrderNotice(''); setOpenOrdersRequest(0); setInvoiceOrderId(null);
+    orderNoticeCursor.current = null; orderNoticeOrderId.current = null; setOrderNotice(''); setOpenOrdersRequest(0);
     soundOnRef.current = false; setSoundOn(false); setSoundError('');
     if (audioRef.current) { void audioRef.current.close(); audioRef.current = null; }
   }, []);
@@ -529,7 +518,7 @@ export default function App() {
             <div className="nav-entry" key={item.id}>
             {/* Section captions are pinned to tab ids, not positions: inserting a tab used to move
                 «الفريق والإعدادات» above an unrelated item. */}
-            {['live', 'reports', 'staff'].includes(item.id) && <span className="nav-section">{item.id === 'live' ? 'المتابعة' : item.id === 'reports' ? 'إدارة العمل' : 'الفريق والإعدادات'}</span>}
+            {['live', 'staff'].includes(item.id) && <span className="nav-section">{item.id === 'live' ? 'المتابعة' : 'الفريق والإعدادات'}</span>}
             <button className={tab === item.id ? 'nav-item active' : 'nav-item'} aria-current={tab === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
               <DashboardIcon name={item.id} /><span className="nav-label">{item.label}</span>
               {item.id === 'reports' && overview && (overview.sentOrders ?? 0) > 0 && <em className="badge warn">{formatNumber(overview.sentOrders ?? 0)}</em>}
@@ -709,15 +698,7 @@ export default function App() {
         )}
         {tab === 'performance' && <Performance reps={reps} staleGpsMinutes={overview?.staleGpsMinutes ?? 10} timezone={overview?.timezone} />}
         {tab === 'monthly' && <Monthly reps={reps} timezone={overview?.timezone} />}
-        {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} onInvoice={id=>{setInvoiceOrderId(id);navigate('products');}} version={reportsVersion} ordersVersion={ordersVersion} openOrdersRequest={openOrdersRequest} sentOrders={overview?.sentOrders ?? 0} timezone={overview?.timezone} />}
-        {tab === 'customers' && <Customers timezone={overview?.timezone} />}
-        {tab === 'products' && (typeof globalThis.crypto?.randomUUID === 'function' ? <Sales timezone={overview?.timezone} userId={user.id} ordersVersion={ordersVersion} requestedOrderId={invoiceOrderId} onOrderRequestHandled={()=>setInvoiceOrderId(null)} /> : <section className="page"><h2>المبيعات</h2><p className="error" role="alert">المتصفح لا يوفر حماية معرّفات العمليات على هذا الرابط. افتح اللوحة على نفس جهاز السيرفر عبر localhost، أو استخدم رابط HTTPS آمنًا ومتصفحًا حديثًا.</p></section>)}
-        {tab === 'warehouses' && <Warehouses userId={user.id} />}
-        {tab === 'stocktakes' && <>
-          <CustomerReturn timezone={overview?.timezone} />
-          <StockSettlements timezone={overview?.timezone} />
-        </>}
-        {tab === 'collections' && <Collections timezone={overview?.timezone} />}
+        {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} version={reportsVersion} ordersVersion={ordersVersion} openOrdersRequest={openOrdersRequest} sentOrders={overview?.sentOrders ?? 0} timezone={overview?.timezone} />}
         {tab === 'staff' && <Staff />}
   {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} minimumPasswordLength={passwordPolicy?.repMinimumLength ?? null} />}
         {tab === 'agent' && <AgentPanel alerts={alerts} onNavigate={navigate} timezone={overview?.timezone} />}

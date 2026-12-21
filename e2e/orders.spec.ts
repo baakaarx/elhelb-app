@@ -3,7 +3,7 @@ import { signInAsManager } from './helpers';
 
 test('الطلبية توصية كميات فقط ولا يمكن تسعيرها من شاشة الطلبيات أو من الرابط القديم',async({page})=>{
  await signInAsManager(page);
- const nav=page.locator('button.nav-item').filter({hasText:'الزيارات والطلبيات'});
+ const nav=page.locator('button.nav-item').filter({hasText:'الزيارات والتقارير'});
  await expect(nav.locator('em.badge')).toHaveText('١');await nav.click();await page.getByRole('tab',{name:/الطلبيات/}).click();
  const card=page.locator('.order-card').filter({hasText:'عميل اختبار الطلبية'});
  await expect(card).toContainText('مستنية فاتورة');await expect(card).toContainText('يوريا ٤٦٪');await expect(card).toContainText('أحمد حسن');

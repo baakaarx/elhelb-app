@@ -5,9 +5,9 @@ test('الانتقال السريع من الخريطة لا يترك مؤقتً
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.stack || e.message));await signInAsManager(page);
  for(let i=0;i<4;i++){
   await expect(page.getByRole('application',{name:'خريطة مواقع المهندسين'})).toBeVisible();
-  await page.getByRole('button',{name:'العملاء',exact:true}).click();await page.getByRole('button',{name:/مركز العمليات/}).click();
+  await page.getByRole('button',{name:'سجل الفريق',exact:true}).click();await page.getByRole('button',{name:/مركز العمليات/}).click();
  }
- await page.getByRole('button',{name:'العملاء',exact:true}).click();await page.waitForTimeout(400);expect(errors).toEqual([]);
+ await page.getByRole('button',{name:'سجل الفريق',exact:true}).click();await page.waitForTimeout(400);expect(errors).toEqual([]);
 });
 
 test('الخريطة تقلل تذبذب الثبات وتعرض آخر دقة مع إمكانية رؤية القراءات الخام',async({page})=>{

@@ -39,8 +39,8 @@ test.describe('المتابعة الحية والفريق', () => {
     await page.getByRole('button', { name: /فريق الميدان/ }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'فريق الميدان' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'الفريق' })).toBeVisible();
-    await page.getByRole('button', { name: /الزيارات والطلبيات/ }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'الزيارات والطلبيات' })).toBeVisible();
+    await page.getByRole('button', { name: /الزيارات والتقارير/ }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'الزيارات والتقارير' })).toBeVisible();
     await page.getByRole('button', { name: /هويتي/ }).click();
     await expect(page.getByRole('heading', { name: 'الخصوصية والاحتفاظ' })).toBeVisible();
     await expect(page.getByText(/لا يبدأ التتبع إلا بعد موافقة/)).toBeVisible();
@@ -185,7 +185,7 @@ test.describe('المتابعة الحية والفريق', () => {
 
   test('an expired session during an Excel export returns the dashboard to login', async ({ page }) => {
     await signInAsManager(page);
-    await page.getByRole('button', { name: /مؤشرات التأثير/ }).click();
+    await page.getByRole('button', { name: /KPI/ }).click();
     await expect(page.locator('.kpi-table')).toBeVisible();
     const exportButton = page.getByRole('button', { name: /تصدير Excel/ });
     await expect(exportButton).toBeEnabled();
@@ -230,8 +230,8 @@ test.describe('المتابعة الحية والفريق', () => {
 
   test('the performance page compares the team and exports an Excel workbook', async ({ page }) => {
     await signInAsManager(page);
-    await page.getByRole('button', { name: /مؤشرات التأثير/ }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'مؤشرات التأثير' })).toBeVisible();
+    await page.getByRole('button', { name: /KPI/ }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'KPI' })).toBeVisible();
     await expect(page.locator('.kpi-table')).toBeVisible();
     await expect(page.locator('.kpi-table tbody tr').first()).toBeVisible();
     // Excel only: the CSV buttons were removed from the interface on request.
@@ -245,8 +245,8 @@ test.describe('المتابعة الحية والفريق', () => {
 
   test('the monthly register downloads an Excel workbook', async ({ page }) => {
     await signInAsManager(page);
-    await page.getByRole('button', { name: 'السجل الشهري' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'السجل الشهري' })).toBeVisible();
+    await page.getByRole('button', { name: 'سجل الفريق' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'سجل الفريق' })).toBeVisible();
     await expect(page.locator('.kpi-table')).toBeVisible();
     const exportButton = page.getByRole('button', { name: /تصدير الشهر \(Excel\)/ });
     await expect(exportButton).toBeEnabled();

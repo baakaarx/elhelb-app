@@ -25,7 +25,7 @@ test.describe('تسجيل الدخول', () => {
   test('a manager can sign in and reach the live map', async ({ page }) => {
     await page.goto('/');
     await submitLogin(page, E2E_ADMIN.email, E2E_ADMIN.password);
-    await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات (GPS)' })).toBeVisible();
     await expect(page.getByRole('application', { name: 'خريطة مواقع المهندسين' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'الفريق الآن', exact: true })).toBeVisible();
   });
@@ -62,7 +62,7 @@ test.describe('الجلسة', () => {
   test('the session survives a page reload without re-entering credentials', async ({ page }) => {
     await signInAsManager(page);
     await page.reload();
-    await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات (GPS)' })).toBeVisible();
     await expect(page.getByLabel('كلمة المرور')).toHaveCount(0);
   });
 

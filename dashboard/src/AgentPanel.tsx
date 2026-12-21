@@ -21,7 +21,7 @@ type Insights = {
 const cash=(v:number)=>`${v.toLocaleString('ar-EG',{maximumFractionDigits:2})} ج.م`;
 const quantity=(v:number)=>v.toLocaleString('ar-EG',{maximumFractionDigits:3});
 
-export default function AgentPanel({ alerts, onNavigate, timezone }: { alerts:ManagerAlert[]; onNavigate:(tab:'reports'|'customers'|'live'|'warehouses')=>void;timezone?:string }) {
+export default function AgentPanel({ alerts, onNavigate, timezone }: { alerts:ManagerAlert[]; onNavigate:(tab:'reports'|'live')=>void;timezone?:string }) {
   const [priorities,setPriorities]=useState<Priorities|null>(null), [priorityError,setPriorityError]=useState(''), [priorityLoading,setPriorityLoading]=useState(true);
   const priorityRequest=useRef(0);
   const [range,setRange]=useState<{from:string;to:string}|null>(null);
@@ -59,12 +59,12 @@ export default function AgentPanel({ alerts, onNavigate, timezone }: { alerts:Ma
     <details className="panel"><summary><strong>أولويات الشغل الحالية</strong></summary>{priorityError&&<p className="error" role="alert">تعذر تحميل الأولويات. {priorityError}</p>}{priorityLoading?<p className="muted">جارٍ تحميل الأولويات…</p>:priorities&&<>
       <h3>المبيعات</h3><p>{formatNumber(priorities.orderCount)} طلبية مستنية فاتورة · {formatNumber(priorities.unassignedCustomers)} عميل شغال من غير مهندس.</p>
       {priorities.waitingOrders.length>0&&<ul>{priorities.waitingOrders.map(o=><li key={o.id}>{o.customerName} · {o.repName} · {ago(o.sentAt)}</li>)}</ul>}
-      <div className="filters"><button className="btn ghost sm" onClick={()=>onNavigate('reports')}>افتح الطلبيات والزيارات</button><button className="btn ghost sm" onClick={()=>onNavigate('customers')}>افتح العملاء</button></div>
+      <div className="filters"><button className="btn ghost sm" onClick={()=>onNavigate('reports')}>افتح الطلبيات والزيارات</button></div>
       <h3>الميدان</h3><p>{formatNumber(priorities.openVisitCount)} زيارة مفتوحة · {formatNumber(fieldAlerts.length)} تنبيه ميداني حالي.</p>{fieldAlerts.length>0&&<ul>{fieldAlerts.slice(0,5).map(a=><li key={a.id}>{a.repName?`${a.repName}: `:''}{a.title}</li>)}</ul>}
       {priorities.openVisits.length>0&&<ul>{priorities.openVisits.slice(0,5).map(v=><li key={v.id}>{v.repName} عند {v.customerName} · {ago(v.checkedInAt)}</li>)}</ul>}
       <button className="btn ghost sm" onClick={()=>onNavigate('live')}>افتح المتابعة والتنبيهات</button>
       <h3>المخازن</h3>{priorities.warehouses===0?<p>لسه مفيش مخازن؛ سجّل المخازن والأرصدة الافتتاحية.</p>:<p>{formatNumber(priorities.emptyStockCount)} صنف رصيده المسجّل صفر.</p>}
-      {priorities.emptyStock.length>0&&<ul>{priorities.emptyStock.slice(0,10).map((s,i)=><li key={`${s.warehouseName}-${s.productName}-${i}`}>{s.productName} · {s.warehouseName}</li>)}</ul>}<button className="btn ghost sm" onClick={()=>onNavigate('warehouses')}>افتح المخازن</button><p className="muted small">الأصناف تظهر في المخزن بعد تسجيل رصيدها فيه؛ عدم تسجيلها لا يعني أن رصيدها صفر.</p>
+      {priorities.emptyStock.length>0&&<ul>{priorities.emptyStock.slice(0,10).map((s,i)=><li key={`${s.warehouseName}-${s.productName}-${i}`}>{s.productName} · {s.warehouseName}</li>)}</ul>}<p className="muted small">الأصناف تظهر في المخزن بعد تسجيل رصيدها فيه؛ عدم تسجيلها لا يعني أن رصيدها صفر.</p>
     </>}</details>
   </section>;
 }

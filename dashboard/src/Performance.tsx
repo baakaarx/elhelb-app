@@ -66,7 +66,7 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
     <section className="page">
       <header className="page-head">
         <div>
-          <h2>الأداء والمؤشرات</h2>
+          <h2>KPI</h2>
           <p className="muted">زيارات ومسافات الفريق خلال الفترة — للمتابعة لا للحوافز.</p>
         </div>
         <div className="row">

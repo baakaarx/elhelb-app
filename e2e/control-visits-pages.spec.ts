@@ -16,7 +16,7 @@ test('سجل المدير يوضح العدد الكامل ويعرض الصفح
       : [{ ...template, id: 'page-two', customerName: 'عميل الصفحة التالية' }];
     await route.fulfill({ json: { visits, total: 301, offset, limit: 300 } });
   });
-  await page.locator('button.nav-item').filter({ hasText: 'الزيارات والطلبيات' }).click();
+  await page.locator('button.nav-item').filter({ hasText: 'الزيارات والتقارير' }).click();
   const controls = page.locator('[aria-label="صفحات الزيارات"]');
   await expect(controls).toContainText('٣٠١');
   await expect(page.getByRole('button', { name: 'الصفحة السابقة' })).toBeDisabled();
