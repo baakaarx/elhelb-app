@@ -1115,7 +1115,7 @@ function Account({ user, overview, onDeleted }: { user: User; overview: Overview
           <dl className="account-dl">
             <div><dt>الاسم</dt><dd>{user.name}</dd></div>
             <div><dt>البريد</dt><dd dir="ltr">{user.email}</dd></div>
-            <div><dt>الدور</dt><dd>{user.role === 'admin' ? 'متابعة (مدير)' : 'مهندس مبيعات'}</dd></div>
+            <div><dt>الدور</dt><dd>{user.role === 'admin' ? 'متابعة (مدير)' : 'مهندس ميدان'}</dd></div>
             <div><dt>المنطقة</dt><dd>{user.region || '—'}</dd></div>
           </dl>
           <p className="muted small">تصدير المؤشرات متاح من صفحة «الأداء والمؤشرات» كملف Excel (.xlsx) يفتح مباشرة بالعربي.</p>

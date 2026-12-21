@@ -78,7 +78,7 @@ export default function VisitsScreen({ user, field }: { user: User; field: Field
         {shift && !field.customersLoading && field.customers.length === 0 && (
           <Card tone="mint">
             <Body>
-              قائمتك فاضية من العملاء. مدير المبيعات هو اللي بيضيف عملاء الشركة وبيحدد مين يخدم كل
+              قائمتك فاضية من العملاء. مدير المكتب هو اللي بيضيف عملاء الشركة وبيحدد مين يخدم كل
               عميل — من غير كده مفيش زيارة تتسجّل، لأن الزيارة بتتربط بعميل من القائمة مش باسم مكتوب.
             </Body>
             <Row style={{ marginTop: space.sm }}>

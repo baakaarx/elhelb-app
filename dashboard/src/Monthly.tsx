@@ -86,7 +86,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
 
       {!data && !error && <p role="status">جارٍ تحميل البيانات للفترة المختارة…</p>}
       {data && <>
-      <p className="notice">المبالغ الميدانية القديمة ليست دفعات مبيعات ولا تخصم من حساب العميل؛ راجع المكتب قبل تسجيل أي دفعة.</p>
+      <p className="notice">المبالغ الميدانية القديمة ليست دفعات ولا تخصم من حساب العميل؛ راجع المكتب قبل تسجيل أي دفعة.</p>
       <div className="stats">
         <div className="card stat"><span className="muted small">إجمالي الزيارات</span><strong>{formatNumber(totals.visits)}</strong><small className="muted">{formatNumber(totals.visitsCompleted)} مكتملة</small></div>
         <div className="card stat"><span className="muted small">التقارير اليومية</span><strong>{formatNumber(totals.dailyReports)}</strong><small className="muted">الورقة الرسمية</small></div>

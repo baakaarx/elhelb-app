@@ -163,7 +163,7 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
           <View style={{ flex: 1 }}>
             <Heading>{user.name}</Heading>
             <Body muted>{user.email}</Body>
-            <Text style={styles.meta}>{user.role === 'rep' ? 'مهندس مبيعات' : 'متابعة'}{user.region ? ` · ${user.region}` : ''}{user.phone ? ` · ${user.phone}` : ''}</Text>
+            <Text style={styles.meta}>{user.role === 'rep' ? 'مهندس ميدان' : 'متابعة'}{user.region ? ` · ${user.region}` : ''}{user.phone ? ` · ${user.phone}` : ''}</Text>
           </View>
         </Row>
       </Card>
@@ -289,7 +289,7 @@ export default function SettingsScreen({ user, field, onLogout, onDeleted }: { u
       <Pressable onPress={onLogout} style={styles.logout} accessibilityRole="button">
         <Text style={styles.logoutText}>تسجيل الخروج وإيقاف التتبع</Text>
       </Pressable>
-      <Text style={styles.footer}>الهلب جروب · مهندس مبيعات · إصدار 1.1.0</Text>
+      <Text style={styles.footer}>الهلب جروب · مهندس ميدان · إصدار 1.1.0</Text>
     </ScrollView>
   );
 }
