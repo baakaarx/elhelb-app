@@ -26,3 +26,22 @@ test('weak signal, long gaps and shifts break the line; unknown accuracy is not 
  assert.deepEqual(routeSegments(clean).map(s => s.map(p => p.id)), [['a'],['b'],['gap'],['shift','unknown']]);
  assert.deepEqual(routeSegments(displayRoute(points, true)).map(s => s.map(p => p.id)), [['a','weak','b'],['gap'],['shift','unknown']]);
 });
+
+test('a teleporting fix breaks the line instead of drawing a jump across town', () => {
+  const points = [fix('a', 0, 0, 10), fix('jump', 4000, 5000, 10), fix('b', 4010, 60000, 10)];
+  assert.deepEqual(routeSegments(displayRoute(points)).map(s => s.map(p => p.id)), [['a'], ['jump']]);
+  // Raw readings keep every fix, jumps included — that mode never claims to be a path.
+  assert.deepEqual(displayRoute(points, true).map(p => p.id), ['a', 'jump', 'b']);
+});
+
+test('a weak fix inside a short stretch does not cut the path in two', () => {
+  // Under a roof the accuracy collapses for one reading; the walk either side of it is80m,
+  // well inside what a line can honestly bridge.
+  const points = [fix('a', 0, 0, 10), fix('weak', 40, 30000, 150), fix('b', 80, 60000, 10)];
+  assert.deepEqual(routeSegments(displayRoute(points)).map(s => s.map(p => p.id)), [['a', 'b']]);
+});
+
+test('bridging stops at a long unseen stretch instead of cutting a long straight line', () => {
+  const points = [fix('a', 0, 0, 10), fix('weak', 300, 30000, 150), fix('b', 310, 60000, 10)];
+  assert.deepEqual(routeSegments(displayRoute(points)).map(s => s.map(p => p.id)), [['a'], ['b']]);
+});
