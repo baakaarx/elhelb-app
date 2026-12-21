@@ -47,7 +47,7 @@ export function analyzeRoute(store: Store, opts: { repId: string; date?: string;
   }
 
   const suggestions: string[] = [];
-  if (points.length === 0) suggestions.push('لا توجد نقاط اليوم — تأكد أن المهندس بدأ الوردية ومنح إذن الموقع');
+  if (points.length === 0) suggestions.push('لا توجد نقاط اليوم — تأكد أن المهندس بدأ يوم عمل ومنح إذن الموقع');
   if (gaps.length) suggestions.push(`يوجد ${gaps.length} انقطاع GPS — قد يكون فقدان شبكة أو توقف التطبيق`);
   if (anomalies.length > 3) suggestions.push('قفزات كثيرة — راجع إعدادات الجوال أو استخدم فلترة المسافة');
   if (visits.length > 0 && points.length > 0) suggestions.push(`${visits.length} زيارات مسجلة — قارن مواقع الزيارات بالمسار للتأكد`);

@@ -49,7 +49,7 @@ export default function RouteMap({ route, height = HEIGHT, showEmpty = true }: {
       <View style={[styles.empty, { height }]}>
         <Text style={styles.emptyIcon}>◌</Text>
         <Text style={styles.emptyTitle}>لا يوجد مسار مسجل بعد</Text>
-        <Text style={styles.emptyHint}>ابدأ الوردية وسيُرسم خط سيرك هنا تلقائيًا.</Text>
+        <Text style={styles.emptyHint}>ابدأ يوم عمل وسيُرسم خط سيرك هنا تلقائيًا.</Text>
       </View>
     );
   }

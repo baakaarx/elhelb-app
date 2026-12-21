@@ -11,7 +11,7 @@ test.describe('المتابعة الحية والفريق', () => {
     // shifts are open, so the first card must not count yesterday's/old signals as current.
     const freshSignal = page.locator('.stat').filter({ hasText: 'مهندسون بإشارة حديثة' });
     await expect(freshSignal.locator('strong')).toHaveText('١');
-    const openShifts = page.locator('.stat').filter({ hasText: 'ورديات مفتوحة' });
+    const openShifts = page.locator('.stat').filter({ hasText: 'أيام عمل مفتوحة' });
     await expect(openShifts.locator('strong')).toHaveText('٣');
     const rows = page.locator('.rep-list .rep');
     await expect(rows.first()).toBeVisible();

@@ -162,7 +162,7 @@ export function CheckInSheet({ visible, onClose, field }: { visible: boolean; on
       <Field label="ملاحظات" value={notes} onChangeText={setNotes} multiline placeholder="ملخص سريع قبل الدخول" style={{ minHeight: 70 }} />
       {error ? <Text style={styles.error}>{error}</Text> : null}
       <Button label={saving ? 'جارٍ التسجيل…' : 'تسجيل الحضور في الزيارة'} onPress={submit} loading={saving} icon="✓" />
-      <Body muted style={{ fontSize: 11.5 }}>الزيارة المفتوحة واحدة فقط؛ أنهِها قبل تسجيل زيارة جديدة. كل زيارة تُسجَّل بموافقة ضمن ورديتك المفتوحة.</Body>
+      <Body muted style={{ fontSize: 11.5 }}>الزيارة المفتوحة واحدة فقط؛ أنهِها قبل تسجيل زيارة جديدة. كل زيارة تُسجَّل بموافقة ضمن يوم عملك المفتوح.</Body>
       <Body muted style={{ fontSize: 11.5 }}>عنوان العميل وتليفونه بيتقروا من قائمة الشركة — لو فيهم غلط، بلّغ المكتب يعدّلهم من شاشة العملاء.</Body>
     </Sheet>
   );

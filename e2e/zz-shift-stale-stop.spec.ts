@@ -2,13 +2,13 @@ import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { E2E_ADMIN, E2E_API, E2E_REP_PASSWORD } from './fixtures';
 
-test('طلب متأخر لإيقاف وردية قديمة لا يوقف الوردية الجديدة', async ({ page, context }) => {
+test('طلب متأخر لإيقاف يوم عمل قديم لا يوقف يوم عمل الجديد', async ({ page, context }) => {
   await context.grantPermissions(['geolocation'], { origin: E2E_API });
   await context.setGeolocation({ latitude: 31.2, longitude: 29.9, accuracy: 8 });
   const adminLogin = await page.request.post(`${E2E_API}/api/auth/login`, { data: E2E_ADMIN });
   const admin = { Authorization: `Bearer ${(await adminLogin.json()).token}` };
   const email = `shift-delay-${randomUUID()}@example.test`;
-  const rep = await page.request.post(`${E2E_API}/api/reps`, { headers: admin, data: { name: 'مهندس الوردية', email, password: E2E_REP_PASSWORD, region: 'الإسكندرية' } });
+  const rep = await page.request.post(`${E2E_API}/api/reps`, { headers: admin, data: { name: 'مهندس يوم عمل', email, password: E2E_REP_PASSWORD, region: 'الإسكندرية' } });
   expect(rep.status()).toBe(201);
   const repLogin = await page.request.post(`${E2E_API}/api/auth/login`, { data: { email, password: E2E_REP_PASSWORD } });
   const auth = { Authorization: `Bearer ${(await repLogin.json()).token}` };
@@ -21,7 +21,7 @@ test('طلب متأخر لإيقاف وردية قديمة لا يوقف الو�
   await page.getByPlaceholder('rep@company.com').fill(email);
   await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
   await page.getByRole('button', { name: 'دخول', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'إيقاف التتبع وإنهاء الوردية' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'إيقاف التتبع وإنهاء يوم عمل' })).toBeVisible();
   await expect.poll(() => page.evaluate(() => sessionStorage.getItem('mandoub_active_shift'))).toBeTruthy();
 
   let release!: () => void, seen!: (id: string) => void;
@@ -33,7 +33,7 @@ test('طلب متأخر لإيقاف وردية قديمة لا يوقف الو�
     await route.continue();
   });
   try {
-    await page.getByRole('button', { name: 'إيقاف التتبع وإنهاء الوردية' }).click();
+    await page.getByRole('button', { name: 'إيقاف التتبع وإنهاء يوم عمل' }).click();
     expect(await requestSeen).toBe(oldId);
     const stop = await page.request.post(`${E2E_API}/api/shifts/stop`, { headers: auth, data: { shiftId: oldId } });
     expect(stop.ok()).toBeTruthy();
@@ -42,7 +42,7 @@ test('طلب متأخر لإيقاف وردية قديمة لا يوقف الو�
     const currentId = (await second.json()).shift.id;
     expect(currentId).not.toBe(oldId);
     release();
-    await expect(page.getByText('الوردية اتغيرت؛ حدّث الشاشة وراجع الوردية الحالية قبل إيقافها.').first()).toBeVisible();
+    await expect(page.getByText('يوم عمل اتغير؛ حدّث الشاشة وراجع يوم عمل حالي قبل إيقافها.').first()).toBeVisible();
     const current = await page.request.get(`${E2E_API}/api/me/shift?snapshot=0`, { headers: auth });
     expect((await current.json()).shift.id).toBe(currentId);
     expect(await page.evaluate(() => sessionStorage.getItem('mandoub_active_shift'))).toBeTruthy();
@@ -55,15 +55,15 @@ test('طلب متأخر لإيقاف وردية قديمة لا يوقف الو�
     await page.route('**/api/me/summary', holdRead);
     try {
       await page.reload();
-      await expect(page.getByText('الوردية شغالة', { exact: true })).toBeVisible();
+      await expect(page.getByText('يوم عمل شغال', { exact: true })).toBeVisible();
       expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('mandoub_tracking_binding_v1') || 'null')?.shiftId)).toBe(oldId);
     } finally { releaseReads(); }
     await expect.poll(() => page.evaluate(() => {
       const binding = sessionStorage.getItem('mandoub_tracking_binding_v1');
       return binding ? JSON.parse(binding).shiftId : null;
     })).toBe(currentId);
-    await page.getByRole('button', { name: 'إيقاف التتبع وإنهاء الوردية' }).click();
-    await expect(page.getByRole('button', { name: 'بدء الوردية وتسجيل الموقع' })).toBeVisible();
+    await page.getByRole('button', { name: 'إيقاف التتبع وإنهاء يوم عمل' }).click();
+    await expect(page.getByRole('button', { name: 'بدء يوم عمل وتسجيل الموقع' })).toBeVisible();
     expect((await (await page.request.get(`${E2E_API}/api/me/shift?snapshot=0`, { headers: auth })).json()).shift).toBeNull();
     expect(await page.evaluate(() => sessionStorage.getItem('mandoub_active_shift'))).toBeNull();
   } finally { release(); }

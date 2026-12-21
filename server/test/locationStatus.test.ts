@@ -68,7 +68,7 @@ test('a weak fix is described as weak instead of a confident position', () => {
 });
 
 test('being outside a shift wins over any location data', () => {
-  assert.equal(movementStatus(rep({ tracking: false }), NOW), 'خارج الوردية');
+  assert.equal(movementStatus(rep({ tracking: false }), NOW), 'خارج يوم عمل');
   assert.equal(movementStatus(rep({ location: null }), NOW), 'بانتظار أول موقع');
 });
 
@@ -80,7 +80,7 @@ const HOUR = 3600000;
 
 test('a shift that ended says when it ended instead of a dash', () => {
   const text = shiftText(rep({ tracking: false, shiftState: 'ended', shiftStartedAt: NOW - 3 * HOUR, shiftEndedAt: NOW - 15 * 60000 }), 'Africa/Cairo', NOW);
-  assert.match(text, /انتهت/);
+  assert.match(text, /انتهى/);
   assert.match(text, /٣ ساعة/);
   assert.ok(!text.includes('—'), `a dash is the ambiguity this removes: ${text}`);
 });
@@ -92,19 +92,19 @@ test('a shift that is running counts up from its start', () => {
 });
 
 test('no shift at all is said in words, not drawn as an em dash', () => {
-  assert.equal(shiftText(rep({ tracking: false, shiftState: 'none', shiftStartedAt: null }), 'Africa/Cairo', NOW), 'مفيش وردية في آخر ٢٤ ساعة');
+  assert.equal(shiftText(rep({ tracking: false, shiftState: 'none', shiftStartedAt: null }), 'Africa/Cairo', NOW), 'مفيش يوم عمل في آخر ٢٤ ساعة');
 });
 
 test('an old shift is never described as no shift', () => {
-  // The card must not invent «مفيش وردية» when the day simply fell outside the 24-hour window.
+  // The card must not invent «مفيش يوم عمل» when the day simply fell outside the 24-hour window.
   const text = shiftText(rep({ tracking: false, shiftState: 'ended', shiftStartedAt: null }), 'Africa/Cairo', NOW);
-  assert.match(text, /انتهت/);
-  assert.ok(!text.includes('مفيش وردية'), text);
+  assert.match(text, /انتهى/);
+  assert.ok(!text.includes('مفيش يوم عمل'), text);
 });
 
 test('the status line names the minute the shift was stopped', () => {
   const status = movementStatus(rep({ tracking: false, shiftState: 'ended', shiftStartedAt: NOW - 3 * HOUR, shiftEndedAt: NOW - 60000 }), NOW, STALE_FIX_MS, 'Africa/Cairo');
-  assert.match(status, /انتهت ورديته/);
+  assert.match(status, /انتهى يوم عمله/);
 });
 
 test('the battery line uses the newest reading and admits its age', () => {

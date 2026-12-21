@@ -128,7 +128,7 @@ export async function startBackgroundUpdates(): Promise<{ backgroundRunning: boo
         showsBackgroundLocationIndicator: true,
         foregroundService: {
           notificationTitle: 'الهلب · تسجيل الموقع',
-          notificationBody: 'يتم تسجيل موقعك أثناء الوردية. أوقف التتبع من التطبيق لإيقافه.',
+          notificationBody: 'يتم تسجيل موقعك أثناء يوم عمل. أوقف التتبع من التطبيق لإيقافه.',
           notificationColor: '#1f513f',
         },
       });

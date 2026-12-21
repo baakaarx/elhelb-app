@@ -33,7 +33,7 @@ function explainRefusedPoints(reasons: Array<{ code: string; count: number }>): 
   const why = (code: string): string => {
     switch (code) {
       case 'LOCATION_OUTSIDE_SHIFT':
-        return 'وقتها خارج الوردية — الوردية اتقفلت قبل كده، فالمكتب لازم يراجع توقيت الإغلاق.';
+        return 'وقتها خارج يوم عمل — يوم عمل اتقفل قبل كده، فالمكتب لازم يراجع توقيت الإغلاق.';
       case 'LOCATION_IMPLAUSIBLE':
         return 'المسافة بينها وبين النقطة اللي قبلها مستحيلة في الوقت ده — غالبًا قفزة GPS وقت دخول نفق أو برج.';
       case 'LOCATION_PINNED_PROVIDER':

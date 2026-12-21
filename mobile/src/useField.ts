@@ -202,8 +202,8 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         trackingShiftRef.current = null;
         setTrackingActive(false);
         setError(stopUncertain
-          ? 'الوردية اتقفلت، لكن تعذر تأكيد إيقاف الموقع على الهاتف. أوقف الموقع من إعدادات الهاتف واطلب المساعدة.'
-          : 'الوردية اتقفلت على الحساب من السيرفر. ابدأ وردية جديدة عشان تسجيل الموقع يرجع.');
+          ? 'يوم عمل اتقفل، لكن تعذر تأكيد إيقاف الموقع على الهاتف. أوقف الموقع من إعدادات الهاتف واطلب المساعدة.'
+          : 'يوم عمل اتقفل على الحساب من السيرفر. ابدأ يوم عمل جديد عشان تسجيل الموقع يرجع.');
       }
       if (!isCurrent()) return;
       const cachedSummary = { ...(nextSummary ?? {}), shift: confirmed.shift } as RepSummary;
@@ -415,7 +415,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (outboxState.blockedByOwner)
         throw new Error(outboxState.notice || 'بيانات معلّقة لحساب آخر؛ لا يمكن استئناف التتبع قبل حلها.');
       if (!(await hasForegroundPermission())) {
-        if (trackingActive) throw new Error('إذن الموقع غير متاح؛ تعذر تسجيل الوردية الحالية.');
+        if (trackingActive) throw new Error('إذن الموقع غير متاح؛ تعذر تسجيل يوم عمل حالي.');
         return;
       }
       const background = await hasBackgroundPermission();
@@ -451,7 +451,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     setBusy(true); setError('');
     try {
       const outboxState = await outboxOwnerStatus(user?.id ?? null);
-      if (outboxState.blockedByOwner) throw new Error(outboxState.notice || 'بيانات معلّقة لحساب آخر؛ لا يمكن بدء وردية جديدة قبل حلها.');
+      if (outboxState.blockedByOwner) throw new Error(outboxState.notice || 'بيانات معلّقة لحساب آخر؛ لا يمكن بدء يوم عمل جديد قبل حلها.');
       const permission = await requestPermissions(background);
       if (!permission.foreground) throw new Error('لم يتم منح صلاحية الموقع. لا يمكن بدء التتبع بدونها.');
       // Asked for background tracking but the phone said no: stop here with a clear reason
@@ -459,7 +459,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (background && !permission.background) throw new Error(BACKGROUND_PERMISSION_MESSAGE);
       // Starting a shift is a claim about the phone's current location; do not reuse cached GPS.
       const fix = await captureOnce({ maxAgeMs: 0 });
-      if (!fix) throw new Error(locationIssueMessage() || 'GPS مطلوب — فعّل الموقع وانتظر حتى تثبت الإشارة قبل بدء الوردية.');
+      if (!fix) throw new Error(locationIssueMessage() || 'GPS مطلوب — فعّل الموقع وانتظر حتى تثبت الإشارة قبل بدء يوم عمل.');
       const deviceId = await getDeviceId();
       const deviceName = await getDeviceName();
       if (!isCurrent()) return;
@@ -486,7 +486,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
         // the generic one.
         if (stopError) throw stopError;
         if (e instanceof Error && (e.message === BACKGROUND_START_FAILED || e.message.includes('أوقف الموقع من إعدادات الهاتف'))) throw e;
-        throw new Error('تم بدء الوردية، لكن تعذر تشغيل تتبع الموقع. تأكد من صلاحية الموقع ثم حاول مجددًا.');
+        throw new Error('تم بدء يوم عمل، لكن تعذر تشغيل تتبع الموقع. تأكد من صلاحية الموقع ثم حاول مجددًا.');
       }
       await refresh();
       // The shift just proved this phone can reach the server, so this is the moment to take the
@@ -509,7 +509,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     const local = user?.id ? await queuedVisitState(user.id) : { starts: [], finished: [] };
     const fresh = await myVisits().catch(() => null);
     if (local.starts.length || local.finished.length || fresh?.visits.some(visit => visit.status === 'open')) {
-      const message = 'فيه زيارة مفتوحة. سجّل نتيجتها من تبويب «الزيارات» الأول، وبعدها أنهِ الوردية.';
+      const message = 'فيه زيارة مفتوحة. سجّل نتيجتها من تبويب «الزيارات» الأول، وبعدها أنهِ يوم عمل.';
       setError(message);
       throw new Error(message);
     }

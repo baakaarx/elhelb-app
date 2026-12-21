@@ -351,7 +351,7 @@ function LiveBanner({ since, pending, trackingActive }: { since: number; pending
   return (
     <View style={styles.liveBar}>
       <View style={styles.liveDot} />
-      <Text style={styles.liveText}>{trackingActive ? 'تسجيل الموقع شغّال' : 'الوردية مفتوحة، استأنف تسجيل الموقع'} · {hhmmss(now - since)}</Text>
+      <Text style={styles.liveText}>{trackingActive ? 'تسجيل الموقع شغّال' : 'يوم عمل مفتوح، استأنف تسجيل الموقع'} · {hhmmss(now - since)}</Text>
       {pending > 0 ? <Text style={styles.livePending}>{pending} بالانتظار</Text> : null}
     </View>
   );

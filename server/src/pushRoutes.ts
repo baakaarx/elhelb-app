@@ -63,7 +63,7 @@ export function mountPushRoutes(app: Express, deps: PushDeps): void {
     const user = res.locals.user;
     const boundDevice = String(user.device_id || '').trim();
     if (!boundDevice) {
-      res.status(409).json({ error: 'ابدأ وردية من هذا الهاتف مرة واحدة قبل تفعيل إشعارات المراجعة.', code: 'DEVICE_NOT_BOUND' }); return;
+      res.status(409).json({ error: 'ابدأ يوم عمل من هذا الهاتف مرة واحدة قبل تفعيل إشعارات المراجعة.', code: 'DEVICE_NOT_BOUND' }); return;
     }
     if (parsed.data.deviceId !== boundDevice) {
       res.status(403).json({ error: 'رمز الإشعارات صادر من هاتف غير مرتبط بالحساب.', code: 'DEVICE_MISMATCH' }); return;
