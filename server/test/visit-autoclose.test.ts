@@ -328,7 +328,7 @@ test('the two flags travel as booleans, not as SQLite 0/1', async () => {
 test('a shift closed elsewhere does not strand an open visit', async () => {
   const rep = await makeRep('orphan');
   const shiftId = await openShift(rep.token, `device-${rep.id.slice(0, 6)}`);
-  const visitId = await checkIn(rep.token, 'مزرعة الوردية الضائعة');
+  const visitId = await checkIn(rep.token, 'مزرعة يوم عمل الضائعة');
 
   // The shift ends without the stop request ever arriving (the phone died): the cleanup rule
   // closes a shift that has been silent, and the visit that belonged to it must not survive it.

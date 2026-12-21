@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { E2E_ADMIN, E2E_API, E2E_DB_PATH, E2E_REP_PASSWORD } from './fixtures';
 
-test('زيارة متأخرة من وردية منتهية لا تمنع زيارة جديدة وتبقى نتيجتها قابلة للتسجيل', async ({ page, context }) => {
+test('زيارة متأخرة من يوم عمل منتهي لا تمنع زيارة جديدة وتبقى نتيجتها قابلة للتسجيل', async ({ page, context }) => {
   await context.grantPermissions(['geolocation'], { origin: E2E_API });
   await context.setGeolocation({ latitude: 31.2, longitude: 29.9, accuracy: 8 });
   const adminLogin = await page.request.post(`${E2E_API}/api/auth/login`, { data: E2E_ADMIN });

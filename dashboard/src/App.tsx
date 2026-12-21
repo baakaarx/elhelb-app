@@ -574,8 +574,8 @@ export default function App() {
             {alerts.length > 0 && <AlertsPanel alerts={alerts} staleMinutes={overview?.staleGpsMinutes ?? 10} visitStaleMinutes={visitStaleMinutes} onPick={openEngineer} />}
             {idleReports.length > 0 && <JustificationsPanel reports={idleReports} clock={clock} onPick={openEngineer} />}
             <div className="stats">
-              <Stat icon="signal" label="مهندسون بإشارة حديثة" value={formatNumber(freshSignalCount)} hint={`موقع خلال ${formatNumber(staleGpsMinutes)} دقيقة · من ${formatNumber(trackingNow)} وردية مفتوحة`} />
-              <Stat icon="team" label="ورديات مفتوحة" value={formatNumber(trackingNow)} hint="المهندسون الذين بدأوا الوردية" />
+              <Stat icon="signal" label="مهندسون بإشارة حديثة" value={formatNumber(freshSignalCount)} hint={`موقع خلال ${formatNumber(staleGpsMinutes)} دقيقة · من ${formatNumber(trackingNow)} يوم عمل مفتوح`} />
+              <Stat icon="team" label="أيام عمل مفتوحة" value={formatNumber(trackingNow)} hint="المهندسون الذين بدأوا يوم عمل" />
               <Stat icon="distance" label="إجمالي مسافة اليوم" value={`${formatNumber(totalKm / 1000)} كم`} hint="تقديري بعد استبعاد النقاط الضعيفة" />
               <Stat icon="reports" label="طلبيات مستنية" value={formatNumber(overview?.sentOrders ?? 0)} hint="بانتظار تسجيل فاتورة" />
             </div>
@@ -650,7 +650,7 @@ export default function App() {
                       {/* Measured from the trail, not from the phone's speed sensor: this is what
                           "كان واقف من الصبح" means when someone has to answer for it. */}
                       <div><dt>وقوف متواصل</dt><dd>{(selected.stationaryMinutes ?? 0) >= 5 ? `${formatNumber(selected.stationaryMinutes!)} دقيقة في نفس المنطقة` : '—'}</dd></div>
-                      <div><dt>بداية الوردية</dt><dd>{shiftText(selected, overview?.timezone, clock)}</dd></div>
+                      <div><dt>بداية يوم عمل</dt><dd>{shiftText(selected, overview?.timezone, clock)}</dd></div>
                       <div><dt>زيارات اليوم</dt><dd>{formatNumber(selected.visitsToday)}</dd></div>
                       <div><dt>زيارة مفتوحة</dt><dd>{selected.openVisit ? selected.openVisit.customerName : 'لا'}</dd></div>
                     </dl>
@@ -815,7 +815,7 @@ function impactText(impact: RepImpact): string {
     impact.reports ? `${formatNumber(impact.reports)} تقرير ميدان` : '',
     impact.dailyReports ? `${formatNumber(impact.dailyReports)} تقرير يومي` : '',
     impact.locations ? `${formatNumber(impact.locations)} نقطة موقع` : '',
-    impact.shifts ? `${formatNumber(impact.shifts)} وردية` : '',
+    impact.shifts ? `${formatNumber(impact.shifts)} يوم عمل` : '',
   ].filter(Boolean);
   // A collection receipt is money in the monthly register. It used to be counted as «تقرير»
   // and erased with the account; the server now refuses the deletion, and this line says why
@@ -823,7 +823,7 @@ function impactText(impact: RepImpact): string {
   const money = impact.collectionReceipts
     ? ` فيه ${formatNumber(impact.collectionReceipts)} إيصال تحصيل بقيمة ${formatNumber(impact.collectionAmount)} ج.م — ده فلوس في السجل المالي، والحذف هيتوقف عندها.`
     : '';
-  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه وردية مفتوحة هتتقفل.' : ''} الطلبيات ${formatNumber(impact.orders)} هتفضل محفوظة باسم المهندس${impact.pendingOrders ? `، منها ${formatNumber(impact.pendingOrders)} مستنية فاتورة` : ''}.${money}`;
+  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه يوم عمل مفتوح هيتقفل.' : ''} الطلبيات ${formatNumber(impact.orders)} هتفضل محفوظة باسم المهندس${impact.pendingOrders ? `، منها ${formatNumber(impact.pendingOrders)} مستنية فاتورة` : ''}.${money}`;
 }
 
 function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLength }: { reps: Rep[]; onChange: () => void | Promise<void>; timezone?: string; onAddWarehouseStaff: () => void; minimumPasswordLength: number | null }) {
@@ -1020,13 +1020,13 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
         </div>
         <div className="panel">
           <h3 className="panel-title">الناس اللي في الشغل حالاً ({formatNumber(inWork.length)} / {formatNumber(teamReps.filter(r => r.active).length)})</h3>
-          <p className="muted small">يظهر فقط المهندسين اللي فاتحين وردية أو متصلين الآن — مربوط بجهازهم.</p>
+          <p className="muted small">يظهر فقط المهندسين اللي فاتحين يوم عمل أو متصلين الآن — مربوط بجهازهم.</p>
           <SearchableList label="الفريق في الشغل" items={inWork} text={r=>[r.name,r.email,r.region,r.id]}>{rows=><ul className="rep-list">
-            {inWork.length === 0 && <li className="empty">مفيش حد في الشغل دلوقتي — أول ما يفتح وردية هيظهر هنا بعلامة خضراء.</li>}
+            {inWork.length === 0 && <li className="empty">مفيش حد في الشغل دلوقتي — أول ما يفتح يوم عمل هيظهر هنا بعلامة خضراء.</li>}
             {rows.map(rep => (
               <li key={rep.id} className="team-row">
                 <span className="dot" style={{ background: rep.color }} aria-hidden="true" />
-                <span className="grow"><strong>{rep.name}</strong><small dir="ltr">{rep.email}</small><small>{rep.tracking ? '● في وردية الآن' : '○ متصل'} · {rep.region || 'بدون منطقة'} · {formatNumber(rep.visitsToday)} زيارة اليوم · {rep.shiftStartedAt ? `بدأ ${timeText(rep.shiftStartedAt, timezone)}` : ''}</small>{(rep as any).deviceId ? <small className="mono" dir="ltr">📱 {(rep as any).deviceId.slice(0, 12)}…</small> : null}</span>
+                <span className="grow"><strong>{rep.name}</strong><small dir="ltr">{rep.email}</small><small>{rep.tracking ? '● في يوم عمل الآن' : '○ متصل'} · {rep.region || 'بدون منطقة'} · {formatNumber(rep.visitsToday)} زيارة اليوم · {rep.shiftStartedAt ? `بدأ ${timeText(rep.shiftStartedAt, timezone)}` : ''}</small>{(rep as any).deviceId ? <small className="mono" dir="ltr">📱 {(rep as any).deviceId.slice(0, 12)}…</small> : null}</span>
                 <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {regionButton(rep)}
                   {deviceButton(rep)}
@@ -1039,7 +1039,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
           </ul>}</SearchableList>
           {teamReps.filter(r => !inWork.includes(r) && (r as any).approvalStatus !== 'pending').length > 0 && (
             <>
-              <h4 className="muted small" style={{ marginTop: 12 }}>باقي الفريق (خارج الوردية)</h4>
+              <h4 className="muted small" style={{ marginTop: 12 }}>باقي الفريق (خارج يوم عمل)</h4>
               <SearchableList label="باقي الفريق" items={teamReps.filter(r => !inWork.includes(r) && (r as any).approvalStatus !== 'pending')} text={r=>[r.name,r.email,r.region,r.id]}>{rows=><ul className="rep-list muted">
                 {rows.map(rep => (
                   <li key={rep.id} className="team-row" style={{ opacity: rep.active ? 0.85 : 0.65 }}>
@@ -1066,7 +1066,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
               <h4 className="panel-title">كلمة مرور جديدة لـ {passwordFor.name}</h4>
               <p className="muted small">
                 اكتبها له بنفسك بأمان — مفيش استرجاع بالبريد. تغييرها يخرج كل أجهزته من الحساب فورًا،
-                فالوردية المفتوحة عليه تتقفل.
+                فيُغلق يوم عمل مفتوح عليه.
               </p>
               {passwordError && <p className="error" role="alert">{passwordError}</p>}
               <div className="filters">
@@ -1169,7 +1169,7 @@ function DeleteAccountPanel({ user, onDeleted }: { user: User; onDeleted: () => 
   const ready = !busy && email.trim().toLowerCase() === user.email.toLowerCase();
 
   async function remove() {
-    if (!window.confirm('حذف الحساب نهائيًا؟ سيُحذف حسابك وكل بياناتك (الموقع، الورديات، التقارير) ولا يمكن التراجع.')) return;
+    if (!window.confirm('حذف الحساب نهائيًا؟ سيُحذف حسابك وكل بياناتك (الموقع، أيام عمل، التقارير) ولا يمكن التراجع.')) return;
     setBusy(true); setError(null);
     try {
       await api('/api/me', { method: 'DELETE', body: JSON.stringify({ confirm: true, email: user.email }) });
@@ -1183,7 +1183,7 @@ function DeleteAccountPanel({ user, onDeleted }: { user: User; onDeleted: () => 
     <div className="panel">
       <h3 className="panel-title">حذف الحساب نهائيًا</h3>
       <p className="muted small">
-        حق الحذف متاح من داخل التطبيق نفسه (وللطلبات من المتاجر): يُحذف الحساب مع الموقع والورديات
+        حق الحذف متاح من داخل التطبيق نفسه (وللطلبات من المتاجر): يُحذف الحساب مع الموقع وأيام عمل
         والزيارات والتقارير فورًا، وتُلغى كل جلساته. اكتب بريد الحساب للتأكيد.
       </p>
       <div className="filters">
@@ -1269,7 +1269,7 @@ function Account({ user, overview, onDeleted }: { user: User; overview: Overview
                 : <span className="muted">مدة الاحتفاظ غير متاحة حاليًا.</span>}
             </li>
             <li>المسافات تقديرية لأغراض المتابعة، ولا تُستخدم كأساس وحيد للرواتب أو البدلات.</li>
-            <li>العمليات الحساسة تُسجل في سجل تدقيق بلا حذف تلقائي، وقد يتضمن إحداثيات بدء الوردية ومعرّف الجهاز وبيانات أخرى. راجع سياسة الخصوصية وإعدادات الحماية.</li>
+            <li>العمليات الحساسة تُسجل في سجل تدقيق بلا حذف تلقائي، وقد يتضمن إحداثيات بدء يوم عمل ومعرّف الجهاز وبيانات أخرى. راجع سياسة الخصوصية وإعدادات الحماية.</li>
           </ul>
           <p className="muted small">المنطقة الزمنية: {overview?.timezone ?? 'Africa/Cairo'} · إصدار الموافقة: 1.0</p>
           <p><a className="btn ghost sm" href="/privacy" target="_blank" rel="noreferrer">سياسة الخصوصية المنشورة (رابط عام)</a></p>

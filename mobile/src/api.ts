@@ -152,7 +152,7 @@ export const deleteMyAccount = (email: string) =>
   request<{ ok: true }>('/api/me', { method: 'DELETE', body: JSON.stringify({ confirm: true, email }) });
 
 /**
- * الطلبية بتتبعت من غير GPS ومن غير وردية: هي وعد بالكميات مش بحركة — والضغط نفسه معناه «ابعت»،
+ * الطلبية بتتبعت من غير GPS ومن غير يوم عمل: هي وعد بالكميات مش بحركة — والضغط نفسه معناه «ابعت»،
  * فالطابور هنا بيستقبل نفس الجسم لو الشبكة قطعت، والسيرفر بيقبل إعادة الإرسال من غير ما يضاعف.
  */
 export async function createOrder(order: OrderInput, expectedToken?: string) {
@@ -242,7 +242,7 @@ export async function startShift(consentVersion: string, location: { lat: number
 export async function stopShift(shiftId: string) {
   const result = await post<{ ok: true; shiftId: string }>('/api/shifts/stop', { shiftId });
   if (result?.ok !== true || result.shiftId !== shiftId)
-    throw new ApiError('تعذر التأكد من إنهاء الوردية المطلوبة. حدّث الشاشة وراجع حالة التتبع.', 503, 'SHIFT_CONFIRMATION_UNCERTAIN');
+    throw new ApiError('تعذر التأكد من إنهاء يوم عمل مطلوب. حدّث الشاشة وراجع حالة التتبع.', 503, 'SHIFT_CONFIRMATION_UNCERTAIN');
   return result;
 }
 /**

@@ -52,7 +52,7 @@ export function summarizeDay(store: Store, opts: { repId?: string; date?: string
 
   const suggestions: string[] = [];
   for (const r of results) {
-    if (r.shift && r.pointCount === 0) suggestions.push(`${r.name}: وردية مفتوحة بلا إشارة GPS — تحقق من الأذونات`);
+    if (r.shift && r.pointCount === 0) suggestions.push(`${r.name}: يوم عمل مفتوح بلا إشارة GPS — تحقق من الأذونات`);
     if (r.visitsTotal === 0 && r.shift) suggestions.push(`${r.name}: لا زيارات اليوم — متابعة هاتفية مقترحة`);
     if (!r.dailyReport && r.visitsTotal > 0) suggestions.push(`${r.name}: لديه زيارات بدون تقرير يومي — تذكير`);
   }

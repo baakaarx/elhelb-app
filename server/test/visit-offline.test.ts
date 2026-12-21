@@ -105,7 +105,7 @@ test('a replayed visit is refused outside the shift it claims', async () => {
   const shiftId = await openShiftSince(rep, HOUR);
   store.run('UPDATE shifts SET started_at=? WHERE id=?', Date.now() - 2 * HOUR, shiftId);
   // Two hours ago is before this shift started.
-  const res = await checkIn(rep.token, { id: randomUUID(), customerName: 'مزرعة قبل الوردية', location: { lat: 31.2, lng: 29.9, accuracy: 8 }, recordedAt: Date.now() - 3 * HOUR });
+  const res = await checkIn(rep.token, { id: randomUUID(), customerName: 'مزرعة قبل يوم عمل', location: { lat: 31.2, lng: 29.9, accuracy: 8 }, recordedAt: Date.now() - 3 * HOUR });
   assert.equal(res.status, 422, JSON.stringify(res.body));
   assert.equal(res.body.code, 'OFFLINE_VISIT_REJECTED');
 });
@@ -320,10 +320,10 @@ test('a late result for an auto-closed visit accepts seven days, but rejects one
 test('the longer window does not invent work after an automatically closed shift',async()=>{
  const rep=await makeRep('closed-shift-week'),shift=await openShiftSince(rep,6*24*HOUR),now=Date.now();
  const end=now-5*24*HOUR;store.run('UPDATE shifts SET ended_at=? WHERE id=?',end,shift);
- const outsideId=randomUUID(),outside=await checkIn(rep.token,{id:outsideId,customerName:'زيارة بعد إغلاق الوردية',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:end+HOUR});
- assert.equal(outside.status,422,JSON.stringify(outside.body));assert.equal(outside.body.code,'OFFLINE_VISIT_REJECTED');assert.match(outside.body.error,/وردية/);
+ const outsideId=randomUUID(),outside=await checkIn(rep.token,{id:outsideId,customerName:'زيارة بعد إغلاق يوم عمل',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:end+HOUR});
+ assert.equal(outside.status,422,JSON.stringify(outside.body));assert.equal(outside.body.code,'OFFLINE_VISIT_REJECTED');assert.match(outside.body.error,/يوم عمل/);
  assert.equal(store.get('SELECT id FROM visits WHERE id=?',outsideId),undefined);
- const insideId=randomUUID(),inside=await checkIn(rep.token,{id:insideId,customerName:'زيارة أثناء الوردية',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:end-HOUR});
+ const insideId=randomUUID(),inside=await checkIn(rep.token,{id:insideId,customerName:'زيارة أثناء يوم عمل',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:end-HOUR});
  assert.equal(inside.status,201,JSON.stringify(inside.body));assert.equal(inside.body.visit.checkedInAt,end-HOUR);
 });
 
@@ -355,14 +355,14 @@ test('a late start belonging to a closed shift is pending, not a ghost open visi
   store.run('UPDATE shifts SET ended_at=? WHERE id=?',now-24*HOUR,oldShift);
   if(freshAlreadyOpen)await openShiftSince(rep,0);
   const id=randomUUID(),inAt=now-2*24*HOUR;
-  const start=await checkIn(rep.token,{id,customerName:'زيارة في وردية منتهية',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:inAt});
+  const start=await checkIn(rep.token,{id,customerName:'زيارة في يوم عمل منتهي',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:inAt});
   assert.equal(start.status,201,JSON.stringify(start.body));
   assert.equal(start.body.visit.status,'closed','the ended shift cannot produce an ongoing visit');
   assert.equal(start.body.visit.autoClosed,true);assert.equal(start.body.visit.pendingResult,true);
   assert.equal(start.body.visit.checkedOutAt,null,'no claimed departure time without the result');assert.equal(start.body.visit.durationSeconds,null);
   assert.equal(store.get("SELECT id FROM visits WHERE user_id=? AND status='open'",rep.id),undefined);
   if(!freshAlreadyOpen)await openShiftSince(rep,0);
-  const liveId=randomUUID(),live=await checkIn(rep.token,{id:liveId,customerName:'زيارة الوردية الحالية',location:{lat:31.2,lng:29.9,accuracy:8}});
+  const liveId=randomUUID(),live=await checkIn(rep.token,{id:liveId,customerName:'زيارة يوم عمل حالي',location:{lat:31.2,lng:29.9,accuracy:8}});
   assert.equal(live.status,201,JSON.stringify(live.body));assert.equal(live.body.visit.status,'open');
   const body={outcome:'نتيجة الزيارة السابقة',notes:'',amount:null,location:null,recordedAt:inAt+3600000};
   const result=await visit(rep.token,id,body);assert.equal(result.status,200,JSON.stringify(result.body));
@@ -381,7 +381,7 @@ test('shift closure between validation and the write lock cannot leave a ghost v
   return original(work);
  }) as typeof store.transaction;
  try{
-  const r=await checkIn(rep.token,{id,customerName:'زيارة سباق الوردية',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:now-2*HOUR});
+  const r=await checkIn(rep.token,{id,customerName:'زيارة سباق يوم عمل',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:now-2*HOUR});
   assert.equal(r.status,201,JSON.stringify(r.body));assert.equal(r.body.visit.status,'closed');assert.equal(r.body.visit.pendingResult,true);
   assert.equal(r.body.visit.checkedOutAt,null);assert.equal(r.body.visit.durationSeconds,null);
  }finally{store.transaction=original;}

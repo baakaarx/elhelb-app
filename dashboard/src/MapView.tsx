@@ -208,7 +208,7 @@ export default function MapView({ reps, selectedId, route, live = false, syncedA
         }).addTo(group);
       }
       const marker = L.marker([lat, lng], { icon }).addTo(group);
-      const state = rep.tracking ? (rep.online ? 'في وردية · متصل' : 'في وردية · غير متصل') : 'خارج الوردية';
+      const state = rep.tracking ? (rep.online ? 'في يوم عمل · متصل' : 'في يوم عمل · غير متصل') : 'خارج يوم عمل';
       const accuracyText = typeof accuracy === 'number' ? `<br/>دقة الإشارة ±${Math.round(accuracy)} م` : '';
       marker.bindTooltip(
         `<b>${escapeHtml(rep.name)}</b><br/>${state}${rep.openVisit ? `<br/>زيارة مفتوحة: ${escapeHtml(rep.openVisit.customerName)}` : ''}${accuracyText}`,

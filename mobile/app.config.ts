@@ -56,8 +56,8 @@ const config: ExpoConfig = {
       // The app only stores data on the company's own server over HTTPS: no custom or
       // non-exempt encryption. Declaring it saves the export-compliance question per build.
       ITSAppUsesNonExemptEncryption: false,
-      NSLocationWhenInUseUsageDescription: 'نستخدم موقعك أثناء الوردية لتسجيل مسار الزيارات الميدانية.',
-      NSLocationAlwaysAndWhenInUseUsageDescription: 'نستمر في تسجيل الموقع أثناء الوردية فقط، حتى لو كان التطبيق في الخلفية، بموافقتك.',
+      NSLocationWhenInUseUsageDescription: 'نستخدم موقعك أثناء يوم عمل لتسجيل مسار الزيارات الميدانية.',
+      NSLocationAlwaysAndWhenInUseUsageDescription: 'نستمر في تسجيل الموقع أثناء يوم عمل فقط، حتى لو كان التطبيق في الخلفية، بموافقتك.',
       UIBackgroundModes: ['location'],
     },
   },
@@ -75,8 +75,8 @@ const config: ExpoConfig = {
   web: { bundler: 'metro', output: 'single', favicon: './assets/favicon.png' },
   plugins: [
     ['expo-location', {
-      locationAlwaysAndWhenInUsePermission: 'نستمر في تسجيل الموقع أثناء الوردية فقط، حتى لو كان التطبيق في الخلفية، بموافقتك.',
-      locationWhenInUsePermission: 'نستخدم موقعك أثناء الوردية لتسجيل مسار الزيارات الميدانية.',
+      locationAlwaysAndWhenInUsePermission: 'نستمر في تسجيل الموقع أثناء يوم عمل فقط، حتى لو كان التطبيق في الخلفية، بموافقتك.',
+      locationWhenInUsePermission: 'نستخدم موقعك أثناء يوم عمل لتسجيل مسار الزيارات الميدانية.',
       isAndroidBackgroundLocationEnabled: true,
       isAndroidForegroundServiceEnabled: true,
     }],

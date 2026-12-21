@@ -433,11 +433,11 @@ export function createApp(overrides: Partial<Config> = {}) {
     if (!parsed.success) { res.status(400).json({ error: 'بيانات رصد الموقع غير صالحة.' }); return; }
     const user = res.locals.user;
     const shift = store.get('SELECT id, device_id FROM shifts WHERE id=? AND user_id=? AND ended_at IS NULL', parsed.data.shiftId, user.id) as { id: string; device_id: string } | undefined;
-    if (!shift) { res.status(409).json({ error: 'الوردية غير مفتوحة لهذا الحساب.', code: 'SHIFT_NOT_OPEN' }); return; }
+    if (!shift) { res.status(409).json({ error: 'يوم عمل غير مفتوح لهذا الحساب.', code: 'SHIFT_NOT_OPEN' }); return; }
     const boundDevice = String(shift.device_id || user.device_id || '').trim();
-    if (!boundDevice) { res.status(409).json({ error: 'الوردية غير مرتبطة بجهاز موثّق.', code: 'DEVICE_NOT_BOUND' }); return; }
+    if (!boundDevice) { res.status(409).json({ error: 'يوم عمل غير مرتبط بجهاز موثّق.', code: 'DEVICE_NOT_BOUND' }); return; }
     if (parsed.data.deviceId !== boundDevice) {
-      res.status(403).json({ error: 'بلاغ الموقع صادر من هاتف غير مرتبط بالوردية.', code: 'DEVICE_MISMATCH' }); return;
+      res.status(403).json({ error: 'بلاغ الموقع صادر من هاتف غير مرتبط بيوم عمل.', code: 'DEVICE_MISMATCH' }); return;
     }
     const result = store.run('INSERT OR IGNORE INTO mock_location_events(id,user_id,shift_id,device_id,created_at) VALUES (?,?,?,?,?)',
       randomUUID(), user.id, shift.id, parsed.data.deviceId, Date.now());
@@ -521,7 +521,7 @@ export function createApp(overrides: Partial<Config> = {}) {
      * A finished shift used to make the card print «—» where the manager needs a time. The bare
      * dash reads as «مفيش بيانات وصلت», which is the opposite of what happened: the engineer
      * closed his day (or forgot to). The newest shift of the last day is reported with its state,
-     * so «انتهت الوردية ٢:١٠ م» and «مفيش وردية النهارده» stay two different sentences.
+     * so «انتهى يوم عمل ٢:١٠ م» and «مفيش يوم عمل النهارده» stay two different sentences.
      */
     const shift = openShift || store.get(
       'SELECT * FROM shifts WHERE user_id=? AND ended_at IS NOT NULL AND ended_at>=? ORDER BY ended_at DESC LIMIT 1',
@@ -1362,12 +1362,12 @@ export function createApp(overrides: Partial<Config> = {}) {
       const hasDevice = req.body && typeof req.body.deviceId === 'string' && req.body.deviceId.trim().length >= 3;
       if (!hasLocation || gpsIssue) {
         res.status(422).json({
-          error: hasLocation ? 'إشارة GPS غير صالحة أو دقتها أضعف من ١٢٠ مترًا. انتظر حتى تثبت الإشارة.' : 'GPS مطلوب — فعّل الموقع وامنح الإذن قبل بدء الوردية.',
+          error: hasLocation ? 'إشارة GPS غير صالحة أو دقتها أضعف من ١٢٠ مترًا. انتظر حتى تثبت الإشارة.' : 'GPS مطلوب — فعّل الموقع وامنح الإذن قبل بدء يوم عمل.',
           code: 'GPS_REQUIRED', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })),
         }); return;
       }
       if (!hasDevice) { res.status(422).json({ error: 'الجهاز غير موثّق — أرسل معرّف الهاتف.', code: 'DEVICE_REQUIRED', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return; }
-      res.status(400).json({ error: 'بيانات بدء الوردية غير صحيحة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return;
+      res.status(400).json({ error: 'بيانات بدء يوم عمل غير صحيحة.', issues: parsed.error.issues.map(x => ({ path: x.path, message: x.message })) }); return;
     }
     const deviceErr = bindDevice(res.locals.user, parsed.data.deviceId);
     if (deviceErr) { res.status(403).json({ error: deviceErr, code: 'DEVICE_MISMATCH' }); return; }
@@ -1464,7 +1464,7 @@ export function createApp(overrides: Partial<Config> = {}) {
     // Older clients sent no ID; retain their behavior until every phone is updated. New clients
     // name the shift they intend to stop so a delayed request cannot stop a subsequent shift.
     const parsed = z.object({ shiftId: z.uuid().optional() }).strict().safeParse(req.body ?? {});
-    if (!parsed.success) { res.status(400).json({ error: 'بيانات إنهاء الوردية غير صحيحة.' }); return; }
+    if (!parsed.success) { res.status(400).json({ error: 'بيانات إنهاء يوم عمل غير صحيحة.' }); return; }
     const shiftId = parsed.data.shiftId;
     const state: { result: 'stopped' | 'duplicate' | 'changed' | 'missing' } = { result: 'stopped' };
     store.transaction(() => {
@@ -1477,8 +1477,8 @@ export function createApp(overrides: Partial<Config> = {}) {
       }
       endShift(res.locals.user.id);
     });
-    if (state.result === 'missing') { res.status(404).json({ error: 'الوردية المطلوبة غير موجودة.' }); return; }
-    if (state.result === 'changed') { res.status(409).json({ error: 'الوردية اتغيرت؛ حدّث الشاشة وراجع الوردية الحالية قبل إيقافها.', code: 'SHIFT_CHANGED' }); return; }
+    if (state.result === 'missing') { res.status(404).json({ error: 'يوم عمل مطلوب غير موجود.' }); return; }
+    if (state.result === 'changed') { res.status(409).json({ error: 'يوم عمل اتغير؛ حدّث الشاشة وراجع يوم عمل حالي قبل إيقافها.', code: 'SHIFT_CHANGED' }); return; }
     if (state.result === 'stopped') broadcast();
     res.json(shiftId ? { ok: true, shiftId, duplicate: state.result === 'duplicate' } : { ok: true });
   });
@@ -2352,14 +2352,14 @@ export function createApp(overrides: Partial<Config> = {}) {
         res.locals.user.id, at, at);
       const reason = at > now + 60000 ? 'الوقت المرسل في المستقبل.'
         : at < now - OFFLINE_WINDOW_MS ? 'الزيارة أقدم من ٧ أيام، مش ممكن تتسجل بأثر رجعي.'
-        : !insideShift ? 'مفيش وردية مسجلة في الوقت ده.'
+        : !insideShift ? 'مفيش يوم عمل مسجل في الوقت ده.'
         : '';
       if (reason) { res.status(422).json({ error: `الزيارة المتأخرة مرفوضة: ${reason}`, code: 'OFFLINE_VISIT_REJECTED' }); return; }
       checkedInAt = at;
       offline = true;
     } else {
       const shift = store.get('SELECT id FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1', res.locals.user.id);
-      if (!shift) { res.status(409).json({ error: 'ابدأ الوردية أولًا قبل تسجيل الزيارة.' }); return; }
+      if (!shift) { res.status(409).json({ error: 'ابدأ يوم عمل أولًا قبل تسجيل الزيارة.' }); return; }
     }
     const open = store.get('SELECT id, checked_in_at AS checkedInAt FROM visits WHERE user_id=? AND status=?', res.locals.user.id, 'open');
     if (open && !offline) {
@@ -2411,7 +2411,7 @@ export function createApp(overrides: Partial<Config> = {}) {
       const shift = offline
         ? store.get('SELECT id,ended_at FROM shifts WHERE user_id=? AND started_at<=? AND (ended_at IS NULL OR ended_at>=?) ORDER BY started_at DESC,id DESC LIMIT 1', res.locals.user.id, checkedInAt, checkedInAt)
         : store.get('SELECT id,ended_at FROM shifts WHERE user_id=? AND ended_at IS NULL ORDER BY started_at DESC,id DESC LIMIT 1', res.locals.user.id);
-      if (!shift) throw Object.assign(new Error(offline ? 'الزيارة المتأخرة مرفوضة: مفيش وردية مسجلة في الوقت ده.' : 'ابدأ الوردية أولًا قبل تسجيل الزيارة.'), { statusCode: offline ? 422 : 409, code: offline ? 'OFFLINE_VISIT_REJECTED' : undefined, visitGate: true });
+      if (!shift) throw Object.assign(new Error(offline ? 'الزيارة المتأخرة مرفوضة: مفيش يوم عمل مسجل في الوقت ده.' : 'ابدأ يوم عمل أولًا قبل تسجيل الزيارة.'), { statusCode: offline ? 422 : 409, code: offline ? 'OFFLINE_VISIT_REJECTED' : undefined, visitGate: true });
       const lockedOpen = store.get("SELECT id FROM visits WHERE user_id=? AND status='open'", res.locals.user.id);
       if (lockedOpen && !offline) throw Object.assign(new Error('لديك زيارة مفتوحة. أنهِها قبل بدء زيارة جديدة.'), { statusCode: 409, openVisitId: lockedOpen.id, visitGate: true });
       const lockedCustomer = store.get('SELECT id,name,phone,governorate,district,village,active,rep_id AS repId,lat,lng FROM customers WHERE id=?', data.customerId);
@@ -3089,7 +3089,7 @@ export function createApp(overrides: Partial<Config> = {}) {
         alerts.push({
           id: `${rep.id}:battery`, level: 'warn', code: 'low_battery', repId: rep.id, repName: rep.name,
           title: `بطارية الموبايل ${Math.round(Number(lastFix.battery))}٪`,
-          detail: 'التليفون هيفصل والوردية لسه مفتوحة — اطلب الشحن أو ختم الوردية دلوقتي.',
+          detail: 'التليفون هيفصل ويوم عمل لسه مفتوح — اطلب الشحن أو ختم يوم عمل دلوقتي.',
           at: lastAt,
         });
       }
@@ -3108,10 +3108,10 @@ export function createApp(overrides: Partial<Config> = {}) {
         const talking = rep.last_seen && now - Number(rep.last_seen) <= PRESENT_FRESH_MS;
         alerts.push({
           id: `${rep.id}:nosignal`, level: 'warn', code: 'no_signal', repId: rep.id, repName: rep.name,
-          title: talking ? 'وردية بدون أي إشارة رغم اتصال التطبيق' : 'وردية بدون أي إشارة',
+          title: talking ? 'يوم عمل بدون أي إشارة رغم اتصال التطبيق' : 'يوم عمل بدون أي إشارة',
           detail: talking
-            ? 'بدأ الوردية ولم تُسجل أي نقطة موقع بعد، مع إن التليفون واصِل للسيرفر — صلاحية الموقع أو الـGPS هو المقطوع.'
-            : 'بدأ الوردية ولم تُسجل أي نقطة موقع بعد.',
+            ? 'بدأ يوم عمل ولم تُسجل أي نقطة موقع بعد، مع إن التليفون واصِل للسيرفر — صلاحية الموقع أو الـGPS هو المقطوع.'
+            : 'بدأ يوم عمل ولم تُسجل أي نقطة موقع بعد.',
           at: Number(shift.started_at),
         });
       }
@@ -3180,8 +3180,8 @@ export function createApp(overrides: Partial<Config> = {}) {
         if (!shift) {
           alerts.push({
             id: `${rep.id}:orphanvisit`, level: 'warn', code: 'open_visit_without_shift', repId: rep.id, repName: rep.name,
-            title: 'زيارة مفتوحة بعد انتهاء الوردية',
-            detail: `الوردية مغلقة وزيارة «${openVisit.customerName}» لسه مفتوحة — لازم تتقفل بحضور (check-out).`,
+            title: 'زيارة مفتوحة بعد انتهاء يوم عمل',
+            detail: `يوم عمل مغلق وزيارة «${openVisit.customerName}» لسه مفتوحة — لازم تتقفل بحضور (check-out).`,
             at: Number(openVisit.checkedInAt),
           });
         }

@@ -26,12 +26,12 @@ export const LOW_BATTERY_PERCENT = 10;
  */
 export function movementStatus(rep: Rep, now = Date.now(), staleMs = STALE_FIX_MS, timezone?: string): string {
   const fix = rep.location;
-  // A shift that was stopped is not a missing reading: name the minute it ended, so "انتهت"
+  // A shift that was stopped is not a missing reading: name the minute it ended, so "انتهى"
   // and "مفيش بيانات" cannot be confused on the same screen.
   if (!rep.tracking) {
     return rep.shiftState === 'ended' && rep.shiftEndedAt
-      ? `انتهت ورديته ${timeText(rep.shiftEndedAt, timezone)}`
-      : 'خارج الوردية';
+      ? `انتهى يوم عمله ${timeText(rep.shiftEndedAt, timezone)}`
+      : 'خارج يوم عمل';
   }
   if (!fix) return 'بانتظار أول موقع';
   const ageSeconds = Math.max(0, Math.round((now - fix.recordedAt) / 1000));
@@ -82,12 +82,12 @@ function lengthText(ms: number): string {
  */
 export function shiftText(rep: Rep, timezone?: string, now = Date.now()): string {
   // Only `none` is allowed to say there was no shift: a shift that ran before the 24-hour window
-  // still gets its start time, and inventing «مفيش وردية» over it would be the same lie as «—».
-  if (rep.shiftState === 'none' || (!rep.shiftState && !rep.shiftStartedAt)) return 'مفيش وردية في آخر ٢٤ ساعة';
-  if (!rep.shiftStartedAt) return rep.shiftState === 'ended' ? 'انتهت الوردية' : 'في وردية الآن';
+  // still gets its start time, and inventing «مفيش يوم عمل» over it would be the same lie as «—».
+  if (rep.shiftState === 'none' || (!rep.shiftState && !rep.shiftStartedAt)) return 'مفيش يوم عمل في آخر ٢٤ ساعة';
+  if (!rep.shiftStartedAt) return rep.shiftState === 'ended' ? 'انتهى يوم عمل' : 'في يوم عمل الآن';
   const started = timeText(rep.shiftStartedAt, timezone);
   if (rep.shiftState === 'ended' && rep.shiftEndedAt) {
-    return `انتهت ${timeText(rep.shiftEndedAt, timezone)} · مدتها ${lengthText(rep.shiftEndedAt - rep.shiftStartedAt)}`;
+    return `انتهى ${timeText(rep.shiftEndedAt, timezone)} · مدتها ${lengthText(rep.shiftEndedAt - rep.shiftStartedAt)}`;
   }
   return `جارية من ${started} · ${lengthText(now - rep.shiftStartedAt)}`;
 }

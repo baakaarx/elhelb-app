@@ -82,13 +82,13 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
 
         <Card tone="dark" style={styles.hero}>
           <Row style={{ justifyContent: 'space-between' }}>
-            <Pill label={shift ? (field.trackingActive ? 'الوردية شغالة' : 'الوردية مفتوحة · التتبع متوقف') : 'خارج الوردية'} tone={shift && field.trackingActive ? 'dark' : 'warn'} />
+            <Pill label={shift ? (field.trackingActive ? 'يوم عمل شغال' : 'يوم عمل مفتوح · التتبع متوقف') : 'خارج يوم عمل'} tone={shift && field.trackingActive ? 'dark' : 'warn'} />
             <Text style={styles.heroTimer}>{shift ? shiftElapsed : '—:—:—'}</Text>
           </Row>
           <Text style={styles.heroHint}>
             {shift
               ? `بدأت ${timeText(Number(shift.started_at), timeZone)} · ${field.trackingActive ? 'يتم تسجيل موقعك' : 'استأنف تسجيل الموقع'}`
-              : 'ابدأ الوردية ليبدأ تسجيل موقعك ويظهر مسارك للمدير.'}
+              : 'ابدأ يوم عمل ليبدأ تسجيل موقعك ويظهر مسارك للمدير.'}
           </Text>
           <View style={styles.heroStats}>
             <Stat tone="dark" label="كم اليوم" value={(Number(summary?.distanceMeters ?? 0) / 1000).toFixed(1)} />
@@ -97,9 +97,9 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
           </View>
           {shift && !field.trackingActive ? <Button label="استئناف تسجيل الموقع" onPress={() => setResumeOpen(true)} loading={field.busy} /> : null}
           {shift ? (
-            <Button label="إيقاف التتبع وإنهاء الوردية" variant="soft" onPress={async () => { await field.finishShift().catch(() => undefined); }} loading={field.busy} />
+            <Button label="إيقاف التتبع وإنهاء يوم عمل" variant="soft" onPress={async () => { await field.finishShift().catch(() => undefined); }} loading={field.busy} />
           ) : (
-            <Button label="بدء الوردية وتسجيل الموقع" onPress={() => setConsentOpen(true)} loading={field.busy} />
+            <Button label="بدء يوم عمل وتسجيل الموقع" onPress={() => setConsentOpen(true)} loading={field.busy} />
           )}
           {field.error ? <Text style={styles.error}>{field.error}</Text> : null}
         </Card>
@@ -233,22 +233,22 @@ function ConsentSheetShell({ visible, onClose, agreed, setAgreed, background, se
     <Sheet visible={visible} onClose={onClose} title={resume ? 'استئناف تسجيل الموقع' : 'قبل أن نبدأ تتبع الموقع'}>
       {resume ? (
         <>
-          <Body>الوردية مفتوحة لكن تسجيل الموقع متوقف — غالبًا لأن التطبيق أُغلق أو أوقف النظام التتبع في الخلفية.</Body>
-          <Body muted>بالضغط هنا يرجع التتبع على نفس الوردية بدون بدء وردية جديدة وبدون انتظار إشارة GPS.</Body>
+          <Body>يوم عمل مفتوح لكن تسجيل الموقع متوقف — غالبًا لأن التطبيق أُغلق أو أوقف النظام التتبع في الخلفية.</Body>
+          <Body muted>بالضغط هنا يرجع التتبع على نفس يوم عمل بدون بدء يوم عمل جديد وبدون انتظار إشارة GPS.</Body>
         </>
       ) : (
         <>
           <Body>
-            أثناء الوردية فقط، يسجّل التطبيق موقعك كل ثانية تقريبًا ويُرسله إلى لوحة متابعة الهلب.
+            أثناء يوم عمل فقط، يسجّل التطبيق موقعك كل ثانية تقريبًا ويُرسله إلى لوحة متابعة الهلب.
             تُستخدم بيانات الموقع لعرض خط سيرك للمدير، وتُحذف تلقائيًا بعد {retentionDays} يومًا.
           </Body>
           <Body muted>يمكنك إيقاف التتبع في أي لحظة من الزر الأحمر، ويُسجَّل كل بدء/إيقاف في سجل التدقيق.</Body>
         </>
       )}
       {Platform.OS === 'web' ? <Body muted>على المتصفح قد يتوقف تسجيل الموقع عند إغلاق الصفحة أو قفل الشاشة.</Body> : <Toggle checked={background} onChange={() => setBackground(!background)} label="السماح بالتسجيل في الخلفية (موصى به حتى لو الشاشة مقفولة)" />}
-      {resume ? null : <Toggle checked={agreed} onChange={() => setAgreed(!agreed)} label="أوافق على تسجيل موقعي طوال الوردية وأقر بأن هذا توقيعي على الموافقة." />}
+      {resume ? null : <Toggle checked={agreed} onChange={() => setAgreed(!agreed)} label="أوافق على تسجيل موقعي طوال يوم عمل وأقر بأن هذا توقيعي على الموافقة." />}
       {error ? <Text accessibilityRole="alert" style={{ color: colors.danger, textAlign: 'right', fontFamily: fonts.regular }}>{error}</Text> : null}
-      <Button label={resume ? 'استئناف التتبع' : 'موافق، ابدأ الوردية'} onPress={onStart} disabled={!agreed || busy} loading={busy} />
+      <Button label={resume ? 'استئناف التتبع' : 'موافق، ابدأ يوم عمل'} onPress={onStart} disabled={!agreed || busy} loading={busy} />
     </Sheet>
   );
 }

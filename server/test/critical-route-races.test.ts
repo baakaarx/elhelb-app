@@ -12,7 +12,7 @@ const adminId=String(store.get('SELECT id FROM users WHERE email=?','race-admin@
 async function otherAdmin(){const email=`${randomUUID()}@test.local`,password='Password12345!';const r=await client.post('/api/staff').set(admin).send({name:'مدير آخر',email,password,accessScope:'full'});assert.equal(r.status,201);return {id:r.body.user.id,email};}
 
 test('concurrent shift starts reuse one shift and one initial location',async()=>{
- const email=`${randomUUID()}@test.local`,password='Password12345!';const made=await client.post('/api/reps').set(admin).send({name:'مهندس وردية',email,password,region:'الإسكندرية'});assert.equal(made.status,201);
+ const email=`${randomUUID()}@test.local`,password='Password12345!';const made=await client.post('/api/reps').set(admin).send({name:'مهندس يوم عمل',email,password,region:'الإسكندرية'});assert.equal(made.status,201);
  const token=(await client.post('/api/auth/login').send({email,password})).body.token, id=made.body.user.id;
  const transaction=store.transaction.bind(store);store.transaction=fn=>{transaction(fn);transaction(fn);};
  let response;try{response=await client.post('/api/shifts/start').set({Authorization:`Bearer ${token}`}).send({consentVersion:'1.0',deviceId:'test-device-123',location:{lat:31.2,lng:29.9,accuracy:8}});}finally{store.transaction=transaction;}
@@ -77,7 +77,7 @@ test('stop and logout leave shift and session intact if shift audit fails',async
 
 test('a delayed stop for an old shift cannot stop a newer shift or close its visit', async () => {
  const email=`${randomUUID()}@test.local`, password='Password12345!';
- const made=await client.post('/api/reps').set(admin).send({name:'مهندس الوردية المتأخرة',email,password,region:'الإسكندرية'});
+ const made=await client.post('/api/reps').set(admin).send({name:'مهندس يوم عمل متأخرة',email,password,region:'الإسكندرية'});
  assert.equal(made.status,201);
  const token=(await client.post('/api/auth/login').send({email,password})).body.token, auth={Authorization:`Bearer ${token}`};
  const customer=await client.post('/api/customers').set(admin).send({name:`عميل ${randomUUID()}`,repId:made.body.user.id});
@@ -103,7 +103,7 @@ test('a delayed stop for an old shift cannot stop a newer shift or close its vis
 
 test('the stop shift identity is rechecked after acquiring the write lock', async () => {
  const email=`${randomUUID()}@test.local`, password='Password12345!';
- const made=await client.post('/api/reps').set(admin).send({name:'مهندس سباق الوردية',email,password,region:'الإسكندرية'});
+ const made=await client.post('/api/reps').set(admin).send({name:'مهندس سباق يوم عمل',email,password,region:'الإسكندرية'});
  const token=(await client.post('/api/auth/login').send({email,password})).body.token, auth={Authorization:`Bearer ${token}`};
  const body={consentVersion:'1.0',deviceId:'test-device-race',location:{lat:31.2,lng:29.9,accuracy:8}};
  const started=await client.post('/api/shifts/start').set(auth).send(body), oldId=started.body.shift.id;

@@ -29,7 +29,7 @@ export function fieldAlerts(store: Store, opts: { timezone: string; staleGpsMinu
     if (shift) {
       const shiftAgeMin = (now - Number(shift.started_at)) / 60000;
       if (!lastPoint) {
-        alerts.push({ repId, repName: String(rep.name), code: 'no_signal', level: 'warn', title: 'وردية بلا إشارة', detail: `وردية مفتوحة منذ ${Math.round(shiftAgeMin)} دقيقة بدون أي نقطة GPS` });
+        alerts.push({ repId, repName: String(rep.name), code: 'no_signal', level: 'warn', title: 'يوم عمل بلا إشارة', detail: `يوم عمل مفتوح منذ ${Math.round(shiftAgeMin)} دقيقة بدون أي نقطة GPS` });
       } else {
         const staleMin = (now - Number(lastPoint.recorded_at)) / 60000;
         if (staleMin > opts.staleGpsMinutes) {
@@ -37,7 +37,7 @@ export function fieldAlerts(store: Store, opts: { timezone: string; staleGpsMinu
         }
       }
       if (shiftVisits.length === 0 && shiftAgeMin > opts.idleReasonMinutes) {
-        alerts.push({ repId, repName: String(rep.name), code: 'no_visits', level: 'info', title: 'بلا زيارات', detail: `وردية ${Math.round(shiftAgeMin)} دقيقة بدون تسجيل زيارة` });
+        alerts.push({ repId, repName: String(rep.name), code: 'no_visits', level: 'info', title: 'بلا زيارات', detail: `يوم عمل ${Math.round(shiftAgeMin)} دقيقة بدون تسجيل زيارة` });
       }
       if (!dailyToday && shiftAgeMin > 240) {
         alerts.push({ repId, repName: String(rep.name), code: 'missing_daily_report', level: 'info', title: 'تقرير يومي ناقص', detail: `لم يرسل التقرير اليومي لـ ${today}` });

@@ -17,7 +17,7 @@ const DEFAULT_REP_COLOR = '#28745b';
  * price list, and the office names and adds its own rates.
  */
 export const DEFAULT_PRICE_TIERS = ['جملة', 'نصف جملة', 'تجزئة'];
-export const AUTO_CLOSED_OUTCOME = 'أُغلقت تلقائيًا: انتهت الوردية قبل تسجيل النتيجة';
+export const AUTO_CLOSED_OUTCOME = 'أُغلقت تلقائيًا: انتهى يوم عمل قبل تسجيل النتيجة';
 /**
  * The reserved owner of a deleted account's approved collections.
  *

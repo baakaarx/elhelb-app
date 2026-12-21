@@ -75,7 +75,7 @@ export default function VisitsScreen({ user, field }: { user: User; field: Field
 
         {!shift && (
           <Card tone="mint">
-            <Body>لازم تبدأ الوردية الأول عشان تقدر تسجّل زيارة — التسجيل مربوط بورديتك وموقعك.</Body>
+            <Body>لازم تبدأ يوم عمل الأول عشان تقدر تسجّل زيارة — التسجيل مربوط بيوم عملك وموقعك.</Body>
           </Card>
         )}
 
@@ -111,7 +111,7 @@ export default function VisitsScreen({ user, field }: { user: User; field: Field
             </Row>
           </Card>
         ) : (
-          <Button label={shift ? '+ تسجيل زيارة جديدة' : 'ابدأ الوردية من الرئيسية'} onPress={() => { if (shift) setCheckInOpen(true); }} disabled={!shift || field.queuedVisits.finished.length > 0} icon="◎" />
+          <Button label={shift ? '+ تسجيل زيارة جديدة' : 'ابدأ يوم عمل من الرئيسية'} onPress={() => { if (shift) setCheckInOpen(true); }} disabled={!shift || field.queuedVisits.finished.length > 0} icon="◎" />
         )}
 
         <Button label="قائمة الأصناف اللي بنبيعها" variant="soft" onPress={() => setCatalogueOpen(true)} icon="☷" />
