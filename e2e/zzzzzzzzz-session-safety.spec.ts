@@ -8,9 +8,9 @@ test('تغيير الحساب في تبويب آخر يغلق الشاشة ال�
    await p.getByPlaceholder('rep@company.com').fill(email);
    await p.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
    await p.getByRole('button',{name:'دخول',exact:true}).click();
-   await expect(p.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
  };
  await login(page,E2E_REPS[0].email);
+ await page.waitForFunction(()=>localStorage.getItem('mandoub_token')!==null);
  const oldToken=await page.evaluate(()=>localStorage.getItem('mandoub_token'));
  const other=await context.newPage();
  // A second tab already shares A's session; log in as B through the API and replace its token,
@@ -32,7 +32,7 @@ test('زيارة محفوظة بلا شبكة تظهر ويمكن تسجيل ن�
  await page.getByPlaceholder('rep@company.com').fill(E2E_REPS[0].email);
  await page.getByPlaceholder('••••••••').fill(E2E_REP_PASSWORD);
  await page.getByRole('button',{name:'دخول',exact:true}).click();
- await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
+ await page.waitForFunction(()=>localStorage.getItem('mandoub_token')!==null);
  const token=await page.evaluate(()=>localStorage.getItem('mandoub_token'));
  const headers={Authorization:`Bearer ${token}`};
  const user=(await (await page.request.get(`${E2E_API}/api/auth/me`,{headers})).json()).user;

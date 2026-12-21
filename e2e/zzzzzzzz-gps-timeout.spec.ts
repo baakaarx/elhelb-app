@@ -9,7 +9,7 @@ test('مهلة تأكيد الموقع تبقي النقطة وتعيد نفس �
  const rep=await page.request.post(`${E2E_API}/api/reps`,{headers:{Authorization:`Bearer ${admin}`},data:{name:'مهندس مهلة الموقع',email,password,region:'الإسكندرية'}});expect(rep.status()).toBe(201);const user=(await rep.json()).user;
  await page.setViewportSize({width:420,height:850});await page.goto(`${E2E_API}/app/`);
  await page.getByPlaceholder('rep@company.com').fill(email);await page.getByPlaceholder('••••••••').fill(password);await page.getByRole('button',{name:'دخول',exact:true}).click();
- await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
+ await page.waitForFunction(()=>localStorage.getItem('mandoub_token')!==null);
  const token=await page.evaluate(()=>localStorage.getItem('mandoub_token'));
  const started=await page.request.post(`${E2E_API}/api/shifts/start`,{headers:{Authorization:`Bearer ${token}`},data:{consentVersion:'1.0',deviceId:'gps-timeout-test',location:{lat:31.2,lng:29.9,accuracy:8}}});expect(started.status()).toBe(200);const shift=(await started.json()).shift;
  const id=randomUUID(),now=Date.now();

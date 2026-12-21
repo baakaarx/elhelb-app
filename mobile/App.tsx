@@ -8,7 +8,6 @@ import LoginScreen from './src/LoginScreen';
 import HomeScreen from './src/HomeScreen';
 import VisitsScreen from './src/VisitsScreen';
 import CustomersScreen from './src/CustomersScreen';
-import StockScreen from './src/StockScreen';
 import SettingsScreen from './src/SettingsScreen';
 import { UNCONFIGURED, me, logout, clearCurrentSession, onSessionExpiryUpdated, onSessionInvalidated } from './src/api';
 import { clearDeviceData, clearOfflineSession, getOfflineSession, getToken } from './src/storage';
@@ -23,13 +22,12 @@ import { initializePushHandling } from './src/push';
 import { colors, fonts, radius, space } from './src/theme';
 import type { User } from './src/types';
 
-type Tab = 'home' | 'visits' | 'customers' | 'stock' | 'settings';
+type Tab = 'home' | 'visits' | 'customers' | 'settings';
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'home', label: 'الرئيسية', icon: '◉' },
   { id: 'visits', label: 'الزيارات', icon: '☷' },
   { id: 'customers', label: 'عملائي', icon: '♙' },
-  // جنب «عملائي» بالظبط: المهندس بيراجع المتاح قبل ما يفتح الطلبية، مش بعد ما تترفض.
-  { id: 'stock', label: 'المخزن', icon: '▦' },
+  // جنب «عملائي» بالظبط: المهندس بيراجع قائمة عملائه قبل ما يفتح أي شاشة.
   { id: 'settings', label: 'حسابي', icon: '⚙' },
 ];
 
@@ -287,7 +285,6 @@ function Root() {
             )}
             {tab === 'visits' && <VisitsScreen user={user} field={field} />}
             {tab === 'customers' && <CustomersScreen field={field} />}
-            {tab === 'stock' && <StockScreen />}
             {tab === 'settings' && (
               <SettingsScreen
                 user={user}

@@ -36,7 +36,7 @@ test('a full-scope clerk who is not the owner sees no account controls that the 
 
   await page.goto('/');
   await submitLogin(page, email, password);
-  await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات (GPS)' })).toBeVisible();
 
   await page.getByRole('button', { name: 'حسابات المكتب', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'حسابات المكتب والمخازن' })).toBeVisible();
@@ -67,7 +67,7 @@ test('a full-scope clerk who is not the owner sees no account controls that the 
 test('the owner still gets the controls', async ({ page }) => {
   await page.goto('/');
   await submitLogin(page, E2E_ADMIN.email, E2E_ADMIN.password);
-  await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات (GPS)' })).toBeVisible();
 
   await page.getByRole('button', { name: 'حسابات المكتب', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'حساب جديد' })).toBeVisible();

@@ -1,16 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, TextInput } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, View, TextInput } from 'react-native';
 import { colors, fonts, radius, space } from './theme';
 import { Body, Button, Card, Empty, Heading, Pill, Row, SectionTitle, Sheet, Stat } from './ui';
 import { CheckInSheet, CheckOutSheet } from './VisitSheets';
-import OrderSheet from './OrderSheet';
-import CollectionSheet from './CollectionSheet';
 import { clockText, hhmmss, timeText } from './format';
 import { visitPurposeLabels, type User, type Visit } from './types';
 import type { FieldBundle } from './useField';
 import { captureOnce, locationIssueMessage } from './location';
 import { getDeviceId } from './device';
-import { orderInvoiceNotices, readOrderInvoiceNotice, reportIdle, type OrderInvoiceNotice } from './api';
+import { reportIdle } from './api';
 import { randomUUID } from './tracking';
 import { resolveIdleAttempt, type IdleAttempt } from './idleAttempt';
 
@@ -26,28 +24,8 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
   const [resumeOpen, setResumeOpen] = useState(false);
   const [checkInOpen, setCheckInOpen] = useState(false);
   const [checkOutVisit, setCheckOutVisit] = useState<Visit | null>(null);
-  const [orderOpen, setOrderOpen] = useState(false);
-  const [collectionOpen, setCollectionOpen] = useState(false);
-  const [orderMessage, setOrderMessage] = useState('');
-  const [orderVisit, setOrderVisit] = useState<Visit | null>(null);
-  const [invoiceNotices,setInvoiceNotices]=useState<OrderInvoiceNotice[]>([]);
-  const [noticeError,setNoticeError]=useState('');
-  const [noticeBusy,setNoticeBusy]=useState<string|null>(null);
-  const noticeSequence=useRef(0);
 
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
-  useEffect(()=>{
-    let alive=true;setInvoiceNotices([]);setNoticeError('');
-    const load=()=>{const id=++noticeSequence.current;void orderInvoiceNotices().then(result=>{if(alive&&id===noticeSequence.current){setInvoiceNotices(result.notices);setNoticeError('');}}).catch(()=>{if(alive&&id===noticeSequence.current)setNoticeError('تعذر تحديث تنبيهات الطلبيات؛ حاول عند رجوع الاتصال.');});};
-    load();const timer=setInterval(load,30000);const sub=AppState.addEventListener('change',state=>{if(state==='active')load();});
-    return()=>{alive=false;clearInterval(timer);sub.remove();};
-  },[user.id]);
-  async function dismissInvoiceNotice(orderId:string){
-    setNoticeBusy(orderId);++noticeSequence.current;
-    try{await readOrderInvoiceNotice(orderId);++noticeSequence.current;setInvoiceNotices(rows=>rows.filter(row=>row.orderId!==orderId));setNoticeError('');}
-    catch{setNoticeError('تعذر إخفاء التنبيه؛ حاول تاني عند رجوع الاتصال.');}
-    finally{setNoticeBusy(null);}
-  }
 
   const summary = field.summary;
   // Every label on this screen uses the installation's clock, exactly like the manager's copy
@@ -73,12 +51,6 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
           </View>
         </View>
 
-        {invoiceNotices.map(notice=><Card key={notice.orderId} tone="mint">
-          <Text style={styles.visitName}>اتسجلت فاتورة طلبية {notice.customerName}</Text>
-          <Body muted>المكتب أكّد الفاتورة. تقدر تراجع حالة الطلبية من طلبياتك السابقة.</Body>
-          <Button label="تمام، شفت التنبيه" variant="ghost" loading={noticeBusy===notice.orderId} onPress={()=>void dismissInvoiceNotice(notice.orderId)} />
-        </Card>)}
-        {noticeError ? <Text style={styles.error}>{noticeError}</Text> : null}
 
         <Card tone="dark" style={styles.hero}>
           <Row style={{ justifyContent: 'space-between' }}>
@@ -127,24 +99,13 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
             </Body>
             <Row style={{ gap: space.sm, marginTop: 4 }}>
               <Button style={{ flex: 1 }} label="إنهاء الزيارة" onPress={() => setCheckOutVisit(openVisit)} />
-              <Button style={{ flex: 1 }} label="طلبية للعميل" variant="ghost" onPress={() => { setOrderVisit(openVisit); setOrderOpen(true); }} />
             </Row>
           </Card>
         ) : null}
 
         <View style={styles.actions}>
           <ActionTile icon="◉" label="زيارة جديدة" hint="تسجيل حضور" onPress={() => { if (!shift) { setConsentOpen(true); return; } setCheckInOpen(true); }} />
-          <ActionTile icon="₪" label="تسجيل طلبية" hint="كميات على العميل" onPress={() => { setOrderVisit(null); setOrderOpen(true); }} />
-          {/* Cash in hand was invisible to the office until the paper reached it, and the engineer had
-              no record of what they were carrying. This tile files the claim; the money moves on the
-              customer's account only after the office approves it. */}
-          <ActionTile icon="↩" label="قبضت من عميل" hint="طلب تحصيل للمكتب" tone="todo" onPress={() => { setCollectionOpen(true); void field.loadCustomers(); }} />
         </View>
-
-        {orderMessage ? <Card tone="mint"><Row style={{ justifyContent: 'space-between' }}>
-          <Text style={{ flex: 1, color: colors.green900 }}>{orderMessage}</Text>
-          <Pressable onPress={() => setOrderMessage('')} accessibilityRole="button" accessibilityLabel="إخفاء رسالة الطلبية"><Text style={styles.link}>إخفاء</Text></Pressable>
-        </Row></Card> : null}
 
         <Card>
           <SectionTitle title="آخر الزيارات" action={<Pressable onPress={onOpenVisits}><Text style={styles.link}>الكل</Text></Pressable>} />
@@ -187,10 +148,6 @@ export default function HomeScreen({ user, field, onOpenVisits }: Props) {
         error={field.error}
       />
       <CheckInSheet visible={checkInOpen} onClose={() => setCheckInOpen(false)} field={field} />
-      <OrderSheet visible={orderOpen} onClose={() => setOrderOpen(false)} field={field} visit={orderVisit}
-        onSubmitted={result => setOrderMessage(result === 'queued' ? 'الطلبية محفوظة على الهاتف، ولم نتأكد من وصولها للمكتب بعد. راجع المزامنة ولا تكرر الطلبية.' : 'الطلبية وصلت للمكتب وبقت مستنية المراجعة.')} />
-      <CollectionSheet visible={collectionOpen} customers={field.customers}
-        onClose={() => setCollectionOpen(false)} />
       <CheckOutSheet visit={checkOutVisit} onClose={() => setCheckOutVisit(null)} field={field} />
     </>
   );

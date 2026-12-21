@@ -64,7 +64,7 @@ export function CustomerPicker({ field, selected, search, onSearch, onSelect }: 
         title={field.customersLoading ? 'جارٍ تحميل قائمتك…' : 'مفيش عملاء في قائمتك'}
         hint={field.customersLoading
           ? 'لو الشبكة ضعيفة، آخر قائمة اتحمّلت هتفضل محفوظة.'
-          : field.customersNotice || 'مدير المبيعات هو اللي بيضيف العملاء في قائمة الشركة وبيحدد مين يخدم كل عميل. اطلب منه يضيفك لهم، وبعدها ارجع هنا.'}
+          : field.customersNotice || 'مدير المكتب هو اللي بيضيف العملاء في قائمة الشركة وبيحدد مين يخدم كل عميل. اطلب منه يضيفك لهم، وبعدها ارجع هنا.'}
       />
     );
   }
@@ -73,7 +73,7 @@ export function CustomerPicker({ field, selected, search, onSearch, onSelect }: 
       {field.customersNotice ? <Text style={styles.notice}>{field.customersNotice}</Text> : null}
       <Field label="دوّر بالاسم أو التليفون" value={search} onChangeText={onSearch} placeholder="مثال: محمود أو 010" autoCapitalize="none" />
       {matches.length === 0 ? (
-        <Text style={styles.error}>مفيش عميل في قائمتك بالاسم ده. لو ده عميل جديد، لازم المكتب يضيفه الأول — الطلبية والزيارة ما يتسجلوش على اسم مكتوب بإيدك.</Text>
+        <Text style={styles.error}>مفيش عميل في قائمتك بالاسم ده. لو ده عميل جديد، لازم المكتب يضيفه الأول — الزيارة ما تتسجلش على اسم مكتوب بإيدك.</Text>
       ) : null}
       {shown.map(row => (
         <Pressable key={row.id} onPress={() => onSelect(row)} accessibilityRole="button" style={({ pressed }) => [styles.pickRow, pressed && styles.pickRowPressed]}>

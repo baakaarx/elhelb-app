@@ -9,7 +9,6 @@ test('تقرير محفوظ ينتظر المهلة ثم يعاد تأكيده �
  const rep=await page.request.post(`${E2E_API}/api/reps`,{headers:{Authorization:`Bearer ${admin}`},data:{name:'مهندس مهلة التقرير',email,password,region:'الإسكندرية'}});expect(rep.status()).toBe(201);const user=(await rep.json()).user;
  await page.setViewportSize({width:420,height:850});await page.goto(`${E2E_API}/app/`);
  await page.getByPlaceholder('rep@company.com').fill(email);await page.getByPlaceholder('••••••••').fill(password);await page.getByRole('button',{name:'دخول',exact:true}).click();
- await expect(page.getByRole('button',{name:'تسجيل طلبية'})).toBeVisible();
  const id=randomUUID(),now=Date.now();
  await page.evaluate(({id,now,userId})=>{
   const report={id,type:'note',title:'تجربة مهلة التقرير',body:'بيانات محفوظة',customer:'',amount:null,location:null};

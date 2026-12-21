@@ -13,30 +13,19 @@ import Reports from './Reports';
 import Performance from './Performance';
 import AgentPanel from './AgentPanel';
 import Monthly from './Monthly';
-import Customers from './Customers';
-import Sales from './Sales';
-import Collections from './Collections';
 import Warehouses from './Warehouses';
 import Staff from './Staff';
 import SearchableList from './SearchableList';
-import { orderChime } from './orderSound';
 import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, RouteResponse, User, Visit } from './types';
 import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
-import StockSettlements from './StockSettlements';
-import CustomerReturn from './CustomerReturn';
 
-type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'products' | 'team' | 'account' | 'agent' | 'warehouses' | 'stocktakes' | 'staff' | 'collections';
+type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'team' | 'account' | 'agent' | 'staff';
 const tabs: { id: Tab; label: string }[] = [
-  { id: 'live', label: 'مركز العمليات' },
-  { id: 'monthly', label: 'السجل الشهري' },
-  { id: 'performance', label: 'مؤشرات التأثير' },
-  { id: 'reports', label: 'الزيارات والطلبيات' },
-  { id: 'customers', label: 'العملاء' },
-  { id: 'products', label: 'المبيعات' },
-  { id: 'collections', label: 'تحصيل الميدان' },
-  { id: 'warehouses', label: 'المخازن' },
-  { id: 'stocktakes', label: 'الجرد والتسويات' },
+  { id: 'live', label: 'مركز العمليات (GPS)' },
+  { id: 'monthly', label: 'سجل الفريق' },
+  { id: 'performance', label: 'KPI' },
+  { id: 'reports', label: 'الزيارات والتقارير' },
   { id: 'staff', label: 'حسابات المكتب' },
   { id: 'team', label: 'فريق الميدان' },
   { id: 'agent', label: 'المساعد الذكي' },
@@ -50,7 +39,7 @@ export default function App() {
   const [idleReports, setIdleReports] = useState<IdleReport[]>([]);
   const [tab, setTab] = useState<Tab>('live');
   const pageHeader = useReveal<HTMLElement>();
-  const navigate = (next:Tab) => {if(next!=='products')setInvoiceOrderId(null);setTab(next);pageHeader.reveal();};
+  const navigate = (next:Tab) => {setTab(next);pageHeader.reveal();};
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectionJump, setSelectionJump] = useState(0);
   const [selectedIdleId, setSelectedIdleId] = useState<string | null>(null);
@@ -71,68 +60,12 @@ export default function App() {
    * submitted a daily report saw nothing until he switched tabs and came back.
    */
   const [reportsVersion, setReportsVersion] = useState(0);
-  /** Same idea for the orders queue: a send from the field must open the list, not wait for the tab to be re-entered. */
-  const [ordersVersion, setOrdersVersion] = useState(0);
-  const bumpOrders = useCallback(() => setOrdersVersion(value => value + 1), []);
   const bumpReports = useCallback(() => setReportsVersion(value => value + 1), []);
   const socketRef = useRef<Socket | null>(null);
   const liveRef = useRef(false);
-  const orderNoticeCursor = useRef<number | null>(null);
-  const audioRef = useRef<AudioContext | null>(null);
-  const soundOnRef = useRef(false);
-  const [soundOn, setSoundOn] = useState(false);
-  const [soundError, setSoundError] = useState('');
-  /** The one-shot gesture unlock, kept reachable so logout can drop it with the session. */
-  const soundUnlockCleanup = useRef<(() => void) | null>(null);
   /** Browser push: offered only where a browser can actually deliver it (secure context + SW). */
   const [webPush, setWebPush] = useState({ supported: false, configured: false, subscribed: false, publicKey: '' });
   const [webPushError, setWebPushError] = useState('');
-  const [orderNotice, setOrderNotice] = useState('');
-  const [openOrdersRequest, setOpenOrdersRequest] = useState(0);
-  const [invoiceOrderId, setInvoiceOrderId] = useState<string | null>(null);
-  const orderNoticeOrderId = useRef<string | null>(null);
-  const updateOrderNotice = useCallback((id: unknown, detail?: { id?: unknown; sold?: unknown; customerName?: unknown; repName?: unknown }, initial = false) => {
-    if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) return;
-    const before = orderNoticeCursor.current;
-    if (before === null) {
-      orderNoticeCursor.current = id;
-      if (initial || id === 0) return;
-    } else {
-      if (id <= before) return;
-      orderNoticeCursor.current = id;
-    }
-    if (detail?.sold === true) return;
-    orderNoticeOrderId.current = typeof detail?.id === 'string' ? detail.id : null;
-    const customer = typeof detail?.customerName === 'string' ? detail.customerName : '';
-    const rep = typeof detail?.repName === 'string' ? detail.repName : '';
-    setOrderNotice(customer ? `وصلت طلبية جديدة: ${customer}${rep ? ` · المهندس ${rep}` : ''}` : 'وصلت طلبية جديدة أثناء تحديث الاتصال.');
-    if (soundOnRef.current && audioRef.current) void orderChime(audioRef.current).catch(() => {
-      soundOnRef.current = false; setSoundOn(false); setSoundError('الصوت اتوقف في المتصفح. اضغط تفعيل الصوت مرة أخرى.');
-    });
-  }, []);
-  const enableOrderSound = useCallback(async () => {
-    // The choice is stored per account: two managers on one device must not inherit each
-    // other's setting, which is the same reason clearSession keeps resetting the in-memory flag.
-    const save = (value: 'true' | 'false') => {
-      if (!user) return;
-      try { localStorage.setItem(`mandoub.orderSound.${user.id}`, value); } catch { /* private mode: the toggle still works for this session */ }
-    };
-    if (soundOnRef.current) {
-      soundOnRef.current = false; setSoundOn(false); setSoundError(''); save('false'); return;
-    }
-    try {
-      const Audio = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!Audio) throw new Error('unsupported');
-      const context = audioRef.current ?? new Audio(); audioRef.current = context;
-      await orderChime(context);
-      soundOnRef.current = true; setSoundOn(true); setSoundError(''); save('true');
-    } catch {
-      // The browser refused right now — that is not the manager choosing «off», so the stored
-      // choice stays untouched and the next load tries again.
-      soundOnRef.current = false; setSoundOn(false); setSoundError('تعذر تشغيل الصوت. راجع صوت الجهاز وإعدادات المتصفح وحاول تاني.');
-    }
-  }, [user]);
-  useEffect(() => () => { if (audioRef.current) void audioRef.current.close(); }, []);
 
   /**
    * Browser push is discovered, not assumed: the status endpoint answers only when the server
@@ -217,56 +150,6 @@ export default function App() {
       setWebPushError('تعذر تفعيل إشعارات المتصفح — جرّب تاني أو راجع إعدادات المتصفح.');
     }
   }, [webPush]);
-  /**
-   * The order sound defaults to ON, and the manager's choice lives in localStorage under his
-   * own account key. The browser still refuses audio before the first gesture — a hard rule no
-   * setting can override — so a suspended context gets exactly one quiet unlock attempt on the
-   * first pointer or key press. A refusal never flips the stored choice: «the browser said no
-   * now» is not «the manager turned it off».
-   */
-  useEffect(() => {
-    if (!user) return;
-    let stored: string | null = null;
-    try { stored = localStorage.getItem(`mandoub.orderSound.${user.id}`); } catch { /* private mode */ }
-    const on = stored !== 'false'; // first time on this account: on
-    soundOnRef.current = on;
-    setSoundOn(on);
-    setSoundError('');
-    if (!on) return; // stays off across reloads and gestures, by the manager's own choice
-    const Audio = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Audio) return;
-    let context: AudioContext;
-    try {
-      context = audioRef.current ?? new Audio();
-      audioRef.current = context;
-    } catch {
-      // The browser will not give us an audio pipeline at all: same existing message, and the
-      // stored choice stays «on» so the next visit tries again.
-      soundOnRef.current = false; setSoundOn(false);
-      setSoundError('تعذر تشغيل الصوت. راجع صوت الجهاز وإعدادات المتصفح وحاول تاني.');
-      return;
-    }
-    if (context.state === 'running') return;
-    const unlock = () => {
-      window.removeEventListener('pointerdown', unlock, true);
-      window.removeEventListener('keydown', unlock, true);
-      soundUnlockCleanup.current = null;
-      void context.resume().catch(() => {
-        // Refused even with a gesture behind it: the existing message invites the re-enable
-        // that retries, and the stored choice is left alone either way.
-        if (!soundOnRef.current) return;
-        soundOnRef.current = false; setSoundOn(false);
-        setSoundError('الصوت اتوقف في المتصفح. اضغط تفعيل الصوت مرة أخرى.');
-      });
-    };
-    window.addEventListener('pointerdown', unlock, true);
-    window.addEventListener('keydown', unlock, true);
-    soundUnlockCleanup.current = () => {
-      window.removeEventListener('pointerdown', unlock, true);
-      window.removeEventListener('keydown', unlock, true);
-    };
-    return () => { soundUnlockCleanup.current?.(); soundUnlockCleanup.current = null; };
-  }, [user]);
   const clearSession = useCallback((preserveToken = false) => {
     if (preserveToken) unbindSession(); else clearBoundSession();
     liveRef.current = false;
@@ -283,9 +166,6 @@ export default function App() {
     setConnected(false);
     setSyncedAt(null);
     setError('');
-    orderNoticeCursor.current = null; orderNoticeOrderId.current = null; setOrderNotice(''); setOpenOrdersRequest(0); setInvoiceOrderId(null);
-    soundOnRef.current = false; setSoundOn(false); setSoundError('');
-    if (audioRef.current) { void audioRef.current.close(); audioRef.current = null; }
   }, []);
 
   useEffect(() => {
@@ -340,8 +220,6 @@ export default function App() {
         // the manager only saw the alert vanish — never why.
         api<{ reports: IdleReport[] }>('/api/idle-reports?limit=20').catch(() => ({ reports: [] })),
       ]);
-      updateOrderNotice(nextOverview.latestOrderNoticeId, {id:nextOverview.latestOrderNoticeOrderId,sold:nextOverview.latestOrderNoticeSold}, orderNoticeCursor.current === null);
-      if ((nextOverview.sentOrders ?? 0) === 0 || (nextOverview.latestOrderNoticeSold && nextOverview.latestOrderNoticeOrderId === orderNoticeOrderId.current)) { orderNoticeOrderId.current = null; setOrderNotice(''); }
       setOverview(nextOverview);
       setAlerts(nextAlerts.alerts.filter(alert => alert.code !== 'missing_daily_report' && alert.code !== 'stale_reviews'));
       setIdleReports(nextIdle.reports);
@@ -349,7 +227,7 @@ export default function App() {
       setError('');
       // With no live socket the poll is the only thing that can notice a new report, so the
       // reports screen follows it; when the socket is up its events do that job instead.
-      if (!liveRef.current) { bumpReports(); bumpOrders(); }
+      if (!liveRef.current) { bumpReports(); }
     } catch (e) {
       // api() removes an expired/invalid token on 401. Move back to login as well, rather than
       // leaving the manager-looking dashboard mounted with requests that can never succeed.
@@ -359,42 +237,39 @@ export default function App() {
       }
       setError(e instanceof Error ? e.message : 'تعذر تحديث البيانات.');
     }
-  }, [bumpReports, bumpOrders, clearSession, updateOrderNotice]);
+  }, [bumpReports, clearSession]);
 
   useEffect(() => {
     if (!user || user.role !== 'admin' || user.accessScope === 'warehouse') return;
     refresh();
     const socket = io('/', { auth: { token: getToken() }, transports: ['websocket', 'polling'], reconnectionDelayMax: 5000 });
     socketRef.current = socket;
-    socket.on('connect', () => { liveRef.current = true; setConnected(true); bumpOrders(); });
+    socket.on('connect', () => { liveRef.current = true; setConnected(true); });
     socket.on('disconnect', () => { liveRef.current = false; setConnected(false); });
     socket.on('connect_error', () => { liveRef.current = false; setConnected(false); });
-    socket.on('overview', (data: Overview) => { updateOrderNotice(data.latestOrderNoticeId, {id:data.latestOrderNoticeOrderId,sold:data.latestOrderNoticeSold}, orderNoticeCursor.current === null); if ((data.sentOrders ?? 0) === 0 || (data.latestOrderNoticeSold && data.latestOrderNoticeOrderId === orderNoticeOrderId.current)) { orderNoticeOrderId.current = null; setOrderNotice(''); } setOverview(data); setSyncedAt(Date.now()); });
-    // Each field event used to launch three HTTP requests immediately. A burst of visits and
-    // orders could exhaust the dashboard user's rate limit even though the engineers had
+    socket.on('overview', (data: Overview) => { setOverview(data); setSyncedAt(Date.now()); });
+    // Each field event used to launch three HTTP requests immediately. A burst of visits
+    // could exhaust the dashboard user's rate limit even though the engineers had
     // separate budgets. Batch invalidations over a short, bounded window; don't debounce by
     // resetting the timer, or a continuous stream could prevent the screen from refreshing.
     let eventTimer: ReturnType<typeof setTimeout> | null = null;
     let reportsDirty = false;
-    let ordersDirty = false;
-    const scheduleEventRefresh = (kind: 'report' | 'order') => {
-      if (kind === 'report') reportsDirty = true; else ordersDirty = true;
+    const scheduleEventRefresh = () => {
+      reportsDirty = true;
       if (eventTimer !== null) return;
       eventTimer = setTimeout(() => {
         eventTimer = null;
         if (reportsDirty) { reportsDirty = false; bumpReports(); }
-        if (ordersDirty) { ordersDirty = false; bumpOrders(); }
         void refresh();
       }, 1000);
     };
-    socket.on('report', () => scheduleEventRefresh('report'));
-    socket.on('daily-report', () => scheduleEventRefresh('report'));
-    socket.on('visit', () => scheduleEventRefresh('report'));
-    socket.on('order', (event: { id?: string; sold?: boolean; noticeId?: number; customerName?: string; repName?: string }) => { if (event?.sold && event.id && orderNoticeOrderId.current === event.id) { orderNoticeOrderId.current = null; setOrderNotice(''); } updateOrderNotice(event?.noticeId, event); scheduleEventRefresh('order'); });
+    socket.on('report', () => scheduleEventRefresh());
+    socket.on('daily-report', () => scheduleEventRefresh());
+    socket.on('visit', () => scheduleEventRefresh());
     return () => { if (eventTimer !== null) clearTimeout(eventTimer); liveRef.current = false; socket.close(); socketRef.current = null; };
     // `connected` is intentionally excluded: re-creating the socket on every connect event would
     // churn connections. The poll below has its own effect precisely so it can follow it.
-  }, [user, refresh, bumpReports, bumpOrders, updateOrderNotice]);
+  }, [user, refresh, bumpReports]);
 
   // The polling rate depends on the live socket, and the value read when the socket effect ran
   // was always the initial `false` — so a connected dashboard kept asking three endpoints every
@@ -529,10 +404,9 @@ export default function App() {
             <div className="nav-entry" key={item.id}>
             {/* Section captions are pinned to tab ids, not positions: inserting a tab used to move
                 «الفريق والإعدادات» above an unrelated item. */}
-            {['live', 'reports', 'staff'].includes(item.id) && <span className="nav-section">{item.id === 'live' ? 'المتابعة' : item.id === 'reports' ? 'إدارة العمل' : 'الفريق والإعدادات'}</span>}
+            {['live', 'staff'].includes(item.id) && <span className="nav-section">{item.id === 'live' ? 'المتابعة' : 'الفريق والإعدادات'}</span>}
             <button className={tab === item.id ? 'nav-item active' : 'nav-item'} aria-current={tab === item.id ? 'page' : undefined} onClick={() => navigate(item.id)}>
               <DashboardIcon name={item.id} /><span className="nav-label">{item.label}</span>
-              {item.id === 'reports' && overview && (overview.sentOrders ?? 0) > 0 && <em className="badge warn">{formatNumber(overview.sentOrders ?? 0)}</em>}
               {item.id === 'live' && warnCount > 0 && <em className="badge warn">{formatNumber(warnCount)}</em>}
             </button>
             </div>
@@ -551,7 +425,6 @@ export default function App() {
             <p className="muted small">{dateTimeText(clock, overview?.timezone)} · {user.name}</p>
           </div>
           <div className="topbar-actions">
-            <button className="btn ghost sm" type="button" onClick={() => void enableOrderSound()}>{soundOn ? 'إيقاف صوت الطلبيات' : 'تفعيل صوت الطلبيات'}</button>
             {webPush.supported && webPush.configured && (
               <button className="btn ghost sm" type="button" onClick={() => void toggleWebPush()}>
                 {webPush.subscribed ? 'إيقاف إشعارات المتصفح' : 'تفعيل إشعارات المتصفح'}
@@ -565,19 +438,16 @@ export default function App() {
         </header>
         {error && <p className="error banner" role="alert">{error}</p>}
         {overview?.cleanupFailed === true && <p className="error banner" role="alert">تعذر إكمال تنظيف السجلات القديمة؛ قد تبقى بيانات بعد مدة الاحتفاظ. اطلب من فريق التشغيل مراجعة سجل السيرفر ومساحة القرص. ستُعاد المحاولة تلقائيًا.</p>}
-        {soundError && <p className="error banner" role="alert">{soundError}</p>}
         {webPushError && <p className="error banner" role="alert">{webPushError}</p>}
-        {orderNotice && <div className="order-notice" role="status"><strong>{orderNotice}</strong><div className="confirm-pair"><button className="btn primary sm" onClick={() => { setOpenOrdersRequest(v => v + 1); navigate('reports'); setOrderNotice(''); }}>عرض الطلبيات</button><button className="btn ghost sm" onClick={() => setOrderNotice('')}>إغلاق التنبيه</button></div></div>}
         {tab === 'live' && (
           <section className="page live-page">
-            <div className="overview-heading"><div><span className="section-kicker">نظرة عامة</span><h2>متابعة العمل الميداني</h2><p className="muted">كل ما تحتاجه لمتابعة الفريق والطلبيات في مكان واحد.</p></div><span className="overview-status"><span className={connected ? 'status ok' : 'status'} />{connected ? 'متصل بالبث الحي' : 'وضع التحديث الدوري'}</span></div>
+            <div className="overview-heading"><div><span className="section-kicker">نظرة عامة</span><h2>متابعة العمل الميداني</h2><p className="muted">كل ما تحتاجه لمتابعة الفريق في مكان واحد.</p></div><span className="overview-status"><span className={connected ? 'status ok' : 'status'} />{connected ? 'متصل بالبث الحي' : 'وضع التحديث الدوري'}</span></div>
             {alerts.length > 0 && <AlertsPanel alerts={alerts} staleMinutes={overview?.staleGpsMinutes ?? 10} visitStaleMinutes={visitStaleMinutes} onPick={openEngineer} />}
             {idleReports.length > 0 && <JustificationsPanel reports={idleReports} clock={clock} onPick={openEngineer} />}
             <div className="stats">
               <Stat icon="signal" label="مهندسون بإشارة حديثة" value={formatNumber(freshSignalCount)} hint={`موقع خلال ${formatNumber(staleGpsMinutes)} دقيقة · من ${formatNumber(trackingNow)} يوم عمل مفتوح`} />
               <Stat icon="team" label="أيام عمل مفتوحة" value={formatNumber(trackingNow)} hint="المهندسون الذين بدأوا يوم عمل" />
               <Stat icon="distance" label="إجمالي مسافة اليوم" value={`${formatNumber(totalKm / 1000)} كم`} hint="تقديري بعد استبعاد النقاط الضعيفة" />
-              <Stat icon="reports" label="طلبيات مستنية" value={formatNumber(overview?.sentOrders ?? 0)} hint="بانتظار تسجيل فاتورة" />
             </div>
             <div className="live-grid">
               <div className="panel map-panel">
@@ -709,18 +579,10 @@ export default function App() {
         )}
         {tab === 'performance' && <Performance reps={reps} staleGpsMinutes={overview?.staleGpsMinutes ?? 10} timezone={overview?.timezone} />}
         {tab === 'monthly' && <Monthly reps={reps} timezone={overview?.timezone} />}
-        {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} onInvoice={id=>{setInvoiceOrderId(id);navigate('products');}} version={reportsVersion} ordersVersion={ordersVersion} openOrdersRequest={openOrdersRequest} sentOrders={overview?.sentOrders ?? 0} timezone={overview?.timezone} />}
-        {tab === 'customers' && <Customers timezone={overview?.timezone} />}
-        {tab === 'products' && (typeof globalThis.crypto?.randomUUID === 'function' ? <Sales timezone={overview?.timezone} userId={user.id} ordersVersion={ordersVersion} requestedOrderId={invoiceOrderId} onOrderRequestHandled={()=>setInvoiceOrderId(null)} /> : <section className="page"><h2>المبيعات</h2><p className="error" role="alert">المتصفح لا يوفر حماية معرّفات العمليات على هذا الرابط. افتح اللوحة على نفس جهاز السيرفر عبر localhost، أو استخدم رابط HTTPS آمنًا ومتصفحًا حديثًا.</p></section>)}
-        {tab === 'warehouses' && <Warehouses userId={user.id} />}
-        {tab === 'stocktakes' && <>
-          <CustomerReturn timezone={overview?.timezone} />
-          <StockSettlements timezone={overview?.timezone} />
-        </>}
-        {tab === 'collections' && <Collections timezone={overview?.timezone} />}
+        {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} version={reportsVersion} timezone={overview?.timezone} />}
         {tab === 'staff' && <Staff />}
   {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} minimumPasswordLength={passwordPolicy?.repMinimumLength ?? null} />}
-        {tab === 'agent' && <AgentPanel alerts={alerts} onNavigate={navigate} timezone={overview?.timezone} />}
+        {tab === 'agent' && <AgentPanel alerts={alerts} onNavigate={navigate} />}
         {tab === 'account' && <Account user={user} overview={overview} onDeleted={clearSession} />}
       </main>
     </div>
@@ -823,7 +685,7 @@ function impactText(impact: RepImpact): string {
   const money = impact.collectionReceipts
     ? ` فيه ${formatNumber(impact.collectionReceipts)} إيصال تحصيل بقيمة ${formatNumber(impact.collectionAmount)} ج.م — ده فلوس في السجل المالي، والحذف هيتوقف عندها.`
     : '';
-  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه يوم عمل مفتوح هيتقفل.' : ''} الطلبيات ${formatNumber(impact.orders)} هتفضل محفوظة باسم المهندس${impact.pendingOrders ? `، منها ${formatNumber(impact.pendingOrders)} مستنية فاتورة` : ''}.${money}`;
+  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه يوم عمل مفتوح هيتقفل.' : ''}.${money}`;
 }
 
 function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLength }: { reps: Rep[]; onChange: () => void | Promise<void>; timezone?: string; onAddWarehouseStaff: () => void; minimumPasswordLength: number | null }) {
@@ -925,7 +787,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
       setError('');
       setCreatedReps(current => current.filter(row => row.id !== rep.id));
       await onChange();
-      setCreatedRepMessage(`تم حذف حساب ${rep.name} وسجلاته الميدانية؛ الطلبيات باقية.`);
+      setCreatedRepMessage(`تم حذف حساب ${rep.name} وسجلاته الميدانية.`);
     } catch (e) { setError(e instanceof Error ? e.message : 'تعذر حذف الحساب.'); }
   }
   const deleteButton = (rep: Rep) => (
@@ -1253,7 +1115,7 @@ function Account({ user, overview, onDeleted }: { user: User; overview: Overview
           <dl className="account-dl">
             <div><dt>الاسم</dt><dd>{user.name}</dd></div>
             <div><dt>البريد</dt><dd dir="ltr">{user.email}</dd></div>
-            <div><dt>الدور</dt><dd>{user.role === 'admin' ? 'متابعة (مدير)' : 'مهندس مبيعات'}</dd></div>
+            <div><dt>الدور</dt><dd>{user.role === 'admin' ? 'متابعة (مدير)' : 'مهندس ميدان'}</dd></div>
             <div><dt>المنطقة</dt><dd>{user.region || '—'}</dd></div>
           </dl>
           <p className="muted small">تصدير المؤشرات متاح من صفحة «الأداء والمؤشرات» كملف Excel (.xlsx) يفتح مباشرة بالعربي.</p>
