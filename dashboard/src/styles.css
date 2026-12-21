@@ -724,9 +724,12 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: 0 0 auto; }
   .nav-item { width: auto; min-height: 39px; white-space: nowrap; }
   .sidebar-foot { display: none; }
   .content { padding: 18px 14px 32px; gap: 18px; }
-  .topbar { align-items: flex-start; padding-bottom: 15px; }
+  /* The actions row now holds four buttons including the browser-notification toggle; at these
+     widths it must be allowed its own line and a capped width, or flex-shrink:0 freezes it at
+     max-content and the page scrolls sideways. The internal wrap (set above) then does the rest. */
+  .topbar { align-items: flex-start; padding-bottom: 15px; flex-wrap: wrap; }
   .topbar h1 { font-size: 1.15rem; }
-  .topbar-actions { flex-shrink: 0; }
+  .topbar-actions { flex-shrink: 0; max-width: 100%; }
   .topbar-actions .btn { min-height: 38px; }
   .overview-heading { align-items: flex-start; }
   .overview-heading h2 { font-size: 1.1rem; }

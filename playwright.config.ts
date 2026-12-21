@@ -1,8 +1,31 @@
 import { defineConfig } from '@playwright/test';
+import { generateKeyPairSync } from 'node:crypto';
 import { resolve, dirname, basename } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { E2E_ADMIN, E2E_DB_PATH } from './e2e/fixtures';
+
+/*
+ * Real VAPID keys for the run, handed to the e2e server through the environment: the
+ * dashboard's browser-push button then takes its configured path exactly as in production.
+ * Minted with node's own P-256 because this config loads from the repository root and must
+ * not reach into a workspace package. The encodings are the Web Push ones — a 65-byte
+ * uncompressed point and the 32-byte scalar, both base64url without padding — which is what
+ * setVapidDetails validates before a single notification can go out.
+ * Generated per run, never written to the repository: a private key that only ever exists
+ * in this process has nothing to leak.
+ */
+const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const pubJwk = publicKey.export({ format: 'jwk' }) as { x: string; y: string };
+const privJwk = privateKey.export({ format: 'jwk' }) as { d: string };
+const vapid = {
+  publicKey: Buffer.concat([
+    Buffer.from([0x04]),
+    Buffer.from(pubJwk.x, 'base64url'),
+    Buffer.from(pubJwk.y, 'base64url'),
+  ]).toString('base64url'),
+  privateKey: privJwk.d,
+};
 
 // Only the runner's freshly allocated temporary directory may be used, not a user's DB_PATH.
 const dbPath = resolve(E2E_DB_PATH);
@@ -65,6 +88,7 @@ export default defineConfig({
       NODE_ENV: 'development', DB_PATH: dbPath, PORT: '3100',
       ADMIN_EMAIL: E2E_ADMIN.email, ADMIN_PASSWORD: E2E_ADMIN.password,
       MANDOOB_WEB_PORT: '5174', MANDOOB_API_TARGET: 'http://127.0.0.1:3100',
+      VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey,
     },
   },
 });

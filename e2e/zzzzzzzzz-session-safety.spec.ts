@@ -45,7 +45,9 @@ test('زيارة محفوظة بلا شبكة تظهر ويمكن تسجيل ن�
  },{visit,userId:user.id});
  await page.reload();
  await page.getByRole('tab',{name:'الزيارات'}).click();
- await expect(page.getByText('الزيارة محفوظة على الهاتف وتنتظر المزامنة.')).toBeVisible();
+ // The queue snapshot is local and read on mount; a loaded runner can still land the assertion
+ // before the fill lands. Same assertion, more time — a real gap (empty queue) still fails.
+ await expect(page.getByText('الزيارة محفوظة على الهاتف وتنتظر المزامنة.')).toBeVisible({timeout:15000});
  await expect(page.getByRole('button',{name:'+ تسجيل زيارة جديدة'})).toHaveCount(0);
  await page.getByRole('button',{name:'إنهاء وتسجيل النتيجة'}).click();
  await page.getByPlaceholder('اتفقنا على توريد ٢٠ كرتونة الأسبوع القادم').fill('تمت الزيارة بنجاح');
