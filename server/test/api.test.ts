@@ -1031,17 +1031,21 @@ test('a forged token does not buy a fresh rate-limit bucket', async () => {
   } finally { await isolated.close(); }
 });
 
-// ---- Distance filter: the rewrite must be bit-for-bit the same numbers ---------------------
+// ---- Distance filter: the optimised path must be bit-for-bit the same numbers --------------
 
 import { distanceMeters, haversine, type GeoPoint } from '../src/geo.js';
 import { bookCustomer } from './book.js';
 
-/** The original implementation, kept here as the reference the optimised one is checked against. */
+/** The straightforward implementation, kept here as the reference the optimised one is checked against. */
 function referenceDistance(points: GeoPoint[]): number {
   const usable = points.filter(p => p.accuracy === null || (p.accuracy > 0 && p.accuracy <= 100));
   if (usable.length < 2) return 0;
   const steps: Array<{ dLat: number; dLng: number; seconds: number }> = [];
   let total = 0;
+  let hasDirection = false;
+  let smoothDirLat = 0;
+  let smoothDirLng = 0;
+  let coherentRun = 0;
   const median = (values: number[]) => {
     const sorted = [...values].sort((a, b) => a - b);
     const middle = sorted.length >> 1;
@@ -1051,7 +1055,7 @@ function referenceDistance(points: GeoPoint[]): number {
     const previous = usable[index - 1];
     const current = usable[index];
     const seconds = (current.recordedAt - previous.recordedAt) / 1000;
-    if (seconds <= 0 || seconds > 600) { steps.length = 0; continue; }
+    if (seconds <= 0 || seconds > 600) { steps.length = 0; hasDirection = false; coherentRun = 0; continue; }
     steps.push({ dLat: current.lat - previous.lat, dLng: current.lng - previous.lng, seconds });
     if (steps.length > 5) steps.shift();
     const dLat = median(steps.map(step => step.dLat));
@@ -1060,9 +1064,20 @@ function referenceDistance(points: GeoPoint[]): number {
     if (stepSeconds <= 0) continue;
     const meters = haversine(current, { lat: current.lat + dLat, lng: current.lng + dLng });
     if (meters / stepSeconds > 55) continue;
+    const prevSmoothLat = smoothDirLat;
+    const prevSmoothLng = smoothDirLng;
+    smoothDirLat = smoothDirLat * 0.9 + dLat;
+    smoothDirLng = smoothDirLng * 0.9 + dLng;
     const accuracy = ((previous.accuracy ?? 0) + (current.accuracy ?? 0)) / 2;
-    if (meters < Math.max(10, accuracy)) continue;
-    total += meters;
+    if (meters >= Math.max(10, accuracy)) { total += meters; hasDirection = true; coherentRun = 0; continue; }
+    if (meters < 0.5) continue;
+    if (hasDirection && prevSmoothLat * dLat + prevSmoothLng * dLng > 0) {
+      coherentRun += 1;
+      if (coherentRun >= 16) total += meters;
+    } else {
+      coherentRun = 1;
+    }
+    hasDirection = true;
   }
   return total;
 }

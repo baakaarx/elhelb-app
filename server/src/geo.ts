@@ -15,11 +15,20 @@ export function haversine(a: Pick<GeoPoint, 'lat' | 'lng'>, b: Pick<GeoPoint, 'l
  * The naive sum of consecutive fixes failed in the field: a parked phone with ±20m GPS jitter
  * "drove" several kilometers, and one bad fix dragged the total with it. Here the *step*
  * between fixes is median-filtered over a small window, so symmetric GPS noise cancels out
- * while real movement (which repeats the same direction) survives. A step is only added when
- * it is bigger than the accuracy behind it and the implied speed is humanly possible.
+ * while real movement (which repeats the same direction) survives.
+ *
+ * Two tiers then decide what is added: a step bigger than the accuracy behind it is travel on
+ * its face (that is the sparse, vehicle-scale case), while the small steps a walking engineer
+ * produces every few seconds only count once they have walked in one direction for several
+ * steps in a row — a parked receiver's median steps change direction too often to reach that
+ * run, so jitter still adds nothing.
  */
 const STEP_WINDOW = 5;
 const MIN_STEP_METERS = 10;
+/** The smallest median step still worth counting as travel once it walks in one direction. */
+const SMALL_STEP_METERS = 0.5;
+/** Consecutive same-direction small steps before they count — a run this long is a walk, not noise. */
+const COHERENT_STEPS = 16;
 const MAX_HUMAN_SPEED_MPS = 55; // ~200 km/h, above any field visit
 const MAX_USABLE_ACCURACY_M = 100;
 
@@ -53,11 +62,15 @@ export function distanceMeters(points: GeoPoint[]): number {
   const stepScratch = new Array<number>(STEP_WINDOW).fill(0);
   let count = 0;
   let total = 0;
+  let hasDirection = false;
+  let smoothDirLat = 0;
+  let smoothDirLng = 0;
+  let coherentRun = 0;
   for (let index = 1; index < usable.length; index++) {
     const previous = usable[index - 1];
     const current = usable[index];
     const seconds = (current.recordedAt - previous.recordedAt) / 1000;
-    if (seconds <= 0 || seconds > 600) { count = 0; continue; }
+    if (seconds <= 0 || seconds > 600) { count = 0; hasDirection = false; coherentRun = 0; continue; }
     if (count === STEP_WINDOW) {
       // Drop the oldest of the five so the newest fits.
       for (let slot = 0; slot < STEP_WINDOW - 1; slot++) {
@@ -78,8 +91,27 @@ export function distanceMeters(points: GeoPoint[]): number {
     const meters = haversine(current, { lat: current.lat + dLat, lng: current.lng + dLng });
     if (meters / stepSeconds > MAX_HUMAN_SPEED_MPS) continue; // a bad fix, not a trip
     const accuracy = ((previous.accuracy ?? 0) + (current.accuracy ?? 0)) / 2;
-    if (meters < Math.max(MIN_STEP_METERS, accuracy)) continue; // jitter, not movement
-    total += meters;
+    // The heading a step is judged against is an exponential average of recent steps: a walker's
+    // average points down the road even when a single reading scatters, while a parked receiver's
+    // average wanders with the jitter and never holds a step in front of it for long.
+    const prevSmoothLat = smoothDirLat;
+    const prevSmoothLng = smoothDirLng;
+    smoothDirLat = smoothDirLat * 0.9 + dLat;
+    smoothDirLng = smoothDirLng * 0.9 + dLng;
+    if (meters >= Math.max(MIN_STEP_METERS, accuracy)) {
+      // Move larger than the uncertainty behind it: travel on its face.
+      total += meters;
+      hasDirection = true; coherentRun = 0;
+      continue;
+    }
+    if (meters < SMALL_STEP_METERS) continue; // rounding, not movement
+    if (hasDirection && prevSmoothLat * dLat + prevSmoothLng * dLng > 0) {
+      coherentRun += 1;
+      if (coherentRun >= COHERENT_STEPS) total += meters;
+    } else {
+      coherentRun = 1; // heading slipped: restart the run that proves this is a walk
+    }
+    hasDirection = true;
   }
   return total;
 }
