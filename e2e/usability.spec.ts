@@ -37,7 +37,7 @@ test('الأزرار والنماذج مناسبة للشاشات الصغيرة
   await page.setViewportSize({ width: 390, height: 844 });
   await signIn(page);
   for (const tab of ['سجل الفريق', 'KPI', 'حسابات المكتب', 'فريق الميدان', 'الزيارات والتقارير']) {
-    await page.getByRole('button', { name: tab, exact: true }).first().click();
+    await page.getByRole('button', { name: tab, exact: tab !== 'الزيارات والتقارير' }).first().click();
     await expect(page.locator('main')).toBeVisible();
     const dimensions = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
     expect(dimensions.scroll, `عرض الشاشة في ${tab}`).toBeLessThanOrEqual(dimensions.width + 1);
