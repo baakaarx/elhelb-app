@@ -13,6 +13,10 @@ on:
         # cleanly, opens, and can never reach a server. The step below refuses an empty value
         # with a message naming the input, which is a much better failure than a dead APK.
         default: ''
+      attach_to:
+        description: 'Release tag to attach the finished APK to as a downloadable asset (e.g. v1.2.0)'
+        required: false
+        default: ''
   push:
     tags: ['v*']
 
@@ -59,6 +63,10 @@ jobs:
     if: needs.address.outputs.url != ''
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    # contents: write is only for the optional attach step below — the build itself never writes
+    # to the repository.
+    permissions:
+      contents: write
     env:
       API_URL: ${{ needs.address.outputs.url }}
     steps:
@@ -101,3 +109,13 @@ jobs:
           name: elhelp-apk
           path: out/*.apk
           retention-days: 30
+
+      # A release asset is the one link a phone can actually download without a GitHub login
+      # and without the artifact's30-day clock. Opt-in per run, so a random dispatch never
+      # overwrites what a release ships.
+      - name: Attach the APK to the release
+        if: inputs.attach_to != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTACH_TO: ${{ inputs.attach_to }}
+        run: gh release upload "$ATTACH_TO" out/*.apk --clobber --repo "$GITHUB_REPOSITORY"
