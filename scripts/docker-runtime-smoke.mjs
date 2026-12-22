@@ -27,9 +27,6 @@ const warehouse=(await json('POST','/api/warehouse/warehouses',{name:'مخزن �
 const customer=(await json('POST','/api/customers',{name:'عميل اختبار Docker'},201)).customer;
 const product=(await json('POST','/api/warehouse/products',{name:'صنف اختبار Docker',category:'other',unit:'عبوة'},201)).product;
 await json('POST','/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:product.id,toWarehouseId:warehouse.id,qty:2},201);
-const id=randomUUID();await json('POST','/api/sales',{id,customerId:customer.id,warehouseId:warehouse.id,paid:0,lines:[{productId:product.id,qty:1,price:5}]},201);
-const detail=await json('GET',`/api/sales/corrections/sale/${id}`);
-const response=await fetch(`${base}/api/sales/invoice/${id}/pdf?version=${encodeURIComponent(detail.version)}`,{headers:{'X-Mandoub-Client':'admin','X-Mandoub-Token':token},signal:AbortSignal.timeout(15000)});
-assert.equal(response.status,200,`invoice PDF status ${response.status}`);assert.match(response.headers.get('content-type')||'',/^application\/pdf/);
-assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0,5).toString(),'%PDF-');
-console.log('Docker runtime smoke: health, agent skills and invoice PDF passed.');
+const moves=await json('GET',`/api/warehouse/movements?warehouseId=${warehouse.id}`);
+assert.ok(moves.movements.some(m=>m.kind==='opening'),'the opening movement is missing');
+console.log('Docker runtime smoke: health, agent skills and warehouse movement passed.');

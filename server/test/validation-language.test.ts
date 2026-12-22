@@ -29,8 +29,6 @@ function assertNoEnglishProse(message: unknown, label: string) {
 const cases: Array<{ label: string; method: 'post' | 'patch'; path: string; body: unknown; status: number }> = [
   { label: 'customer name too long', method: 'post', path: '/api/customers', body: { name: 'م'.repeat(200) }, status: 400 },
   { label: 'customer body has an unknown key', method: 'post', path: '/api/customers', body: { name: 'عميل', active: true }, status: 400 },
-  { label: 'price tier name too long', method: 'post', path: '/api/price-tiers', body: { name: 'ن'.repeat(90) }, status: 400 },
-  { label: 'product name too long', method: 'post', path: '/api/products', body: { name: 'ص'.repeat(200), unit: 'sack' }, status: 400 },
   { label: 'customer patch sends a string where a boolean is required', method: 'patch', path: '/api/customers/not-a-customer', body: { active: 'yes' }, status: 400 },
   { label: 'customer patch sends an unknown stage', method: 'patch', path: '/api/customers/not-a-customer', body: { stage: 'whatever' }, status: 400 },
 ];

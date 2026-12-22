@@ -21,9 +21,6 @@ instance.httpServer.listen(instance.config.port, instance.config.host, () => {
   // The manager address comes from ADMIN_EMAIL; never print the password.
   console.log(`Manager account: ${instance.config.adminEmail}`);
   // Printed at start so an operator can see the ceiling the server actually resolved — the value
-  // used to be read deep inside a module with nothing reporting it, and «I set the variable» was
-  // impossible to check without making a deposit.
-  console.log(`Advance allowance: ${instance.config.advanceAllowancePiasters} piastres (${instance.config.advanceAllowancePiasters / 100} EGP)`);
   // Said out loud at start: an operator who set the VAPID pair sees it take effect, and one who
   // did not sees exactly why the dashboard's subscribe button is missing instead of guessing.
   console.log(webPushConfigured()

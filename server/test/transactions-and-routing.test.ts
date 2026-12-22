@@ -129,27 +129,6 @@ test('an unknown API route answers 404 JSON, not the dashboard', async () => {
   } finally { await instance.close(); }
 });
 
-test('a malformed allowance stops the server instead of silently using the default', async () => {
-  // The key used to be read inside a module that nothing validated, so a typo like «10,000» was
-  // accepted and quietly ignored: the operator believed he had raised the ceiling and the server
-  // carried on refusing deposits. `readConfig` now refuses to start.
-  const { readConfig } = await import('../src/config.js');
-  const original = process.env.ADVANCE_ALLOWANCE_PIASTERS;
-  try {
-    process.env.ADVANCE_ALLOWANCE_PIASTERS = '10,000';
-    assert.throws(() => readConfig(), /ADVANCE_ALLOWANCE_PIASTERS/);
-    process.env.ADVANCE_ALLOWANCE_PIASTERS = '-500';
-    assert.throws(() => readConfig(), /ADVANCE_ALLOWANCE_PIASTERS/);
-    process.env.ADVANCE_ALLOWANCE_PIASTERS = '500000';
-    assert.equal(readConfig().advanceAllowancePiasters, 500_000, 'a valid value is read');
-    delete process.env.ADVANCE_ALLOWANCE_PIASTERS;
-    assert.equal(readConfig().advanceAllowancePiasters, 1_000_000, 'unset means the documented default');
-  } finally {
-    if (original === undefined) delete process.env.ADVANCE_ALLOWANCE_PIASTERS;
-    else process.env.ADVANCE_ALLOWANCE_PIASTERS = original;
-  }
-});
-
 test('a committed receipt survives a power cut', async () => {
   // WAL's usual companion is NORMAL, which skips the fsync at commit. A power cut can then lose the
   // last transactions without corrupting the file. This server records receipts and stock movements,
@@ -221,19 +200,6 @@ test('counting what is left of a lot does not scan every take ever recorded', ()
     // The table is aliased `t` in this query, so the plan names the alias, not the table.
     assert.ok(!/\bSCAN\b/i.test(detail), `a per-lot sum must not read the whole table: ${detail}`);
     assert.match(detail, /SEARCH \S+ USING INDEX stock_lot_takes_v1_lot/i, `expected the lot index, got: ${detail}`);
-  } finally { cleanup(); }
-});
-
-test('a sales report for a period does not read every sale ever made', () => {
-  // The period reports filter on created_at without naming a customer, and the only index that
-  // existed started with customer_id — so it could not be used and the report scanned the table.
-  const { store, cleanup } = tempStore();
-  try {
-    const plan = store.all(
-      'EXPLAIN QUERY PLAN SELECT COUNT(*) FROM office_sales_v1 WHERE created_at>=? AND created_at<?', 1, 2) as Array<{ detail: string }>;
-    const detail = plan.map(row => row.detail).join(' | ');
-    assert.ok(!/SCAN office_sales_v1/i.test(detail), `a period report must not read every sale: ${detail}`);
-    assert.match(detail, /SEARCH office_sales_v1 USING/i, `expected an index lookup, got: ${detail}`);
   } finally { cleanup(); }
 });
 

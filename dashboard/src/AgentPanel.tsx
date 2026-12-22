@@ -15,7 +15,7 @@ export default function AgentPanel({ alerts, onNavigate }: { alerts:ManagerAlert
   const priorityRequest=useRef(0);
   const loadPriorities=useCallback(async()=>{const request=++priorityRequest.current;setPriorities(null);setPriorityError('');setPriorityLoading(true);try{const result=await api<Priorities>('/api/work-priorities');if(request===priorityRequest.current)setPriorities(result);}catch(e){if(request===priorityRequest.current)setPriorityError(e instanceof ApiError && e.message?e.message:'حاول تاني.');}finally{if(request===priorityRequest.current)setPriorityLoading(false);}},[]);
   useEffect(()=>{void loadPriorities();return()=>{priorityRequest.current++;};},[loadPriorities]);
-  const fieldAlerts=alerts.filter(a=>a.code!=='orders_awaiting_pricing');
+  const fieldAlerts=alerts;
   return <section className="page agent-insights"><header className="page-head"><div><h2>المساعد الذكي</h2><p className="muted">أولويات الشغل المجمّعة من زيارات الفريق وتنبيهات الميدان؛ المساعد لا ينفّذ عمليات من نفسه.</p></div><button className="btn ghost sm" onClick={()=>{void loadPriorities();}} disabled={priorityLoading}>تحديث الأولويات</button></header>
     <details className="panel"><summary><strong>أولويات الشغل الحالية</strong></summary>{priorityError&&<p className="error" role="alert">تعذر تحميل الأولويات. {priorityError}</p>}{priorityLoading?<p className="muted">جارٍ تحميل الأولويات…</p>:priorities&&<>
       <h3>الميدان</h3><p>{formatNumber(priorities.openVisitCount)} زيارة مفتوحة · {formatNumber(fieldAlerts.length)} تنبيه ميداني حالي.</p>{fieldAlerts.length>0&&<ul>{fieldAlerts.slice(0,5).map(a=><li key={a.id}>{a.repName?`${a.repName}: `:''}{a.title}</li>)}</ul>}

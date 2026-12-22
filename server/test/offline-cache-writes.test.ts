@@ -25,19 +25,17 @@ class CountingStore implements KeyValue {
 }
 
 const customers = Array.from({ length: 300 }, (_, index) => ({ id: `c${index}`, name: `عميل رقم ${index}`, phone: '01000000000' }));
-const products = Array.from({ length: 200 }, (_, index) => ({ id: `p${index}`, name: `منتج رقم ${index}`, price: 1000 }));
 
 test('refreshing one section writes only that section', async () => {
   const store = new CountingStore();
   const userId = 'cache-user';
-  await writeCache(store, userId, { summary: null, visits: [], customers, products });
+  await writeCache(store, userId, { summary: null, visits: [], customers });
   assert.ok(store.writes.length > 0, 'the first write stores the cache');
 
   store.writes = [];
-  await writeCache(store, userId, { summary: null, visits: [{ id: 'v1' }], customers, products });
+  await writeCache(store, userId, { summary: null, visits: [{ id: 'v1' }], customers });
   /*
-   * «Only that section» is about the *lists*, which are the expensive values — the customer book and
-   * the catalogue. The save time is a small stamp that rides along with a write that happened anyway,
+   * «Only that section» is about the *lists*, which are the expensive values — the customer book. The save time is a small stamp that rides along with a write that happened anyway,
    * and the version marker is written once; neither carries list data, so neither counts here. What
    * must not appear is another section.
    */
@@ -48,16 +46,15 @@ test('refreshing one section writes only that section', async () => {
   const cache = await readCache(store, userId);
   assert.ok(cache, 'the cache is readable');
   assert.equal((cache!.customers as unknown[]).length, 300);
-  assert.equal((cache!.products as unknown[]).length, 200);
   assert.equal((cache!.visits as unknown[]).length, 1);
 });
 
 test('a refresh with no changes writes nothing at all', async () => {
   const store = new CountingStore();
   const userId = 'cache-user-2';
-  await writeCache(store, userId, { summary: null, visits: [], customers, products });
+  await writeCache(store, userId, { summary: null, visits: [], customers });
   store.writes = [];
-  await writeCache(store, userId, { summary: null, visits: [], customers, products });
+  await writeCache(store, userId, { summary: null, visits: [], customers });
   assert.deepEqual(store.writes, [], `an unchanged refresh wrote: ${store.writes.join(', ')}`);
 });
 
@@ -65,7 +62,7 @@ test('a section too large for one value is split, and reads back whole', async (
   const store = new CountingStore();
   const userId = 'cache-user-3';
   // Well past 1500 bytes: the split path is the exception, but it must still round-trip.
-  await writeCache(store, userId, { summary: null, visits: [], customers, products });
+  await writeCache(store, userId, { summary: null, visits: [], customers });
   const head = store.map.get(`${cachePrefix(userId)}_customers`)!;
   assert.ok(head.startsWith(SECTION_SPLIT_MARK), 'the customer book is stored as marked pieces');
   const cache = await readCache(store, userId);
@@ -75,7 +72,7 @@ test('a section too large for one value is split, and reads back whole', async (
 test('a half-written cache is read as absent, not as half-true', async () => {
   const store = new CountingStore();
   const userId = 'cache-user-4';
-  await writeCache(store, userId, { summary: null, visits: [], customers, products });
+  await writeCache(store, userId, { summary: null, visits: [], customers });
   // The version marker is written last and removed first: without it nothing is trusted.
   store.map.delete(`${cachePrefix(userId)}_version`);
   assert.equal(await readCache(store, userId), null);

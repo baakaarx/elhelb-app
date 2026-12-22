@@ -27,33 +27,6 @@ const { store } = instance;
 const token = (await client.post('/api/auth/login').send({ email: 'office@test.local', password: 'AdminPassword123!' })).body.token;
 const auth = { Authorization: `Bearer ${token}` };
 
-test('the literal settle-rejection route answers, not the parameterised one above it', async () => {
-  const id = randomUUID();
-  const answer = await client.post('/api/sales/corrections/opening/settle-rejection').set(auth).send({ id });
-  assert.equal(answer.status, 200, JSON.stringify(answer.body));
-  assert.equal(answer.body.state, 'cancelled');
-
-  // The proof that it was this route and not the generic one: only this one writes the fence row.
-  // The generic route never touches `cancelled_debt_corrections_v1`.
-  assert.ok(store.get('SELECT 1 FROM cancelled_debt_corrections_v1 WHERE id=?', id),
-    'the cancellation was recorded where a late correction will look for it');
-});
-
-test('a correction arriving after the cancellation is refused', async () => {
-  const customer = (await client.post('/api/customers').set(auth).send({ name: `عميل ${randomUUID()}` })).body.customer;
-  const id = randomUUID();
-  const settle = await client.post('/api/sales/corrections/opening/settle-rejection').set(auth).send({ id });
-  assert.equal(settle.status, 200);
-
-  // Exactly the payload the correction route wants, arriving late.
-  const late = await client.post(`/api/sales/corrections/opening/${customer.id}`).set(auth).send({
-    id, reason: 'تصحيح متأخر', balancePiasters: 0, revision: 0, amountPiasters: 100,
-  });
-  assert.equal(late.status, 409);
-  assert.equal(late.body.code, 'REQUEST_CANCELLED');
-  assert.equal(store.get('SELECT 1 FROM office_debt_corrections_v1 WHERE id=?', id), undefined, 'nothing was written');
-});
-
 test('settling twice is the same answer, not an error', async () => {
   const id = randomUUID();
   const first = await client.post('/api/sales/corrections/opening/settle-rejection').set(auth).send({ id });

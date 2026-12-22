@@ -3,11 +3,10 @@ import { Platform } from 'react-native';
 import { getToken, setToken, clearTokenIfMatches, getOfflineSession, saveOfflineSession, updateOfflineSessionExpiry, updateOfflineSessionUser } from './storage';
 import { isOfflineSessionExpired } from './offlineSessionPolicy';
 import { getBootInfo } from '../modules/offline-boot-identity';
-import { isConfirmedOrderResponse } from './orderDelivery';
 import { confirmedCheckIn, confirmedCheckOut, confirmedDailyReport, confirmedIdleReport, confirmedReport } from './actionConfirmation';
 import { networkMessage } from './networkMessage';
 import { readWithDeadline } from './readDeadline';
-import type { Customer, DailyReportInput, GeoPoint, OrderInput, OrderView, Product, ReportInput, RepSummary, RouteResponse, Shift, ShiftResponse, User, Visit, VisitInput } from './types';
+import type { Customer, DailyReportInput, GeoPoint, ReportInput, RepSummary, RouteResponse, Shift, ShiftResponse, User, Visit, VisitInput } from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -150,23 +149,6 @@ export const changeMyPassword = (currentPassword: string, newPassword: string) =
 
 export const deleteMyAccount = (email: string) =>
   request<{ ok: true }>('/api/me', { method: 'DELETE', body: JSON.stringify({ confirm: true, email }) });
-
-/**
- * الطلبية بتتبعت من غير GPS ومن غير يوم عمل: هي وعد بالكميات مش بحركة — والضغط نفسه معناه «ابعت»،
- * فالطابور هنا بيستقبل نفس الجسم لو الشبكة قطعت، والسيرفر بيقبل إعادة الإرسال من غير ما يضاعف.
- */
-export async function createOrder(order: OrderInput, expectedToken?: string) {
-  // The caller saves this exact order and ID before reaching this opt-in timeout.
-  const result = await request<{ order: OrderView; duplicate: boolean }>('/api/orders', { method: 'POST', body: JSON.stringify(order) }, expectedToken, { safeWriteDeadline: true });
-  if (!isConfirmedOrderResponse(order, result)) {
-    throw new ApiError('تعذر التأكد من بيانات الطلبية عند المكتب. راجع المكتب قبل إعادة إرسالها.', 503, 'ORDER_CONFIRMATION_UNCERTAIN');
-  }
-  return result;
-}
-export const myOrders = () => get<{ orders: OrderView[] }>('/api/orders?limit=50');
-export type OrderInvoiceNotice = { orderId: string; customerName: string; createdAt: number };
-export const orderInvoiceNotices = () => get<{ notices: OrderInvoiceNotice[] }>('/api/me/order-invoice-notices');
-export const readOrderInvoiceNotice = (orderId:string) => post<{ok:true}>(`/api/me/order-invoice-notices/${encodeURIComponent(orderId)}/read`, {});
 
 export async function login(email: string, password: string) {
   const res = await post<{ token: string; expiresAt: number; user: User }>('/api/auth/login', { email: email.trim().toLowerCase(), password });
@@ -333,35 +315,6 @@ export async function myCustomers(): Promise<{ customers: Customer[] }> {
   }
   throw new Error('تعذر تحميل العملاء كاملة.');
 }
-/**
- * قائمة الأصناف — للقراءة في الميدان.
- *
- * No prices arrive on a phone session, and that is the whole design: «بقدّم إيه» question is answered
- * here, «بكام» is answered by the office. Cached the way the customer book is, because the question gets
- * asked in a farm with two bars of signal.
- */
-export async function myProducts(): Promise<{ products: Product[] }> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const products: Product[] = [];
-      let revision: string | undefined;
-      for (let offset = 0; offset <= 1_000_000; offset += 300) {
-        const query = offset ? `?offset=${offset}${revision === undefined ? '' : `&revision=${encodeURIComponent(revision)}`}` : '';
-        const page = await get<{ products: Product[]; hasMore?: boolean; revision?: string }>(`/api/products${query}`);
-        if (!Array.isArray(page?.products)) throw new Error('تعذر قراءة قائمة الأصناف كاملة.');
-        if (!offset) revision = page.revision;
-        products.push(...page.products);
-        if (page.hasMore === undefined && page.products.length === 300) throw new Error('تعذر التأكد من اكتمال الأصناف؛ حدّث السيرفر.');
-        if (!page.hasMore) return { products };
-        if (!page.products.length) throw new Error('تعذر إكمال تحميل الأصناف.');
-      }
-      throw new Error('قائمة الأصناف أكبر من الحد المتاح للتحميل.');
-    } catch (error) {
-      if (!(error instanceof ApiError) || error.code !== 'PRODUCTS_CHANGED' || attempt === 2) throw error;
-    }
-  }
-  throw new Error('تعذر تحميل الأصناف كاملة.');
-}
 export const myRoute = (userId: string, date?: string) => get<RouteResponse>(`/api/reps/${userId}/route${date ? `?date=${date}` : ''}`);
 /**
  * `recordedAt` is the instant the visit was recorded; replay sends it after a saved attempt.
@@ -393,18 +346,6 @@ export type FieldCollection = {
   reason?: string;
   receiptId?: string | null; createdAt: number; hasImage?: boolean;
 };
-
-/**
- * بيسجّل اللي المهندس قبضه، من غير ما يلمس حساب العميل. المكتب بس هو اللي بيأكّد،
- * والتأكيد هو اللي بيسجل الدفعة. الطلب المعلّق ما بيغيّرش أي رصيد.
- */
-export const createFieldCollection = (input: { id: string; customerId: string; amount: number; note?: string; receiptImage?: string | null }) =>
-  post<{ ok: true; duplicate: boolean; requestId: string; collection: FieldCollection }>('/api/field-collections', input);
-
-export const myFieldCollections = () => get<{ collections: FieldCollection[] }>('/api/field-collections/mine');
-
-export const cancelFieldCollection = (id: string) =>
-  request<{ ok: true; state: string; requestId: string }>(`/api/field-collections/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
 /**
  * العميل الجديد اللي المهندس بيجيبه: بيتسجّل في السيرفر باسمه هو — الإسناد ذاتي، ونوع السعر

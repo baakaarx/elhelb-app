@@ -1,18 +1,16 @@
 import type { CheckOutBody } from './api';
 import type { Outbox } from './queue';
 import type { ReplayBackoff } from './replayBackoff';
-import type { DailyReportInput, OrderInput, OutboxItem, ReportInput, VisitInput } from './types';
+import type { DailyReportInput, OutboxItem, ReportInput, VisitInput } from './types';
 
 type QueuedCheckIn = VisitInput & { recordedAt: number };
 type QueuedCheckOut = { id: string; visitId: string; body: CheckOutBody & { recordedAt: number } };
-type QueuedOrder = OrderInput & { recordedAt: number };
 
 export interface OutboxSenders {
   checkIn(visit: QueuedCheckIn): Promise<unknown>;
   checkOut(visitId: string, body: QueuedCheckOut['body']): Promise<unknown>;
   report(report: ReportInput): Promise<unknown>;
   dailyReport(report: DailyReportInput): Promise<unknown>;
-  createOrder(order: QueuedOrder): Promise<unknown>;
 }
 
 export interface OutboxReplayResult { sent: number; notice?: string }
@@ -77,33 +75,6 @@ export async function replayOutboxActions(
       // A pending check-in must stay ahead of its dependent result.
       if (unknownCheckIn || checkInsToRetry.has(checkout.visitId)) continue;
     }
-    if (item.kind === 'order') {
-      const order = payload as QueuedOrder;
-      /*
-       * An order linked to an offline visit waits for that visit to reach the server — but only
-       * while the visit can still arrive.
-       *
-       * A check-in the server refused permanently (4xx — the customer was moved to another engineer,
-       * the shift was closed on the office's side) will never be accepted, so its id never leaves
-       * `checkInsToRetry`. The order behind it was then blocked on every pass, forever: the sale was
-       * stuck on a phone with nothing on screen saying so. An order is the document that carries
-       * money; it has to reach the office even when the visit it was recorded under cannot.
-       *
-       * So the link is dropped and the order is sent without it. `visitId` only tells the office
-       * which stop the sale belongs to; the customer, the lines and the amount are in the payload and
-       * are unaffected. The queue is rewritten, not just the in-memory copy, so a later pass does not
-       * resurrect the dependency.
-       */
-      if (order.visitId && (unknownCheckIn || checkInsToRetry.has(order.visitId))) {
-        const visitRefused = refusedCheckIns.has(order.visitId);
-        if (!visitRefused) continue;
-        const detached = { ...order, visitId: null };
-        await queue.replacePayload(item.key, detached);
-        payload = detached;
-        notice ||= 'زيارة اتقفلت عند المكتب قبل ما توصل، والطلبية المرتبطة بيها اتبعتت من غيرها. راجعها مع المكتب لو محتاج تربطها بزيارة تانية.';
-      }
-    }
-
     if (!options.retryRejected && options.owner && options.backoff && !options.backoff.canAttempt(options.owner, item)) {
       notice ||= 'البيانات ما زالت محفوظة على الهاتف. سنعيد المحاولة تلقائيًا بعد قليل أثناء عمل التطبيق؛ يمكنك الضغط على «مزامنة الآن» للمحاولة فورًا.';
       continue;
@@ -119,7 +90,6 @@ export async function replayOutboxActions(
       // Named, not fallen into: the last branch used to be «anything else», and a kind added without
       // a line here would have been silently replayed as a daily report.
       else if (item.kind === 'daily-report') await send.dailyReport(payload as DailyReportInput);
-      else if (item.kind === 'order') await send.createOrder(payload as QueuedOrder);
       else {
         notice ||= 'في بيانات محفوظة من نسخة تانية من التطبيق؛ ما زالت على الهاتف ولم تُرسل. حدّث التطبيق أو اطلب مساعدة.';
         continue;

@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
-import { getSessionGeneration, myCustomers, myProducts, mySummary, myVisits, shiftState, startShift, stopShift } from './api';
-import { sendOrderWithOutbox, sendVisitWithOutbox, sendCheckoutWithOutbox, flushOutbox, outboxOwnerStatus, outboxCounts, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
+import { getSessionGeneration, myCustomers, mySummary, myVisits, shiftState, startShift, stopShift } from './api';
+import { sendVisitWithOutbox, sendCheckoutWithOutbox, flushOutbox, outboxOwnerStatus, outboxCounts, queuedVisitState, hasGpsSaveFailure, acknowledgeGpsSaveFailure } from './reports';
 import { hasBackgroundPermission, hasForegroundPermission, isBackgroundTracking, requestPermissions, startTracking, stopTracking, randomUUID } from './tracking';
 import { captureOnce, locationIssueMessage } from './location';
 import { confirmShiftState, requireOwnedShift } from './shiftReconciliation';
 import { getDeviceId, getDeviceName } from './device';
 import { getActiveShift, getOfflineFieldCache, updateOfflineFieldCache } from './storage';
 import { offlineCacheAgeText } from './format';
-import type { Customer, OrderInput, Product, RepSummary, User, Visit, VisitInput } from './types';
+import type { Customer, RepSummary, User, Visit, VisitInput } from './types';
 
 export interface CheckOutInput {
   outcome: string;
@@ -60,15 +60,7 @@ export interface FieldBundle {
   customersNotice: string;
   /** Called when the check-in sheet opens, and once when a shift starts (the moment we know there is signal). */
   loadCustomers: () => Promise<void>;
-  /**
-   * قائمة الأصناف، بنفس طريقة التحزين اللي فوق: آخر نسخة ناجحة في الذاكرة علشان «إحنا بنبيع العبوة دي
-   * ولا لأ» يتقال في الميدان من غير شبكة. الأسعار مش هنا أصلًا — السيرفر ما بيبعتش `prices` لجلسة مهندس.
-   */
-  products: Product[];
-  productsLoading: boolean;
-  productsNotice: string;
-  loadProducts: () => Promise<void>;
-  error: string;
+    error: string;
   clearError: () => void;
   refresh: () => Promise<void>;
   beginShift: (options: { background: boolean }) => Promise<void>;
@@ -81,8 +73,6 @@ export interface FieldBundle {
    * closing the sheet as if the visit were finished.
    */
   checkOut: (id: string, input: CheckOutInput) => Promise<'sent' | 'queued'>;
-  /** ابعث الطلبية — أو احفظها على الهاتف تبعت لوحدها، بنفس طابور الزيارة بالظبط. */
-  submitOrder: (input: OrderInput) => Promise<'sent' | 'queued'>;
 }
 
 /** Shown in the consent sheet when background tracking was asked for but cannot run. */
@@ -120,26 +110,15 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   const [customersNotice, setCustomersNotice] = useState('');
   /** Kept beside the state so a failed refresh can ask «is there anything to fall back to?» without re-creating the callback. */
   const customersRef = useRef<Customer[]>([]);
-  const [products, setProducts] = useState<Product[]>([]);
-  const [productsLoading, setProductsLoading] = useState(false);
-  const [productsNotice, setProductsNotice] = useState('');
-  const productsRef = useRef<Product[]>([]);
-  /** Same reason as the customer list: a second engineer on this phone must not inherit the first one's. */
-  const productsOwnerRef = useRef<string | null>(null);
   /** Whose list is currently in memory: a second engineer on this phone must never see the first one's. */
   const listOwnerRef = useRef<string | null>(null);
   const customerRequestRef = useRef(0);
-  const productRequestRef = useRef(0);
   const refreshRequestRef = useRef(0);
   const currentUserId = useRef(user?.id ?? null);
   currentUserId.current = user?.id ?? null;
   const writeCustomers = useCallback((next: Customer[]) => {
     customersRef.current = next;
     setCustomers(next);
-  }, []);
-  const writeProducts = useCallback((next: Product[]) => {
-    productsRef.current = next;
-    setProducts(next);
   }, []);
   const refreshQueuedVisits = useCallback(async () => {
     if (!user?.id) return;
@@ -262,53 +241,19 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     }
   }, [onSessionExpired, user, writeCustomers]);
 
-  /**
-   * The catalogue, read the same way as the customer book: the last good copy stays available during
-   * the still-valid session when the network is gone, with a notice that it may be stale.
-   */
-  const loadProducts = useCallback(async () => {
-    if (!user || currentUserId.current !== user.id) return;
-    const generation = getSessionGeneration(), request = ++productRequestRef.current;
-    const isCurrent = () => mounted.current && currentUserId.current === user.id && getSessionGeneration() === generation && productRequestRef.current === request;
-    if (productsOwnerRef.current !== user.id) {
-      productsOwnerRef.current = user.id;
-      writeProducts([]);
-      setProductsNotice('');
-    }
-    setProductsLoading(true);
-    try {
-      const res = await myProducts();
-      if (!isCurrent()) return;
-      const nextProducts = Array.isArray(res.products) ? res.products : [];
-      writeProducts(nextProducts);
-      setProductsNotice('');
-      void updateOfflineFieldCache(user.id, { products: nextProducts })
-        .catch(error => console.warn('[offline] could not save product catalogue', error));
-    } catch (e) {
-      if (!isCurrent()) return;
-      const status = (e as { status?: number }).status ?? 0;
-      if (status === 401) { onSessionExpired(); return; }
-      setProductsNotice(productsRef.current.length
-        ? 'القائمة المعروضة من آخر اتصال — أي صنف جديد يضيفه المكتب هيظهر أول ما الشبكة ترجع.'
-        : `تعذر تحميل قائمة الأصناف. ${(e as Error).message || ''}`.trim());
-    } finally {
-      if (isCurrent()) setProductsLoading(false);
-    }
-  }, [onSessionExpired, user, writeProducts]);
-
+  
   useEffect(() => {
     if (!user) {
       trackingShiftRef.current = null;
       setTrackingActive(false); setSummary(null); setVisits([]); setQueuedVisits({starts:[],finished:[]}); setBusy(false); setError(''); setGpsSaveNotice('');
       writeCustomers([]); listOwnerRef.current = null; setRestoredAgeNotice('');
-      writeProducts([]); productsOwnerRef.current = null;
       return;
     }
     let active = true;
     const generation = getSessionGeneration();
     const isCurrent = () => active && mounted.current && currentUserId.current === user.id && getSessionGeneration() === generation;
-    setSummary(null); setVisits([]); writeCustomers([]); writeProducts([]);
-    listOwnerRef.current = null; productsOwnerRef.current = null;
+    setSummary(null); setVisits([]); writeCustomers([]);
+    listOwnerRef.current = null;
     void (async () => {
       try {
         const cached = await getOfflineFieldCache(user.id);
@@ -316,12 +261,10 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
           setSummary(cached.summary);
           setVisits(cached.visits);
           writeCustomers(cached.customers);
-          writeProducts(cached.products);
           // The age of what is on screen, said in words. Cleared below the moment a live refresh
           // succeeds, so a successful connection never leaves an «old copy» label behind.
           setRestoredAgeNotice(offlineCacheAgeText(cached.savedAt));
           listOwnerRef.current = user.id;
-          productsOwnerRef.current = user.id;
         }
       } catch (error) {
         console.warn('[offline] could not restore field cache', error);
@@ -365,7 +308,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       }
     }).catch(() => { if (isCurrent()) setSyncNotice('تعذر قراءة أو مزامنة البيانات المحفوظة على الهاتف. حالة المزامنة غير مؤكدة؛ لا تمسح بيانات التطبيق واطلب المساعدة.'); });
     return () => { active = false; clearInterval(timer); };
-  }, [user, refresh, checkGpsSaveNotice, refreshQueuedVisits, writeCustomers, writeProducts]);
+  }, [user, refresh, checkGpsSaveNotice, refreshQueuedVisits, writeCustomers]);
 
   /**
    * Restart the position watcher for a shift that is already open.
@@ -569,32 +512,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     finally { if (isCurrent()) setBusy(false); }
   }, [refresh, user?.id, refreshQueuedVisits, onSessionExpired]);
 
-  /**
-   * An order is a quantities-only record: no GPS, no shift, no open-visit lock — the office priced
-   * what the yard agreed, and the agreement does not care where the phone was standing. With no
-   * signal the same outbox that carries visits holds it, keyed by the phone's own uuid, so the
-   * office receives the order once even if the phone replays it five times.
-   */
-  const submitOrder = useCallback(async (input: OrderInput) => {
-    setBusy(true); setError('');
-    try {
-      const result = await sendOrderWithOutbox(input, user?.id);
-      if (result.status === 'queued') {
-        setPending(value => value + 1);
-        setOfflineNotice(result.reason === 'session'
-          ? 'الطلبية محفوظة على الهاتف لكن الجلسة انتهت؛ سجّل بنفس الحساب لمزامنتها.'
-          : result.reason === 'storage' || result.reason === 'confirmation'
-            ? 'الطلبية محفوظة لكن تعذر التأكد من تأكيدها أو تحديث المزامنة؛ راجع المكتب ولا تكررها.'
-            : 'الطلبية محفوظة على الهاتف؛ لم نتأكد من وصولها بعد، وسيُعاد إرسالها بنفس المعرّف.');
-        if (result.reason === 'session') onSessionExpired();
-        return 'queued' as const;
-      }
-      await refresh();
-      return 'sent' as const;
-    } catch (e) { setError((e as Error).message); throw e; }
-    finally { setBusy(false); }
-  }, [refresh, user?.id, onSessionExpired]);
-
+  
   const checkOut = useCallback(async (id: string, input: CheckOutInput) => {
     const generation = getSessionGeneration();
     const isCurrent = () => mounted.current && currentUserId.current === user?.id && getSessionGeneration() === generation;
@@ -632,8 +550,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
   return {
     summary, visits, queuedVisits, pending, loading, busy, trackingActive, syncNotice, gpsSaveNotice, acknowledgeGpsNotice, offlineNotice, restoredAgeNotice, backgroundNotice, error,
     customers, customersLoading, customersNotice, loadCustomers,
-    products, productsLoading, productsNotice, loadProducts,
     clearError: () => setError(''),
-    refresh, beginShift, resumeTracking, finishShift, checkIn, checkOut, submitOrder,
+    refresh, beginShift, resumeTracking, finishShift, checkIn, checkOut,
   };
 }

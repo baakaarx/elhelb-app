@@ -9,7 +9,7 @@
  * differs. A section larger than one value can hold is split, and marked so a reader can tell a
  * split section from a plain one and a half-written cache from a complete one.
  */
-export const FIELD_CACHE_SECTIONS = ['summary', 'visits', 'customers', 'products'] as const;
+export const FIELD_CACHE_SECTIONS = ['summary', 'visits', 'customers'] as const;
 export type FieldCacheSection = typeof FIELD_CACHE_SECTIONS[number];
 
 /**

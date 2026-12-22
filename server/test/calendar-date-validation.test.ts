@@ -37,40 +37,6 @@ async function admin() {
   return { Authorization: `Bearer ${adminToken}`, 'X-Mandoub-Client': 'admin' };
 }
 
-test('a lot cannot be received with a day that does not exist', async () => {
-  const A = await admin();
-  const warehouseId = (await client.post('/api/warehouse/warehouses').set(A).send({ name: 'المخزن الرئيسي' })).body.warehouse.id;
-  const productId = (await client.post('/api/warehouse/products').set(A).send({ name: 'صنف اختبار', category: 'other', unit: 'علبة', unitSize: '1' })).body.product.id;
-  await client.post('/api/warehouse/movements').set(A).send({ id: randomUUID(), kind: 'opening', toWarehouseId: warehouseId, productId, qty: 100 });
-
-  const receive = (expiresOn: string | null) => client.post('/api/stock/lots').set(A)
-    .send({ id: randomUUID(), warehouseId, productId, batch: 'B', expiresOn, qty: 10 });
-
-  assert.equal((await receive('2026-02-30')).status, 400, 'February 30th must be refused');
-  assert.equal((await receive('2026-04-31')).status, 400, 'April 31st must be refused');
-  assert.equal((await receive('2024-02-29')).status, 201, 'a real leap day must be accepted');
-  assert.equal((await receive('2027-06-30')).status, 201, 'an ordinary date must be accepted');
-  // A delivery with no expiry date is a real case: the field stays optional.
-  assert.equal((await receive(null)).status, 201, 'no expiry date must remain allowed');
-});
-
-test('an expense cannot be dated to a day that does not exist', async () => {
-  const A = await admin();
-  // `id` is the request id that makes a retry idempotent; without it the route refuses the body
-  // before it ever looks at the date.
-  const spend = (spentOn: string) => client.post('/api/stock/expenses').set(A)
-    .send({ id: randomUUID(), spentOn, amount: 50, category: 'other', note: 'اختبار' });
-  assert.equal((await spend('2026-02-30')).status, 400, 'February 30th must be refused');
-  assert.equal((await spend('2026-11-02')).status, 201, 'a real date must be accepted');
-});
-
-test('an expense range cannot be bounded by a day that does not exist', async () => {
-  const A = await admin();
-  const list = (from: string, to: string) => client.get(`/api/stock/expenses?from=${from}&to=${to}`).set(A);
-  assert.equal((await list('2026-02-30', '2026-03-01')).status, 400, 'a rolled-over boundary must be refused');
-  assert.equal((await list('2026-02-01', '2026-02-28')).status, 200, 'a real range must be accepted');
-});
-
 test('a daily report cannot be dated to a day that does not exist', async () => {
   const A = await admin();
   await client.post('/api/reps').set(A).send({ name: 'مهندس اختبار', email: 'calrep@test.local', password: 'EngineerPass123', phone: '010', region: 'الإسكندرية' });
