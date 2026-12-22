@@ -798,7 +798,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
   const passwordButton = (rep: Rep) => (
     <button className="btn ghost sm" onClick={() => { setError(''); setActionMessage(''); setPasswordError(''); setPasswordValue(''); setPasswordFor({ id: rep.id, name: rep.name }); passwordPanel.reveal(); }}>كلمة المرور</button>
   );
-  const deviceButton = (rep: Rep) => (rep as any).deviceId ? (
+  const deviceButton = (rep: Rep) => rep.deviceId ? (
     <button className="btn ghost sm" onClick={() => void resetDevice(rep)}>فك ربط الجهاز</button>
   ) : null;
   async function toggle(rep: Rep) {
@@ -813,7 +813,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
     try { await post(`/api/reps/${rep.id}/reset-device`, {}); onChange(); }
     catch (e) { setError(e instanceof Error ? e.message : 'تعذر إعادة ربط الجهاز.'); }
   }
-  const pending = teamReps.filter(r => (r as any).approvalStatus === 'pending');
+  const pending = teamReps.filter(r => r.approvalStatus === 'pending');
   const inWork = teamReps.filter(r => r.tracking || r.online);
   return (
     <section className="page">
@@ -868,7 +868,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
             {rows.map(rep => (
               <li key={rep.id} className="team-row" style={{ borderColor: '#f0c27a', background: '#fffaf0' }}>
                 <span className="dot" style={{ background: rep.color }} aria-hidden="true" />
-                <span className="grow"><strong>{rep.name}</strong><small dir="ltr">{rep.email}</small><small>{(rep as any).oauthProvider ? `دخول عبر ${(rep as any).oauthProvider}` : rep.region || 'بدون منطقة'} · {rep.createdAt ? `انضم ${localDateText(rep.createdAt, timezone)}` : 'تاريخ الانضمام غير مسجّل'}</small>{(rep as any).deviceId ? <small className="mono" dir="ltr">📱 {(rep as any).deviceId.slice(0, 12)}…</small> : <small className="muted small">بدون جهاز بعد</small>}</span>
+                <span className="grow"><strong>{rep.name}</strong><small dir="ltr">{rep.email}</small><small>{rep.oauthProvider ? `دخول عبر ${rep.oauthProvider}` : rep.region || 'بدون منطقة'} · {rep.createdAt ? `انضم ${localDateText(rep.createdAt, timezone)}` : 'تاريخ الانضمام غير مسجّل'}</small>{rep.deviceId ? <small className="mono" dir="ltr">📱 {rep.deviceId.slice(0, 12)}…</small> : <small className="muted small">بدون جهاز بعد</small>}</span>
                 <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {regionButton(rep)}
                   {deviceButton(rep)}
@@ -888,7 +888,7 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
             {rows.map(rep => (
               <li key={rep.id} className="team-row">
                 <span className="dot" style={{ background: rep.color }} aria-hidden="true" />
-                <span className="grow"><strong>{rep.name}</strong><small dir="ltr">{rep.email}</small><small>{rep.tracking ? '● في يوم عمل الآن' : '○ متصل'} · {rep.region || 'بدون منطقة'} · {formatNumber(rep.visitsToday)} زيارة اليوم · {rep.shiftStartedAt ? `بدأ ${timeText(rep.shiftStartedAt, timezone)}` : ''}</small>{(rep as any).deviceId ? <small className="mono" dir="ltr">📱 {(rep as any).deviceId.slice(0, 12)}…</small> : null}</span>
+                <span className="grow"><strong>{rep.name}</strong><small dir="ltr">{rep.email}</small><small>{rep.tracking ? '● في يوم عمل الآن' : '○ متصل'} · {rep.region || 'بدون منطقة'} · {formatNumber(rep.visitsToday)} زيارة اليوم · {rep.shiftStartedAt ? `بدأ ${timeText(rep.shiftStartedAt, timezone)}` : ''}</small>{rep.deviceId ? <small className="mono" dir="ltr">📱 {rep.deviceId.slice(0, 12)}…</small> : null}</span>
                 <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {regionButton(rep)}
                   {deviceButton(rep)}
@@ -899,10 +899,10 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
               </li>
             ))}
           </ul>}</SearchableList>
-          {teamReps.filter(r => !inWork.includes(r) && (r as any).approvalStatus !== 'pending').length > 0 && (
+          {teamReps.filter(r => !inWork.includes(r) && r.approvalStatus !== 'pending').length > 0 && (
             <>
               <h4 className="muted small" style={{ marginTop: 12 }}>باقي الفريق (خارج يوم عمل)</h4>
-              <SearchableList label="باقي الفريق" items={teamReps.filter(r => !inWork.includes(r) && (r as any).approvalStatus !== 'pending')} text={r=>[r.name,r.email,r.region,r.id]}>{rows=><ul className="rep-list muted">
+              <SearchableList label="باقي الفريق" items={teamReps.filter(r => !inWork.includes(r) && r.approvalStatus !== 'pending')} text={r=>[r.name,r.email,r.region,r.id]}>{rows=><ul className="rep-list muted">
                 {rows.map(rep => (
                   <li key={rep.id} className="team-row" style={{ opacity: rep.active ? 0.85 : 0.65 }}>
                     <span className="dot" style={{ background: rep.color }} aria-hidden="true" />
