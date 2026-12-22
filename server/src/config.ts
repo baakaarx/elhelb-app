@@ -1,7 +1,6 @@
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_ADVANCE_ALLOWANCE_PIASTERS } from './paymentCeiling.js';
 
 const envFile = resolve(fileURLToPath(new URL('..', import.meta.url)), '.env');
 if (existsSync(envFile)) process.loadEnvFile(envFile);
@@ -116,12 +115,6 @@ export interface Config {
   vapidPublicKey?: string;
   vapidPrivateKey?: string;
   /**
-   * How far above what he owes a customer may deposit before the operator is asked to confirm.
-   * Read here, with the rest of the configuration, so the central validation sees it and the
-   * deployment guide's key is one the server actually honours.
-   */
-  advanceAllowancePiasters: number;
-  /**
    * Which proxy hops may set `X-Forwarded-For`. Behind Caddy the socket peer is always
    * 127.0.0.1, so without this every request shares one rate-limit bucket: fifteen failed
    * logins anywhere would lock the whole team out for fifteen minutes.
@@ -195,18 +188,7 @@ export function readConfig(): Config {
       `Replace it with the manager's real address before the first start.`,
     );
   }
-  // An unset or blank value must fall back to the documented default: `Number('')` is 0, and 0 is
-  // a valid allowance, so reading absence as a number would silently refuse every deposit.
-  const allowanceText = (process.env.ADVANCE_ALLOWANCE_PIASTERS ?? '').trim();
-  let advanceAllowancePiasters = DEFAULT_ADVANCE_ALLOWANCE_PIASTERS;
-  if (allowanceText !== '') {
-    if (!/^\d+$/.test(allowanceText) || !Number.isSafeInteger(Number(allowanceText))) {
-      throw new Error('ADVANCE_ALLOWANCE_PIASTERS must be a whole number of piastres (no sign, no decimals).');
-    }
-    advanceAllowancePiasters = Number(allowanceText);
-  }
   return {
-    advanceAllowancePiasters,
     port: Number(process.env.PORT || 3000),
     host: String(process.env.HOST || '0.0.0.0').trim() || '0.0.0.0',
     production,

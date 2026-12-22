@@ -41,9 +41,3 @@ test('the customer list answers a search typed in the other spelling', async () 
     'the customer written with a ta-marbuta must be found by a search with a ha');
 });
 
-test('the catalogue and the buyer types follow the same rule', async () => {
-  const product = await client.post('/api/products').set(auth).send({ name: 'مؤسسة أسمدة', category: 'fertilizer', unit: 'شيكارة', unitSize: '٥٠ كجم' });
-  assert.equal(product.status, 201, JSON.stringify(product.body));
-  const byProduct = await client.get('/api/products?q=' + encodeURIComponent('موسسه')).set(auth);
-  assert.ok(byProduct.body.products.some((row: { name: string }) => row.name === 'مؤسسة أسمدة'), JSON.stringify(byProduct.body).slice(0, 200));
-});

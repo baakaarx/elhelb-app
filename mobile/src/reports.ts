@@ -1,11 +1,10 @@
-import { verifiedOwnerToken, checkInVisit, checkOutVisit, createOrder, pushLocations, sendDailyReport, sendReport, type CheckOutBody } from './api';
+import { verifiedOwnerToken, checkInVisit, checkOutVisit, pushLocations, sendDailyReport, sendReport, type CheckOutBody } from './api';
 import { createQueue, type Outbox } from './queue';
 import { replayLocationOutbox } from './locationQueue';
 import { replayOutboxActions } from './outboxReplay';
 import { outboxOwnership } from './outboxOwnership';
 import { createOutboxRunner } from './outboxRunner';
 import { createReplayBackoff } from './replayBackoff';
-import { deliverOrderSafely, type OrderDelivery } from './orderDelivery';
 import { deliverReportSafely, type ReportDelivery } from './reportDelivery';
 import { deliverVisitSafely, type VisitDelivery } from './visitDelivery';
 import { deliverCheckoutSafely, type CheckoutDelivery } from './checkoutDelivery';
@@ -93,15 +92,6 @@ export async function enqueueVisitCheckOut(visitId: string, body: CheckOutBody &
   // The `id` is the queue key only; it is never part of the body the server sees.
   await addOutboxItem('visit-checkout', { id: `checkout:${visitId}`, visitId, body }, userId);
 }
-/**
- * An order agreed in a yard with two bars of signal. It carries its own uuid from the start — the
- * server treats a replay of that id as the same order — so retrying a send can never double a
- * quantity the office already priced.
- */
-export async function enqueueOrder(order: import('./types').OrderInput & { recordedAt: number }, userId?: string) {
-  await addOutboxItem('order', order, userId);
-}
-
 /** Inspect after deletion; never erase work that may have arrived during the request. */
 export async function countPendingOutbox(): Promise<number> {
   return (await (await outbox()).snapshot(await getOutboxOwner(), 0)).count;
@@ -153,7 +143,7 @@ export interface FlushResult {
   blockedByOwner?: boolean;
 }
 
-const runOutbox = createOutboxRunner<FlushResult | OrderDelivery | ReportDelivery | VisitDelivery | CheckoutDelivery>();
+const runOutbox = createOutboxRunner<FlushResult | ReportDelivery | VisitDelivery | CheckoutDelivery>();
 const replayBackoff = createReplayBackoff();
 
 /** Persist a visit before sending and serialize the first attempt with this runtime's replay. */
@@ -208,32 +198,6 @@ export function sendReportWithOutbox(report: ReportInput | DailyReportInput, kin
   }) as Promise<ReportDelivery>;
 }
 
-/** Serialize the initial attempt with replays so they cannot remove each other's queued record. */
-export function sendOrderWithOutbox(order: import('./types').OrderInput, userId?: string): Promise<OrderDelivery> {
-  return runOutbox(`order:${order.id}`, async () => {
-    const queue = await outbox();
-    return deliverOrderSafely(order, {
-      save: async payload => {
-        await enqueueOrder(payload, userId);
-      },
-      send: async payload => {
-        // A visit created offline needs to reach the server before an order referencing it.
-        if (payload.visitId && (await queue.listForReplay(0)).some(item => {
-          if (item.kind !== 'visit-checkin') return false;
-          try { const value = JSON.parse(item.payload); return !value || typeof value.id !== 'string' || !value.id.trim() || value.id === payload.visitId; } catch { return true; }
-        })) {
-          throw Object.assign(new Error('الزيارة لم تتزامن بعد'), { status: 0 });
-        }
-        const owner = userId ?? await ownerForCurrentSession();
-        if (!owner) throw Object.assign(new Error('سجّل الدخول بالحساب صاحب الطلبية.'), { status: 401 });
-        const token = await verifiedOwnerToken(owner);
-        return createOrder(payload, token);
-      },
-      remove: id => queue.remove(id),
-    });
-  }) as Promise<OrderDelivery>;
-}
-
 export function flushOutbox(userId?: string, options: { retryRejected?: boolean } = {}): Promise<FlushResult> {
   const key = `flush:${userId ?? activeUserId ?? 'background'}:${options.retryRejected ? 'manual' : 'automatic'}`;
   return runOutbox(key, () => flushOnce(userId, options.retryRejected === true)) as Promise<FlushResult>;
@@ -261,7 +225,6 @@ async function flushOnce(requestedUserId?: string, retryRejected = false): Promi
     checkOut: (id, value) => checkOutVisit(id, value, token),
     report: value => sendReport(value, token),
     dailyReport: value => sendDailyReport(value, token),
-    createOrder: value => createOrder(value, token),
   }, { retryRejected, backoff: replayBackoff, owner: userId! });
   let sent = replay.sent;
   let notice = replay.notice;

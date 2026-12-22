@@ -187,54 +187,6 @@ test('a permanent server rejection keeps the saved report and explains why it di
   assert.equal(pending.size, 0);
 });
 
-test('an offline order is sent exactly as saved and stays queued on rejection', async () => {
-  const order = { id: 'order-1', customerId: 'customer-1', notes: '', lines: [{ productId: 'product-1', qty: 2 }], send: true, recordedAt: 12345 };
-  const entry = item('order', 'order', order);
-  const pending = new Map([[entry.key, entry]]);
-  const queue: Pick<Outbox, 'remove' | 'bump' | 'reject' | 'unreject'> = {
-    async remove(key) { pending.delete(key); },
-    async bump(key) { const x = pending.get(key); if (x) x.attempts++; },
-    async reject(key) { const x = pending.get(key); if (x) x.rejected = true; },
-    async unreject(key) { const x = pending.get(key); if (x) x.rejected = false; },
-  };
-  const seen: unknown[] = [];
-  const send = {
-    async checkIn() {}, async checkOut() {}, async report() {}, async dailyReport() {},
-    async createOrder(value: typeof order) { seen.push(value); throw Object.assign(new Error('الطلبية قديمة'), { status: 422 }); },
-  };
-  const rejected = await replayOutboxActions([entry], queue, send);
-  assert.equal(rejected.sent, 0);
-  assert.equal(pending.get('order')?.rejected, true);
-  assert.match(rejected.notice ?? '', /الطلبية قديمة/);
-  assert.deepEqual(seen, [order]);
-  const paused = await replayOutboxActions([entry], queue, send);
-  assert.equal(paused.sent, 0);
-  assert.equal(seen.length, 1);
-});
-
-test('an order linked to an offline visit waits until that visit is accepted', async () => {
-  const order = { id: 'order-linked', customerId: 'customer', visitId: visit.id, notes: '', lines: [{ productId: 'item', qty: 1 }], recordedAt: 12346 };
-  const initial = [item('checkin', 'visit-checkin', visit), item('order', 'order', order)];
-  const pending = new Map(initial.map(entry => [entry.key, entry]));
-  const queue: Pick<Outbox, 'remove' | 'bump' | 'reject' | 'unreject'> = {
-    async remove(key) { pending.delete(key); }, async bump() {}, async reject() {}, async unreject() {},
-  };
-  const calls: string[] = [];
-  let connected = false;
-  const send = {
-    async checkIn() { calls.push('visit'); if (!connected) throw Object.assign(new Error('offline'), { status: 0 }); },
-    async checkOut() {}, async report() {}, async dailyReport() {},
-    async createOrder() { calls.push('order'); },
-  };
-  await replayOutboxActions(initial, queue, send);
-  assert.deepEqual(calls, ['visit']);
-  assert.equal(pending.size, 2);
-  connected = true;
-  await replayOutboxActions([...pending.values()], queue, send);
-  assert.deepEqual(calls, ['visit', 'visit', 'order']);
-  assert.equal(pending.size, 0);
-});
-
 test('legacy field money rejected by the server stays on the phone, with a persistent warning', async () => {
   const old = { ...checkout, body: { ...checkout.body, amount: 42 } };
   const saved = item('legacy-checkout', 'visit-checkout', old);
@@ -256,47 +208,3 @@ test('legacy field money rejected by the server stays on the phone, with a persi
   assert.match(again.notice!, /لم تُخصم/); assert.equal(pending.get(saved.key)?.payload, saved.payload);
 });
 
-test('a timeout or unverifiable order confirmation keeps the order for retry and warns on mismatch', async () => {
-  for (const failure of [Object.assign(new Error('timeout'), { status: 408 }), Object.assign(new Error('unconfirmed'), { status: 503, code: 'ORDER_CONFIRMATION_UNCERTAIN' })]) {
-    const entry = item('safe-order', 'order', { id: 'safe-order', customerId: 'c', notes: '', lines: [{ productId: 'p', qty: 1 }], recordedAt: 123 });
-    const pending = new Map([[entry.key, entry]]);
-    const queue: Pick<Outbox, 'remove' | 'bump' | 'reject' | 'unreject'> = {
-      async remove(key) { pending.delete(key); }, async bump() {},
-      async reject(key) { const row = pending.get(key); if (row) row.rejected = true; }, async unreject() {},
-    };
-    const result = await replayOutboxActions([entry], queue, {
-      async checkIn() {}, async checkOut() {}, async report() {}, async dailyReport() {},
-      async createOrder() { throw failure; },
-    });
-    assert.equal(result.sent, 0);
-    assert.equal(pending.get(entry.key)?.rejected, false);
-    assert.equal(pending.get(entry.key)?.payload, entry.payload);
-    if (failure.status === 503) assert.match(result.notice ?? '', /راجع المكتب/);
-  }
-});
-
-test('unidentifiable corrupt check-in blocks every visit dependency regardless of queue order', async () => {
-  for (const corrupt of ['{broken', 'null', '{}']) {
-    const entries=[item('checkout','visit-checkout',checkout),item('linked','order',{id:'linked',visitId:visit.id}),{...item('broken','visit-checkin',visit),payload:corrupt},item('report','report',report),item('unlinked','order',{id:'unlinked'})];
-    const pending=new Map(entries.map(x=>[x.key,x])); const calls:string[]=[];
-    const result=await replayOutboxActions(entries,{async remove(key){pending.delete(key);},async bump(){assert.fail('must not bump');},async reject(){assert.fail('must not reject');},async unreject(){}}, {
-      async checkIn(){calls.push('checkin');},async checkOut(){calls.push('checkout');},async report(){calls.push('report');},async dailyReport(){},async createOrder(order){calls.push(order.id);}
-    });
-    assert.deepEqual(calls,['report','unlinked']); assert.deepEqual([...pending.keys()],['checkout','linked','broken']);
-    assert.match(result.notice??'',/لا تحذف/);
-  }
-});
-
-test('clock rollback keeps checkout and linked order behind check-in and retries them next pass', async () => {
-  const initial = [item('checkout', 'visit-checkout', checkout), item('order', 'order', {id:'o',visitId:visit.id}), item('checkin', 'visit-checkin', visit)];
-  const pending = new Map(initial.map(row => [row.key,row]));
-  const queue = { async remove(k:string) { pending.delete(k); }, async bump(_k:string) {}, async reject(_k:string) {}, async unreject(_k:string) {} };
-  const calls:string[] = [];
-  const send = { async checkIn() { calls.push('in'); }, async checkOut() { calls.push('out'); }, async createOrder() { calls.push('order'); }, async report() {}, async dailyReport() {} };
-  await replayOutboxActions(initial, queue, send);
-  assert.deepEqual(calls, ['in']);
-  assert.deepEqual([...pending.keys()], ['checkout','order']);
-  await replayOutboxActions([...pending.values()], queue, send);
-  assert.deepEqual(calls, ['in','out','order']);
-  assert.equal(pending.size, 0);
-});

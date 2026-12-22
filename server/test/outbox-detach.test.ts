@@ -18,33 +18,6 @@ class MemoryQueue {
 const at = { key: 'a', attempts: 0, createdAt: 1 } as const;
 const orderPayload = (visitId: string) => ({ customerId: randomUUID(), visitId, lines: [{ productId: randomUUID(), quantity: 2 }], note: 'طلبية' });
 
-test('an order stuck behind a permanently refused visit is sent without it', async () => {
-  /*
-   * The visit was refused with a 4xx — the customer moved to another engineer — so its id never
-   * leaves the retry set, and the order behind it was blocked on every pass, forever. An order is
-   * the document that carries the sale; it has to reach the office even when the visit it was
-   * recorded under never will.
-   */
-  const visitId = randomUUID();
-  const queue = new MemoryQueue([
-    { ...at, key: 'visit', kind: 'visit-checkin', payload: JSON.stringify({ id: visitId, customerId: randomUUID(), location: { lat: 31.2, lng: 29.9, accuracy: 5 }, recordedAt: 1 }), rejected: true },
-    { ...at, key: 'order', kind: 'order', payload: JSON.stringify(orderPayload(visitId)) },
-  ]);
-  const sentOrders: Array<{ visitId?: string | null }> = [];
-  await replayOutboxActions(queue.items, queue, {
-    checkIn: async () => {},
-    checkOut: async () => {},
-    report: async () => {},
-    dailyReport: async () => {},
-    createOrder: async order => { sentOrders.push(order as { visitId?: string | null }); },
-  }, {});
-  assert.equal(sentOrders.length, 1, 'the order left the phone');
-  assert.equal(sentOrders[0].visitId, null, 'and it no longer claims a visit that will never exist');
-  assert.ok(!queue.items.some(item => item.key === 'order'), 'the queue let it go');
-  // The visit itself is still on the phone, for the office to reconcile.
-  assert.ok(queue.items.some(item => item.key === 'visit'), 'a refused visit is never silently deleted');
-});
-
 test('an order waits while its visit can still arrive', async () => {
   // The other half of the rule: a check-in that failed with a retryable error must still hold its
   // dependent order back, or the office receives a sale attached to a visit it has not seen yet.

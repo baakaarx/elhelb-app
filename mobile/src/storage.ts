@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { CACHE_SAVED_AT_KEY, cachePrefix, FIELD_CACHE_SECTIONS, readCache, SECTION_SPLIT_MARK, writeCache } from './fieldCacheStore';
 import type { KeyValue } from './fieldCacheStore';
-import type { Customer, Product, RepSummary, User, Visit } from './types';
+import type { Customer, RepSummary, User, Visit } from './types';
 import { canUseOfflineSession, isOfflineSessionExpired } from './offlineSessionPolicy';
 import { getBootInfo } from '../modules/offline-boot-identity';
 
@@ -92,7 +92,6 @@ export interface OfflineFieldCache {
   summary: RepSummary | null;
   visits: Visit[];
   customers: Customer[];
-  products: Product[];
 }
 
 function offlineStorage(): Storage | null {
@@ -221,7 +220,7 @@ async function readFieldCache(userId: string): Promise<OfflineFieldCache | null>
   // written by an older build, and the screens say so instead of printing 1970.
   // The shape check is the same as before: a cache is only used if it has the lists the screens read.
   if (cache.version !== 1 || cache.userId !== userId || !Array.isArray(cache.visits)
-    || !Array.isArray(cache.customers) || !Array.isArray(cache.products)) return null;
+    || !Array.isArray(cache.customers)) return null;
   return cache as OfflineFieldCache;
 }
 
@@ -259,7 +258,6 @@ export async function updateOfflineFieldCache(userId: string, patch: Partial<Omi
       summary: previous?.summary ?? null,
       visits: previous?.visits ?? [],
       customers: previous?.customers ?? [],
-      products: previous?.products ?? [],
       ...patch,
     });
   });

@@ -31,18 +31,6 @@ async function captured(fn: () => Promise<void>): Promise<string[]> {
   return lines;
 }
 
-test('a scanner is one line per path, not one per request', async () => {
-  const lines = await captured(async () => {
-    for (let n = 0; n < 120; n++) await client.get('/api/sales/invoices').set({ Authorization: 'Bearer not-a-session' });
-    for (let n = 0; n < 120; n++) await client.get('/api/customers').set({ Authorization: 'Bearer not-a-session' });
-  });
-  assert.equal(lines.length, 2, `expected one line per path, got ${lines.length}`);
-  assert.match(lines[0], /\[auth\] 401/);
-  // The diagnostic still says what was tried and how it failed.
-  assert.match(lines[0], /"reason":"rejected"/);
-  assert.match(lines[0], /"bearer":true/);
-});
-
 test('a missing credential is distinguishable from a rejected one', async () => {
   const lines = await captured(async () => {
     await client.get('/api/kpis');

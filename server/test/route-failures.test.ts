@@ -73,19 +73,6 @@ test('the daily report PDF route writes its failure with a stack', async () => {
   assert.match(line.path, /daily-reports\/.+\/pdf$/, 'the line did not say which route failed');
 });
 
-test('the sales router accepts the reporter and answers a bad request without calling it', async () => {
-  /*
-   * The reporter is threaded through as an optional fourth argument so scripts and older tests that
-   * build the router keep working. The risk is the opposite of silence: a reporter wired to the
-   * wrong branch would write a line for every rejected period string, which is a user's typo.
-   */
-  const admin = await signIn('office@test.local', 'AdminPassword123!');
-  const before = lines().length;
-  const bad = await request(instance.app).get('/api/sales/period-report.pdf?period=9999-99').set('Authorization', `Bearer ${admin}`);
-  assert.equal(bad.status, 400, 'an invalid period should be refused, not treated as a server fault');
-  assert.equal(lines().length, before, 'a caller\'s typo was recorded as a server failure');
-});
-
 test('a broken engineer shell is recorded exactly once, and a working one is not', async () => {
   /*
    * `mountEngineerWebClient` is added by `index.ts` after `createApp`, so a 500 from it never

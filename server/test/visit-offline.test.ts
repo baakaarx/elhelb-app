@@ -8,7 +8,6 @@ import { AUTO_CLOSED_OUTCOME } from '../src/db.js';
 import { bookForToken } from './book.js';
 import { deliverVisitSafely } from '../../mobile/src/visitDelivery.js';
 import { confirmedCheckIn, confirmedCheckOut } from '../../mobile/src/actionConfirmation.js';
-import { isConfirmedOrderResponse } from '../../mobile/src/orderDelivery.js';
 import { replayOutboxActions } from '../../mobile/src/outboxReplay.js';
 import type { OutboxItem, VisitInput } from '../../mobile/src/types.js';
 
@@ -325,28 +324,6 @@ test('the longer window does not invent work after an automatically closed shift
  assert.equal(store.get('SELECT id FROM visits WHERE id=?',outsideId),undefined);
  const insideId=randomUUID(),inside=await checkIn(rep.token,{id:insideId,customerName:'زيارة أثناء يوم عمل',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:end-HOUR});
  assert.equal(inside.status,201,JSON.stringify(inside.body));assert.equal(inside.body.visit.checkedInAt,end-HOUR);
-});
-
-test('a six-day outbox replays visit, result and linked order in order; lost reply does not duplicate',async()=>{
- const rep=await makeRep('week-replay');await openShiftSince(rep,7*24*HOUR);
- const at=Date.now()-6*24*HOUR,visitId=randomUUID(),customerId=bookForToken(store,rep.token,'عميل رحلة أسبوع');
- const start={id:visitId,customerId,purpose:'visit' as const,notes:'',location:{lat:31.2,lng:29.9,accuracy:8},recordedAt:at};
- const outcome={outcome:'نتيجة محفوظة',notes:'',amount:null,location:null,requestId:randomUUID(),requestCapturedAt:at+60000,recordedAt:at+60000};
- const order={id:randomUUID(),customerId,visitId,notes:'',recommendation:'١٠ عبوات',lines:[],send:true,recordedAt:at+120000};
- const row=(key:string,kind:OutboxItem['kind'],payload:unknown,createdAt:number):OutboxItem=>({key,kind,payload:JSON.stringify(payload),createdAt,attempts:0,rejected:false});
- const rows=[row(visitId,'visit-checkin',start,at),row(`checkout:${visitId}`,'visit-checkout',{id:`checkout:${visitId}`,visitId,body:outcome},at+60000),row(order.id,'order',order,at+120000)];
- const pending=new Map(rows.map(x=>[x.key,x])),calls:string[]=[];let lost=true;
- const queue={async remove(key:string){pending.delete(key);},async bump(key:string){const x=pending.get(key);if(x)x.attempts++;},async reject(key:string){const x=pending.get(key);if(x)x.rejected=true;},async unreject(key:string){const x=pending.get(key);if(x)x.rejected=false;}};
- const send={
-  async checkIn(value:typeof start){calls.push('visit');const r=await client.post('/api/visits/check-in').set(auth(rep.token)).send(value);assert.equal(r.status,201,JSON.stringify(r.body));assert.equal(confirmedCheckIn(value,r.body),true);},
-  async checkOut(id:string,body:typeof outcome){calls.push('result');const r=await client.post(`/api/visits/${id}/check-out`).set(auth(rep.token)).send(body);assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(confirmedCheckOut(id,body,r.body),true);},
-  async createOrder(value:typeof order){calls.push('order');const r=await client.post('/api/orders').set(auth(rep.token)).send(value);assert.ok([200,201].includes(r.status),JSON.stringify(r.body));assert.equal(isConfirmedOrderResponse(value,r.body),true);if(lost){lost=false;throw Object.assign(Error('reply lost'),{status:0});}assert.equal(r.body.duplicate,true);},
-  async report(){assert.fail('unexpected report');},async dailyReport(){assert.fail('unexpected report');},
- };
- const first=await replayOutboxActions(rows,queue,send);assert.equal(first.sent,2);assert.deepEqual(calls,['visit','result','order']);assert.deepEqual([...pending.keys()],[order.id]);
- const retry=await replayOutboxActions([...pending.values()],queue,send);assert.equal(retry.sent,1);assert.equal(pending.size,0);
- assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM visits WHERE id=?',visitId)?.c),1);assert.equal(Number(store.get('SELECT COUNT(*) AS c FROM orders WHERE id=?',order.id)?.c),1);
- assert.equal(Number(store.get('SELECT checked_in_at AS time FROM visits WHERE id=?',visitId)?.time),at);assert.equal(Number(store.get('SELECT sent_at AS time FROM orders WHERE id=?',order.id)?.time),at+120000);
 });
 
 test('a late start belonging to a closed shift is pending, not a ghost open visit that blocks the next shift',async()=>{

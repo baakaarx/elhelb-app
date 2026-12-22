@@ -438,8 +438,8 @@ test('customer paging revisions notice related visit, engineer and tier changes'
  await changed(()=>store.run('DELETE FROM visits WHERE id=?',visit));
  const before=await page(); store.run('UPDATE users SET last_seen=? WHERE id=?',now,rep.id);
  assert.equal((await page()).body.revision,before.body.revision,'GPS last_seen updates must not invalidate the customer list');
- const tier=await client.post('/api/price-tiers').set(admin).send({name:`Tier ${randomUUID()}`});
- assert.equal(tier.status,201,JSON.stringify(tier.body));
- assert.equal((await client.patch(`/api/customers/${id}`).set(admin).send({priceTierId:tier.body.tier.id})).status,200);
- await changed(()=>store.run('UPDATE price_tiers SET name=? WHERE id=?','اسم سعر معدل',tier.body.tier.id));
+ const tierId=randomUUID();
+ store.run('INSERT INTO price_tiers(id,name,created_at,updated_at) VALUES(?,?,?,?)',tierId,`Tier ${randomUUID()}`,Date.now(),Date.now());
+ assert.equal((await client.patch(`/api/customers/${id}`).set(admin).send({priceTierId:tierId})).status,200);
+ await changed(()=>store.run('UPDATE price_tiers SET name=? WHERE id=?','اسم سعر معدل',tierId));
 });

@@ -178,111 +178,11 @@ check('the engineer finds his customer in his own book', book.some(row => row.id
 check('and every row he is handed is his', book.every(row => row.repId === repId), JSON.stringify([...new Set(book.map(row => row.repId))]));
 check('he cannot move a customer to a colleague', (await patch(`/api/customers/${bookCustomerId}`, rep, { repId: 'someone-else' }, 'rep')).status === 403);
 
-section('the price list: the office writes it, the field only reads it');
-/*
- * These are the two rules a deploy must not quietly break, so they are checked on the box that serves the
- * phones rather than only in a test file. A dashboard that looks wrong is fixed by reloading it; a number
- * an engineer read off his phone in front of a customer, and promised, is not. So: a phone session is not
- * handed a price at all, and «stopped» leaves the list without asking the client's permission.
- */
-const tiers = (await get('/api/price-tiers', admin)).body?.tiers || [];
-// A production install is created with the manager account and nothing else: no seeded buyer
-// types, no demo customers, no sample items (docs/DEPLOY-VPS.md §4). This script runs against
-// exactly that server, so an empty list is the correct answer — the rule being checked is who may
-// read and write the list, not whether somebody already filled it. It used to demand a non-empty
-// list, which failed every fresh production box on three checks in a row.
-check('the buyer types are the office\'s to read', Array.isArray(tiers), JSON.stringify(tiers));
-check('and not the field\'s', (await get('/api/price-tiers', rep, 'rep')).status === 403);
-// Walk the documented first step (§4 of the deploy guide) instead of assuming it was taken: the
-// office adds a buyer type, and the price screen then has a column to type into. Creating the type
-// here also proves the write path on the box that serves the phones.
-const smokeTier = tiers.length ? tiers[0] : (await post('/api/price-tiers', admin, { name: `smoke نوع سعر ${Date.now()}` })).body?.tier;
-check('the office can add a buyer type on a fresh install', Boolean(smokeTier?.id), JSON.stringify(smokeTier ?? {}).slice(0, 90));
-const smokeName = `smoke صنف ${Date.now()}`;
-const createdProduct = await post('/api/products', admin, { name: smokeName, category: 'other', unit: 'عبوة', unitSize: '١ لتر', notes: 'ملاحظة مكتب' });
-check('an item is entered with its unit', createdProduct.status === 201, JSON.stringify(createdProduct.body).slice(0, 90));
-const productId = String(createdProduct.body?.product?.id || '');
-check('an item without a unit is refused with the sentence the office needs', (await post('/api/products', admin, { name: `smoke بلا وحدة ${Date.now()}`, category: 'other' })).status === 400);
-check('and the field cannot write the list at all', (await post('/api/products', rep, { name: 'صنف من الحقل', unit: 'عبوة' }, 'rep')).status === 403);
-check('the office puts a price on it per buyer type', (await put(`/api/products/${productId}/prices`, admin, { prices: [{ tierId: String(smokeTier?.id || ''), price: 750 }] })).status === 200);
-const phoneRows = (await get('/api/products', rep, 'rep')).body?.products || [];
-const phoneRow = phoneRows.find(row => row.id === productId);
-check('the phone reads the item and its pack', phoneRow?.name === smokeName && phoneRow?.unit === 'عبوة', JSON.stringify(phoneRow ?? { missing: { productId, rows: phoneRows.length } }).slice(0, 140));
-// Not «an empty prices array» — the key is absent, so no screen can render a zero and no one can screenshot
-// a number that was never agreed. Same for notes: the office's storage remark is not a promise to a buyer.
-check('and is handed no price and no office note — absent, not blank', Boolean(phoneRow) && !('prices' in phoneRow) && !('notes' in phoneRow), Object.keys(phoneRow ?? {}).join(','));
-await patch(`/api/products/${productId}`, admin, { active: false });
-const peeked = (await get('/api/products?includeInactive=1', rep, 'rep')).body?.products || [];
-check('a stopped item leaves the phone, even when the client asks for stopped ones', !peeked.some(row => row.id === productId));
-check('while the office still sees it', (await get('/api/products?includeInactive=1', admin)).body?.products.some(row => row.id === productId) === true);
-
-check('and the smoke item is taken away again', (await del(`/api/products/${productId}`, admin)).status === 200);
-
-section('the order the field agrees is the order the office prices');
-/*
- * The workflow in one section, because it is the only part of this app where two accounts write the
- * same row and must never see each other's half: the engineer books items against his customer from
- * his phone (no GPS, no name typed by hand), and the number that closes it is written only on the
- * office side — and then never again. If any of those three walls loses a brick in a deploy, the
- * damage is money, so the box that serves the phones is asked here, not in a test file.
- */
-const orderProduct = await post('/api/products', admin, { name: `smoke صنف طلبيات ${Date.now()}`, category: 'fertilizer', unit: 'شيكارة', unitSize: '٥٠ كجم' });
-const orderProductId = String(orderProduct.body?.product?.id || '');
-const orderTierId = String(smokeTier?.id || '');
-check('the office gives the smoke customer a buyer type and the item its list price',
-  (await patch(`/api/customers/${bookCustomerId}`, admin, { priceTierId: orderTierId })).status === 200
-  && (await put(`/api/products/${orderProductId}/prices`, admin, { prices: [{ tierId: orderTierId, price: 750 }] })).status === 200);
-const orderOne = await post('/api/orders', rep, {
-  id: crypto.randomUUID(), customerId: bookCustomerId, notes: 'التسليم السبت',
-  lines: [{ productId: orderProductId, qty: 3 }],
-}, 'rep');
-check('the engineer records the order against his customer and one press sends it', orderOne.status === 201 && orderOne.body?.order?.status === 'sent', JSON.stringify(orderOne.body).slice(0, 120));
-check('the phone answer carries quantities and no number', Boolean(orderOne.body?.order) && !('total' in orderOne.body.order) && !('price' in (orderOne.body.order.lines[0] || {})), Object.keys(orderOne.body?.order || {}).join(','));
-check('a customer name typed by hand is refused the same way a visit refuses it', (await post('/api/orders', rep, { id: crypto.randomUUID(), customerId: bookCustomerId, customerName: 'محمود', lines: [{ productId: orderProductId, qty: 1 }] }, 'rep')).status === 400);
-check('a line without a product behind it is named, not stored', (await post('/api/orders', rep, { id: crypto.randomUUID(), customerId: bookCustomerId, lines: [{ productId: crypto.randomUUID(), qty: 1 }] }, 'rep')).status === 400);
-const replayed = await post('/api/orders', rep, orderOne.body?.order ? { id: String(orderOne.body.order.id), customerId: bookCustomerId, notes: 'التسليم السبت', lines: [{ productId: orderProductId, qty: 3 }] } : {}, 'rep');
-check('an offline queue that replays the send does not double the order', replayed.status === 200 && replayed.body?.duplicate === true, `${replayed.status} ${JSON.stringify(replayed.body).slice(0, 80)}`);
-const officeQueue = (await get('/api/orders?status=sent', admin)).body?.orders || [];
-const queuedOrder = officeQueue.find(row => row.id === orderOne.body?.order?.id);
-check('the office queue holds the recommendation with no prices', queuedOrder?.repName && !('price' in (queuedOrder?.lines?.[0] || {})) && !('suggestedPrice' in (queuedOrder?.lines?.[0] || {})), JSON.stringify(queuedOrder || {}).slice(0, 140));
-const badgeAfterSend = await get('/api/overview', admin);
-check('the badge counts what waits', Number(badgeAfterSend.body?.sentOrders) >= 1, String(badgeAfterSend.body?.sentOrders));
-const alertsAfterSend = (await get('/api/alerts', admin)).body?.alerts || [];
-check('the alert feed says so before anyone refreshes', alertsAfterSend.some(row => row.code === 'orders_awaiting_pricing'), JSON.stringify(alertsAfterSend.map(row => row.code)));
-const draftOrder = await post('/api/orders', rep, { id: crypto.randomUUID(), customerId: bookCustomerId, lines: [{ productId: orderProductId, qty: 1 }], send: false }, 'rep');
-check('a draft the engineer keeps is nobody\'s business but his', draftOrder.status === 201 && draftOrder.body?.order?.status === 'draft');
-const draftId = String(draftOrder.body?.order?.id || '');
-const officeDrafts = await get('/api/orders?status=draft', admin);
-check('the office does not see the engineer’s unfinished drafts', officeDrafts.status === 200 && !officeDrafts.body?.orders?.some(row => row.id === draftId));
-check('a malformed page size is answered, not a server crash', (await get('/api/orders?limit=1.5', rep, 'rep')).status === 400);
-await patch(`/api/products/${orderProductId}`, admin, { active: false });
-check('a draft cannot be sent with an item the office has stopped', (await post(`/api/orders/${draftId}/send`, rep, {}, 'rep')).status === 400);
-await patch(`/api/products/${orderProductId}`, admin, { active: true });
-check('and while it waits, he may rewrite it', (await patch(`/api/orders/${draftId}`, rep, { notes: 'اتغيرت الكمية', lines: [{ productId: orderProductId, qty: 2 }] }, 'rep')).status === 200);
-const sentDraft = await post(`/api/orders/${draftId}/send`, rep, {}, 'rep');
-check('until he sends it — then the office owns it', sentDraft.status === 200 && sentDraft.body?.order?.status === 'sent');
-check('a sent order refuses its author\'s pen', (await patch(`/api/orders/${draftId}`, rep, { notes: 'غيّرت رأيي' }, 'rep')).status === 409);
-const orderImpact = await get(`/api/reps/${repId}/impact`, admin);
-check('the deletion warning counts the engineer’s orders', Number(orderImpact.body?.orders) >= 2);
-check('pricing an order is disabled even for the office', (await post(`/api/orders/${orderOne.body?.order?.id}/price`, admin, {lines:[]})).status === 410);
-check('the engineer cannot price a recommendation', (await post(`/api/orders/${orderOne.body?.order?.id}/price`, rep, {lines:[{productId:orderProductId,price:1}]}, 'rep')).status === 403);
-const priced = await post(`/api/orders/${orderOne.body?.order?.id}/price`, admin, {lines:[{productId:orderProductId,price:750}]});
-check('the old pricing endpoint rejects even a valid request', priced.status === 410 && priced.body?.code === 'ORDER_PRICING_DISABLED');
-const repView = (await get('/api/orders?limit=300', rep, 'rep')).body?.orders || [];
-const closedSeen = repView.find(row => row.id === orderOne.body?.order?.id);
-check('the phone still sees a sent recommendation without money', closedSeen?.status === 'sent' && !('total' in (closedSeen || {})) && !('price' in (closedSeen?.lines?.[0] || {})), JSON.stringify(closedSeen || {}).slice(0, 120));
-check('a cached office cannot price the order', (await post(`/api/orders/${orderOne.body?.order?.id}/price`, admin, {lines:[{productId:orderProductId,price:1}]})).status === 410);
-check('the item used in a recommendation cannot be deleted', (await del(`/api/products/${orderProductId}`, admin)).status === 409);
-check('same for the customer the order was booked on', (await del(`/api/customers/${bookCustomerId}`, admin)).status === 409);
-check('a stopped item cannot enter a new order, but the old line stays readable',
-  (await patch(`/api/products/${orderProductId}`, admin, { active: false })).status === 200
-  && (await post('/api/orders', rep, { id: crypto.randomUUID(), customerId: bookCustomerId, lines: [{ productId: orderProductId, qty: 1 }] }, 'rep')).status === 400);
-
 section('independent warehouses and restricted staff');
 const whStaff = await post('/api/staff', admin, { name: 'أمين مخزن اختبار', email: `warehouse-${Date.now()}@smoke.test`, password: 'WarehousePassword123!', accessScope: 'warehouse' });
 const whLogin = await post('/api/auth/login', null, { email: whStaff.body?.user?.email, password: 'WarehousePassword123!' });
 const whToken = whLogin.body?.token;
-check('warehouse staff can sign in but cannot see orders or prices', whStaff.status === 201 && whLogin.status === 200 && (await get('/api/orders', whToken)).status === 403 && (await get('/api/price-tiers', whToken)).status === 403);
+check('warehouse staff can sign in but cannot read the office dashboard', whStaff.status === 201 && whLogin.status === 200 && (await get('/api/overview', whToken)).status === 403);
 const whA = await post('/api/warehouse/warehouses', whToken, { name: `مخزن أ ${Date.now()}` });
 const whB = await post('/api/warehouse/warehouses', whToken, { name: `مخزن ب ${Date.now()}` });
 const whItem = await post('/api/warehouse/products', whToken, { name: `صنف مخازن ${Date.now()}`, category: 'other', unit: 'عبوة' });
@@ -545,8 +445,8 @@ const junk = [
 const junkRoutes = [
   ['POST', '/api/locations'], ['POST', '/api/reports'], ['POST', '/api/daily-reports'],
   ['POST', '/api/shifts/idle'], ['POST', '/api/presence'], ['POST', '/api/visits/check-in'],
-  ['POST', '/api/products'], ['POST', '/api/customers'], ['PUT', '/api/products/nope/prices'],
-  ['PATCH', '/api/products/nope'], ['GET', '/api/products?category=%'], ['GET', '/api/customers?q=%25'],
+  ['POST', '/api/customers'],
+  ['GET', '/api/customers?q=%25'],
   ['POST', `/api/visits/${crypto.randomUUID()}/check-out`], ['POST', '/api/reps'], ['POST', '/api/me/password'],
   ['GET', '/api/visits?date=9999-99-99'], ['GET', '/api/me/summary?date=nonsense'],
   ['GET', '/api/kpis?from=x&to=y'], ['GET', '/api/monthly?month=x'], ['GET', '/api/idle-reports?limit=Infinity'],

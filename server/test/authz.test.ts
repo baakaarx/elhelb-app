@@ -104,34 +104,6 @@ function adminOnlyRoutes(): Array<[string, string, object?]> {
   ];
 }
 
-test('an engineer is refused the buying side, and the refusal is real', async () => {
-  // Listed in the route contract above; checked here against the running app because a list is not
-  // a proof — this is the one that would catch an admin route accidentally mounted on `auth` only.
-  const warehouseId = (await client.post('/api/warehouse/warehouses').set(asAdmin(adminToken)).send({ name: `مخزن صلاحيات ${Date.now()}` })).body.warehouse.id;
-  const productId = (await client.post('/api/warehouse/products').set(asAdmin(adminToken)).send({ name: `صنف صلاحيات ${Date.now()}`, category: 'other', unit: 'كيس' })).body.product.id;
-  await client.post('/api/warehouse/movements').set(asAdmin(adminToken)).send({ id: crypto.randomUUID(), kind: 'opening', productId, toWarehouseId: warehouseId, qty: 5 });
-  const purchase = { id: crypto.randomUUID(), warehouseId, productId, supplier: 'مورد', unitCost: 10, qty: 1 };
-  // Asked one at a time: a supertest request does not start until it is awaited, so building the
-  // whole list up front would dispatch them all after the test had already moved on.
-  const attempts: Array<[string, () => Promise<{ status: number }>]> = [
-    ['GET purchases', () => client.get('/api/stock/purchases').set(as(repToken))],
-    ['GET suppliers', () => client.get('/api/stock/suppliers').set(as(repToken))],
-    ['GET profit', () => client.get('/api/sales/profit?from=2026-01-01&to=2026-01-02').set(as(repToken))],
-    ['POST purchases', () => client.post('/api/stock/purchases').set(as(repToken)).send(purchase)],
-    ['POST cancel', () => client.post(`/api/stock/purchases/${purchase.id}/cancel`).set(as(repToken)).send({ reason: 'محاولة' })],
-    ['GET supplier payments', () => client.get('/api/stock/supplier-payments').set(as(repToken))],
-    ['POST supplier payment', () => client.post('/api/stock/supplier-payments').set(as(repToken)).send({ id: crypto.randomUUID(), supplier: 'مورد', amount: 1 })],
-    ['GET expenses', () => client.get('/api/stock/expenses').set(as(repToken))],
-    ['POST expenses', () => client.post('/api/stock/expenses').set(as(repToken)).send({ id: crypto.randomUUID(), category: 'rent', amount: 10, spentOn: '2026-10-01' })],
-  ];
-  for (const [label, call] of attempts) {
-    const response = await call();
-    assert.ok([401, 403].includes(response.status), `${label} was allowed for an engineer: ${response.status}`);
-  }
-  // And the manager can, so the refusal above is about the role and not a broken route.
-  assert.equal((await client.post('/api/stock/purchases').set(asAdmin(adminToken)).send(purchase)).status, 201);
-});
-
 test('an engineer is refused by every manager route', async () => {
   const refused: string[] = [];
   for (const [method, path, body] of adminOnlyRoutes()) {
@@ -279,23 +251,11 @@ test('every route is either in the contract or declared public', async () => {
     'PATCH /api/reports/:id', 'DELETE /api/reports/:id', 'PATCH /api/daily-reports/:id',
     'GET /api/customers/areas', 'POST /api/customers/assign-area',
     'PATCH /api/customers/:id', 'DELETE /api/customers/:id',
-    'POST /api/customers/:id/assign', 'POST /api/products', 'PATCH /api/products/:id',
-    'PUT /api/products/:id/prices', 'DELETE /api/products/:id', 'POST /api/orders/:id/price',
-    // Cancelling a sent order is the office's call: the engineer already withdrew it by not sending it.
-    'POST /api/orders/:id/cancel',
-    'DELETE /api/visits/:id', 'PATCH /api/price-tiers/:id', 'POST /api/price-tiers',
-    'DELETE /api/price-tiers/:id', 'POST /api/security/mock-location',
-    'GET /api/sales/options/:list',
+    'POST /api/customers/:id/assign',
+    'DELETE /api/visits/:id', 'POST /api/security/mock-location',
     // The manager's browser notifications: subscribe, test, and status are office controls.
     'GET /api/push/web/status', 'POST /api/push/web/subscribe',
     'POST /api/push/web/unsubscribe', 'POST /api/push/web/test',
-    // The buying side. A field engineer may see his own customers and his own route; what the
-    // company pays for the goods it sells him is not part of his job, and a leaked cost is a leaked
-    // margin. The profit report is the same decision: it is the office's number, not the field's.
-    'GET /api/stock/purchases', 'POST /api/stock/purchases', 'POST /api/stock/purchases/:id/cancel',
-    'GET /api/stock/suppliers', 'GET /api/sales/profit',
-    'POST /api/stock/supplier-payments', 'GET /api/stock/supplier-payments',
-    'GET /api/stock/expenses', 'POST /api/stock/expenses',
   ]);
   const engineerRoutes = new Set([
     'GET /api/health',            // liveness probes and the bootstrap screen
@@ -305,29 +265,19 @@ test('every route is either in the contract or declared public', async () => {
     'GET /api/auth/providers',    // which buttons to show, before sign-in
     'GET /api/auth/me', 'POST /api/me/password', 'POST /api/auth/logout', 'DELETE /api/me',
     'GET /api/me/2fa', 'POST /api/me/2fa/enable', 'POST /api/me/2fa/confirm', 'DELETE /api/me/2fa',
-    'GET /api/me/shift', 'GET /api/me/summary', 'GET /api/me/order-invoice-notices',
-    'POST /api/me/order-invoice-notices/:orderId/read',
+    'GET /api/me/shift', 'GET /api/me/summary',
     'POST /api/shifts/start', 'POST /api/shifts/stop', 'POST /api/shifts/idle',
     'POST /api/presence', 'POST /api/locations', 'POST /api/visits/check-in',
-    'POST /api/visits/:id/check-out', 'POST /api/orders', 'PATCH /api/orders/:id',
-    'POST /api/orders/:id/send', 'POST /api/reports', 'GET /api/reports', 'GET /api/reports/:id',
+    'POST /api/visits/:id/check-out', 'POST /api/reports', 'GET /api/reports', 'GET /api/reports/:id',
     // The engineer adds the customers he brings, assigned to himself; the office keeps the
     // edits, the deletes and every other assignment.
     'POST /api/customers',
-    'GET /api/customers', 'GET /api/products', 'GET /api/visits', 'GET /api/orders',
-    'GET /api/idle-reports', 'GET /api/work-priorities', 'GET /api/price-tiers',
+    'GET /api/customers', 'GET /api/visits',
+    'GET /api/idle-reports', 'GET /api/work-priorities',
     'GET /api/push/status', 'POST /api/push/token', 'DELETE /api/push/token',
     'GET /api/reps/:id/route',
-    // Field collections: the engineer submits his own; `PATCH /:id` and the delete are manager
-    // decisions, guarded inside the router because the same mount serves both.
-    'POST /api/field-collections/', 'GET /api/field-collections/', 'GET /api/field-collections/mine',
-    'GET /api/field-collections/:id/image', 'PATCH /api/field-collections/:id',
-    'DELETE /api/field-collections/:id',
-    // Stock and warehouse: engineers count and read; the settlement screen is manager-only,
-    // checked inside `stock.ts` where the routes are declared.
-    'POST /api/stock/counts', 'GET /api/stock/settlements',
-    'POST /api/stock/lots', 'POST /api/stock/lots/assign', 'GET /api/stock/lots',
-    'GET /api/stock/expiring', 'GET /api/warehouse/products', 'POST /api/warehouse/products',
+    // Stock and warehouse: the warehouse router is the field's whole stock surface.
+    'GET /api/warehouse/products', 'POST /api/warehouse/products',
     'GET /api/warehouse/warehouses', 'POST /api/warehouse/warehouses', 'GET /api/warehouse/stock',
     // The live availability view: the one warehouse read the field is allowed, guarded by an
     // explicit path exemption in warehouse.ts rather than by this list.
@@ -345,7 +295,7 @@ test('every route is either in the contract or declared public', async () => {
    * every route inside inherits it — listing each would be a copy that drifts. The test asserts the
    * prefix really is mounted with a manager guard, so this is a checked claim, not an assumption.
    */
-  const adminPrefixes = ['/api/sales', '/api/sales-insights', '/api/agent'];
+  const adminPrefixes = ['/api/agent'];
   for (const prefix of adminPrefixes) {
     const mountLine = appSource.split('\n').find(line => line.includes(`app.use('${prefix}'`));
     assert.ok(mountLine, `${prefix} مذكور كإداري بس مش متصل في app.ts`);
@@ -372,40 +322,3 @@ test('every route is either in the contract or declared public', async () => {
   assert.deepEqual(stale, [], `قوائم فيها مسارات مالها وجود:\n${stale.join('\n')}`);
 });
 
-/*
- * A warehouse account is an `admin` whose session is confined to /api/warehouse/*. That confinement
- * lives in `requireAuth`, one line away from any future route, and nothing asserted it: the dashboard
- * hides the stock screens from this account, so a leak would only surface through the API — exactly
- * the path the confinement exists to close.
- *
- * The lot routes matter most. `GET /api/stock/lots` without a `warehouseId` returns every lot in
- * every warehouse, and `POST /api/stock/lots` receives goods into any warehouse a caller names. A
- * warehouse account has no warehouse of its own in this schema (there is no user-to-warehouse link
- * yet), so «its own lots» cannot be expressed and the account is refused entirely. When that link is
- * added, this test is the place to change: the account should read and receive against its own
- * warehouse only, not all of them.
- */
-test('a warehouse account cannot reach the stock lot ledger', async () => {
-  const created = await client.post('/api/staff').set(asAdmin(adminToken))
-    .send({ name: 'مسؤول مخزن', email: 'warehouse.authz@test.local', password: 'WarehousePass123!', accessScope: 'warehouse' });
-  assert.ok([200, 201].includes(created.status), JSON.stringify(created.body));
-  const token = await login('warehouse.authz@test.local', 'WarehousePass123!');
-  const account = { 'X-Mandoub-Token': token, 'X-Mandoub-Client': 'admin' };
-
-  const attempts: Array<[string, () => Promise<{ status: number }>]> = [
-    ['GET all lots', () => client.get('/api/stock/lots').set(account)],
-    ['GET expiring', () => client.get('/api/stock/expiring').set(account)],
-    ['POST receive a lot', () => client.post('/api/stock/lots').set(account)
-      .send({ id: crypto.randomUUID(), warehouseId: 'any', productId: 'any', batch: 'B1', expiresOn: '2027-01-01', qty: 1 })],
-    ['POST assign a lot', () => client.post('/api/stock/lots/assign').set(account)
-      .send({ id: crypto.randomUUID(), warehouseId: 'any', productId: 'any', lotId: 'any', qty: 1 })],
-  ];
-  for (const [label, call] of attempts) {
-    const response = await call();
-    assert.equal(response.status, 403, `${label} was not refused for a warehouse account: ${response.status}`);
-  }
-
-  // And the office is still allowed, so the refusals above are about the account and not a broken route.
-  const office = await client.get('/api/stock/lots').set(asAdmin(adminToken));
-  assert.equal(office.status, 200, JSON.stringify(office.body));
-});
