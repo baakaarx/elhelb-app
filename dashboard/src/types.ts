@@ -149,12 +149,6 @@ export interface Overview {
   /** Last scheduled retention sweep in this server process failed; absent on older servers. */
   cleanupFailed?: boolean;
   newReports: number;
-  /** Sent orders waiting for the office to price them — the badge on the orders tab. */
-  sentOrders?: number;
-  /** Monotonic marker for newly received orders, including deliveries missed while disconnected. */
-  latestOrderNoticeId?: number;
-  latestOrderNoticeOrderId?: string | null;
-  latestOrderNoticeSold?: boolean;
   /** Server-side staleness threshold (STALE_GPS_MINUTES), so both sides agree. */
   staleGpsMinutes?: number;
 }
@@ -332,8 +326,6 @@ export interface RepImpact {
   locations: number;
   visits: number;
   openVisits: number;
-  orders: number;
-  pendingOrders: number;
   /** Field reports only — a collection receipt is counted below, not here. */
   reports: number;
   /** `reports` rows with type='collection' and money: a receipt, not a report. */

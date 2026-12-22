@@ -594,18 +594,11 @@ export function createApp(overrides: Partial<Config> = {}) {
     // deactivated must keep his last position on it. The reserved row that owns a deleted account's
     // receipts is excluded explicitly — it is inactive, but so is a real engineer on leave.
     const reps = store.all("SELECT * FROM users WHERE role='rep' AND id<>? ORDER BY created_at, name", DELETED_REP_ID).map(repSnapshot);
-    // The orders tab's badge: what the field sent and the office has not opened yet.
-    const sentOrders = (store.get("SELECT COUNT(*) AS c FROM orders o WHERE o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AND NOT EXISTS(SELECT 1 FROM cancelled_orders_v1 c WHERE c.order_id=o.id)")?.c as number) || 0;
-    const latestNotice = store.get("SELECT id,metadata FROM audit_log WHERE action='order.notification' ORDER BY id DESC LIMIT 1");
-    const latestOrderNoticeId = Number(latestNotice?.id || 0);
-    let latestOrderNoticeOrderId:string|null=null;
-    try { const value=JSON.parse(String(latestNotice?.metadata || '{}')).orderId; if(typeof value==='string') latestOrderNoticeOrderId=value; } catch { /* old audit records may be malformed */ }
-    const latestOrderNoticeSold=!!(latestOrderNoticeOrderId && store.get('SELECT 1 FROM office_sales_v1 WHERE order_id=?',latestOrderNoticeOrderId));
     const newReports = ((store.get("SELECT COUNT(*) AS c FROM reports WHERE status='new'")?.c as number) || 0)
       + ((store.get("SELECT COUNT(*) AS c FROM daily_reports WHERE status='new'")?.c as number) || 0);
     // The dashboard needs the same staleness threshold the alerts use, otherwise the map and
     // the alert list disagree about who lost their signal.
-    return { reps, serverTime: Date.now(), timezone: config.timezone, retentionDays: config.retentionDays, cleanupFailed, newReports, sentOrders, latestOrderNoticeId, latestOrderNoticeOrderId, latestOrderNoticeSold, staleGpsMinutes: config.staleGpsMinutes };
+    return { reps, serverTime: Date.now(), timezone: config.timezone, retentionDays: config.retentionDays, cleanupFailed, newReports, staleGpsMinutes: config.staleGpsMinutes };
   }
   function reportRow(id: string) {
     return store.get(`SELECT r.id, r.user_id AS userId, r.shift_id AS shiftId, r.type, r.title, r.body, r.customer, r.amount,
@@ -1158,8 +1151,6 @@ export function createApp(overrides: Partial<Config> = {}) {
       locations: count('SELECT COUNT(*) AS c FROM locations WHERE user_id=?', user.id),
       visits: count('SELECT COUNT(*) AS c FROM visits WHERE user_id=?', user.id),
       openVisits: count("SELECT COUNT(*) AS c FROM visits WHERE user_id=? AND status='open'", user.id),
-      orders: count('SELECT COUNT(*) AS c FROM orders WHERE user_id=?', user.id),
-      pendingOrders: count("SELECT COUNT(*) AS c FROM orders o WHERE o.user_id=? AND o.status IN ('sent','priced') AND NOT EXISTS(SELECT 1 FROM office_sales_v1 s WHERE s.order_id=o.id) AND NOT EXISTS(SELECT 1 FROM cancelled_orders_v1 c WHERE c.order_id=o.id)", user.id),
       reports: count("SELECT COUNT(*) AS c FROM reports WHERE user_id=? AND NOT (type='collection' AND amount>0)", user.id),
       // Money rows are not «تقارير»: the confirm step must name them, or the manager agrees to
       // a smaller number than he removes.
@@ -1717,8 +1708,6 @@ export function createApp(overrides: Partial<Config> = {}) {
       if (String((error as Error).message).includes('UNIQUE')) { res.status(409).json({ error: 'الاسم موجود بالفعل في القائمة — ادمج العميلين الأول.', code: 'CUSTOMER_EXISTS' }); return; }
       throw error;
     }
-    if ((data.active !== undefined || data.name !== undefined || data.phone !== undefined)
-      && store.get('SELECT 1 FROM orders WHERE customer_id=? LIMIT 1', id)) io.to('admins').emit('order', {customerChanged:true});
     invalidateKpis(); broadcast();
     res.json({ customer: asCustomer(store.get(`${CUSTOMER_SELECT} WHERE c.id=?`, id)) });
   });
