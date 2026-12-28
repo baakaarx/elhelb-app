@@ -121,3 +121,13 @@ test('the office path itself is unchanged', async () => {
   const refused = await client.post('/api/customers').set(wh).send({ name: 'عميل مخزن' });
   assert.equal(refused.status, 403, JSON.stringify(refused.body));
 });
+
+test('the app sheet shape — untouched optional fields sent as empty strings — is accepted', async () => {
+  // NewCustomerSheet sends every field on every submit, blanks included. The schema must keep
+  // accepting that shape: tightening an optional field to non-empty would refuse every engineer
+  // who only typed a name, with a validation error that reads like a permission problem.
+  const created = await client.post('/api/customers').set(repA)
+    .send({ name: 'عميل الورقة الفاضية', phone: '', governorate: '', district: '', village: '', notes: '' });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.equal(created.body.customer.repId, repAId);
+});

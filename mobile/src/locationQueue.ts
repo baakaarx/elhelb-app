@@ -7,6 +7,7 @@ export async function replayLocationOutbox(
   queue: Pick<Outbox, 'remove' | 'reject' | 'bump'>,
   send: (points: GeoPoint[]) => Promise<{ accepted: number; duplicates: number; refused?: Array<{ id: string; code: string }> }>,
 ): Promise<number> {
+  const attemptsById = new Map(items.map(item => [item.key, item.attempts]));
   const locations: GeoPoint[] = [];
   for (const item of items) {
     if (item.kind !== 'location') continue;
@@ -37,7 +38,18 @@ export async function replayLocationOutbox(
       throw new Error('تعذر التأكد من وصول نقاط الموقع للسيرفر.');
     }
     return refused.map(item => ({ id: item.id, code: item.code }));
-  }, id => queue.remove(id), async (id, code) => { await queue.bump(id); await queue.reject(id, code); });
+  }, id => queue.remove(id), async (id, code) => {
+    /*
+     * A fix refused for being outside its shift is refused deterministically: the server widens
+     * the window by the tolerated clock skew, so what remains lies well outside a window that
+     * never moves unless the office rewrites the closing time. Rejected rows are only resent on
+     * a manual retry, so a second refusal (attempts >= 1) means that retry already happened —
+     * drop the row instead of notifying forever. Every other reason keeps the kept-for-review
+     * behaviour: those can be fixed on the phone (clock, mock provider) and then succeed.
+     */
+    if (code === 'LOCATION_OUTSIDE_SHIFT' && (attemptsById.get(id) ?? 0) >= 1) { await queue.remove(id); return; }
+    await queue.bump(id); await queue.reject(id, code);
+  });
 }
 
 /**

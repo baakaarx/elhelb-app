@@ -1509,8 +1509,18 @@ export function createApp(overrides: Partial<Config> = {}) {
         if (!shiftCache.has(p.shiftId)) shiftCache.set(p.shiftId, store.get('SELECT * FROM shifts WHERE id=? AND user_id=?', p.shiftId, res.locals.user.id));
         const shift = shiftCache.get(p.shiftId);
         const recordedAt = shift ? stamped(p.recordedAt, shift) : p.recordedAt;
-        const outside = !shift || recordedAt > (shift.ended_at ?? now) + 5000 || recordedAt < cutoff
-          || (recordedAt === p.recordedAt && recordedAt < Number(shift.started_at));
+        /*
+         * The shift window is widened by the tolerated clock skew at both ends. `ended_at` is
+         * stamped by this server when the day is closed, but the fix was stamped by the phone: a
+         * handset whose clock runs a minute ahead records its last fix of the day "after" the
+         * close, and the old five-second grace refused exactly that fix — the tail of the route —
+         * leaving a point on the phone that could only be rescued by the office rewriting the
+         * closing time, which in practice nobody does. The same minute behind refuses the first
+         * fixes of the day. A fix within the tolerated skew of either edge is indistinguishable
+         * from that honest tail/head, so it belongs to the shift; a fix further out still does not.
+         */
+        const outside = !shift || recordedAt > (shift.ended_at ?? now) + CLOCK_SKEW_TOLERANCE_MS || recordedAt < cutoff
+          || (recordedAt === p.recordedAt && recordedAt < Number(shift.started_at) - CLOCK_SKEW_TOLERANCE_MS);
         if (outside) { refused.push({ id: p.id, code: 'LOCATION_OUTSIDE_SHIFT' }); continue; }
         /*
          * A fix no vehicle could have produced is refused before it is stored, and refused alone.

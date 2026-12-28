@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { E2E_ADMIN, E2E_API } from './fixtures';
 
-test('النقاط المرفوضة تبقى على الهاتف مع تنبيه والمزامنة لا تحجب النقاط السليمة',async({page})=>{
+test('نقطة خارج الوردية تُحفظ مع تنبيه ثم تُحذف بعد محاولة يدوية مرفوضة، والمزامنة لا تحجب النقاط السليمة',async({page})=>{
  const login=await page.request.post(`${E2E_API}/api/auth/login`,{data:E2E_ADMIN});expect(login.ok()).toBeTruthy();
  const admin=(await login.json()).token;
  const email=`gps-replay-${Date.now()}@test.example`,password='RepPassword123!';
@@ -27,5 +27,5 @@ test('النقاط المرفوضة تبقى على الهاتف مع تنبيه
  await page.getByRole('tab',{name:'حسابي'}).click();await page.getByRole('button',{name:'فهمت أن المسار قد يكون ناقصًا'}).click();
  await expect(page.getByText(/تعذر حفظ بعض نقاط الموقع على الهاتف/)).toHaveCount(0);await expect(page.getByText(/نقطة موقع محفوظة على الهاتف لم يقبلها السيرفر/).first()).toBeVisible();
  await page.getByRole('button',{name:'مزامنة الآن'}).click();
- await expect.poll(async()=>page.evaluate((id)=>JSON.parse(localStorage.getItem('mandoub.outbox')||'[]').find((x:{key:string})=>x.key===id)?.attempts,bad)).toBeGreaterThan(1);
+ await expect.poll(async()=>page.evaluate((id)=>JSON.parse(localStorage.getItem('mandoub.outbox')||'[]').some((x:{key:string})=>x.key===id),bad)).toBe(false);
 });
