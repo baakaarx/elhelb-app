@@ -29,7 +29,7 @@ const ids={ok1:randomUUID(),bad:randomUUID(),ok2:randomUUID(),ok3:randomUUID(),c
 const point=(id:string,at:number):GeoPoint=>({id,shiftId:shift,lat:31.2,lng:29.9,accuracy:8,speed:null,heading:null,battery:null,recordedAt:at});
 
 test('a point before the shift starts is refused alone, the other three are stored',async()=>{
- const points=[point(ids.ok1,started+600000),point(ids.bad,started-2000),point(ids.ok2,started+1200000),point(ids.ok3,started+1800000)];
+ const points=[point(ids.ok1,started+600000),point(ids.bad,started-11*60000),point(ids.ok2,started+1200000),point(ids.ok3,started+1800000)];
  const response=await client.post('/api/locations').set(auth).send({points});
  assert.equal(response.status,200,'the batch is not refused as a whole');
  assert.equal(response.body.accepted,3,'three fixes were stored');
@@ -42,7 +42,7 @@ test('a point before the shift starts is refused alone, the other three are stor
 });
 
 test('replaying the same batch stores nothing twice and still names the offender',async()=>{
- const points=[point(ids.ok1,started+600000),point(ids.bad,started-2000),point(ids.ok2,started+1200000),point(ids.ok3,started+1800000)];
+ const points=[point(ids.ok1,started+600000),point(ids.bad,started-11*60000),point(ids.ok2,started+1200000),point(ids.ok3,started+1800000)];
  const response=await client.post('/api/locations').set(auth).send({points});
  assert.equal(response.status,200);
  assert.equal(response.body.accepted,0,'an idempotent retry stores nothing new');
