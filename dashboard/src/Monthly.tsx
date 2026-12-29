@@ -39,8 +39,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
     distanceMeters: a.distanceMeters + r.distanceMeters,
     reports: a.reports + r.reports,
     dailyReports: a.dailyReports + r.dailyReports,
-    collected: a.collected + r.collected,
-  }), { visits: 0, visitsCompleted: 0, distanceMeters: 0, reports: 0, dailyReports: 0, collected: 0 }), [rows]);
+  }), { visits: 0, visitsCompleted: 0, distanceMeters: 0, reports: 0, dailyReports: 0 }), [rows]);
 
   // Excel (.xlsx) only: it carries the encoding and the columns inside the file, so Arabic
   // opens correctly on any machine. The CSV endpoints still exist for integrations.
@@ -91,7 +90,6 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
         <div className="card stat"><span className="muted small">التقارير اليومية</span><strong>{formatNumber(totals.dailyReports)}</strong><small className="muted">الورقة الرسمية</small></div>
         <div className="card stat"><span className="muted small">التقارير الميدانية</span><strong>{formatNumber(totals.reports)}</strong><small className="muted">تقارير ميدانية</small></div>
         <div className="card stat"><span className="muted small">المسافة المقطوعة</span><strong>{formatNumber(totals.distanceMeters / 1000)} كم</strong><small className="muted">تقديرية</small></div>
-        <div className="card stat"><span className="muted small">مبالغ ميدانية قديمة</span><strong>{formatNumber(totals.collected)}</strong><small className="muted">ج.م</small></div>
       </div>
 
       <div className="panel">
@@ -101,7 +99,7 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
             <table className="kpi-table">
               <thead>
                 <tr>
-                  <th>المهندس</th><th>المنطقة</th><th>زيارات</th><th>مكتملة</th><th>متوسط الزيارة</th><th>مسافة (كم)</th><th>تقارير ميدانية</th><th>تقارير يومية</th><th>مبالغ ميدانية قديمة (ج.م)</th><th>آخر إشارة</th>
+                  <th>المهندس</th><th>المنطقة</th><th>زيارات</th><th>مكتملة</th><th>متوسط الزيارة</th><th>مسافة (كم)</th><th>تقارير ميدانية</th><th>تقارير يومية</th><th>آخر إشارة</th>
                 </tr>
               </thead>
               <tbody>
@@ -115,14 +113,13 @@ export default function Monthly({ reps, timezone }: { reps: Rep[]; timezone?: st
                     <td className="mono">{formatNumber(r.distanceMeters / 1000)}</td>
                     <td className="mono">{formatNumber(r.reports)}</td>
                     <td className="mono"><strong>{formatNumber(r.dailyReports)}</strong></td>
-                    <td className="mono">{r.collected ? formatNumber(r.collected) : '—'}</td>
                     <td>{r.lastFixAt ? ago(r.lastFixAt) : '—'}</td>
                   </tr>
                 ))}
               </tbody>
               <tfoot>
                 <tr>
-                  <td>الإجمالي</td><td>—</td><td>{formatNumber(totals.visits)}</td><td>{formatNumber(totals.visitsCompleted)}</td><td>—</td><td>{formatNumber(totals.distanceMeters / 1000)}</td><td>{formatNumber(totals.reports)}</td><td>{formatNumber(totals.dailyReports)}</td><td>{formatNumber(totals.collected)}</td><td>—</td>
+                  <td>الإجمالي</td><td>—</td><td>{formatNumber(totals.visits)}</td><td>{formatNumber(totals.visitsCompleted)}</td><td>—</td><td>{formatNumber(totals.distanceMeters / 1000)}</td><td>{formatNumber(totals.reports)}</td><td>{formatNumber(totals.dailyReports)}</td><td>—</td>
                 </tr>
               </tfoot>
             </table>

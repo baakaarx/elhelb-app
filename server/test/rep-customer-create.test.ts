@@ -113,13 +113,6 @@ test('the office path itself is unchanged', async () => {
   assert.equal(assigned.status, 201, JSON.stringify(assigned.body));
   assert.equal(assigned.body.customer.repId, repBId);
 
-  // And a warehouse account still cannot reach the customer book at all.
-  const staff = await client.post('/api/staff').set(admin)
-    .send({ name: 'أمين', email: 'wh@repcust.test', password: 'Warehouse12345!', accessScope: 'warehouse' });
-  assert.equal(staff.status, 201, JSON.stringify(staff.body));
-  const wh = headers(await login('wh@repcust.test', 'Warehouse12345!'), 'admin');
-  const refused = await client.post('/api/customers').set(wh).send({ name: 'عميل مخزن' });
-  assert.equal(refused.status, 403, JSON.stringify(refused.body));
 });
 
 test('the app sheet shape — untouched optional fields sent as empty strings — is accepted', async () => {

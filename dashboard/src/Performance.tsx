@@ -46,9 +46,8 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
     visits: acc.visits + row.visits,
     distanceMeters: acc.distanceMeters + row.distanceMeters,
     reports: acc.reports + row.reports,
-    collected: acc.collected + row.collected,
     dailyReports: acc.dailyReports + row.dailyReports,
-  }), { visits: 0, distanceMeters: 0, reports: 0, collected: 0, dailyReports: 0 }), [rows]);
+  }), { visits: 0, distanceMeters: 0, reports: 0, dailyReports: 0 }), [rows]);
 
   const applyPreset = (days: number) => setRangeOverride({
     from: daysAgo(days - 1),
@@ -88,7 +87,6 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
         <div className="card stat"><span className="muted small">إجمالي الزيارات</span><strong>{formatNumber(totals.visits)}</strong><small className="muted">{formatNumber(totals.dailyReports)} تقرير يومي</small></div>
         <div className="card stat"><span className="muted small">المسافة المقطوعة</span><strong>{formatNumber(totals.distanceMeters / 1000)} كم</strong><small className="muted">تقديرية</small></div>
         <div className="card stat"><span className="muted small">تقارير الميدان</span><strong>{formatNumber(totals.reports)}</strong><small className="muted">ميداني</small></div>
-        <div className="card stat"><span className="muted small">مبالغ ميدانية قديمة</span><strong>{formatNumber(totals.collected)}</strong><small className="muted">ج.م</small></div>
       </div>
       <div className="panel">
         <h3 className="panel-title">مقارنة الفريق · {from} ← {to}</h3>
@@ -98,7 +96,7 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
               <thead>
                 <tr>
                   <th>المهندس</th><th>المنطقة المسجلة / الموقع</th><th>أيام نشاط</th><th>زيارات</th><th>متوسط الزيارة</th>
-                  <th>مسافة (كم)</th><th>تقارير</th><th>مبالغ ميدانية قديمة (ج.م)</th><th>تقارير يومية</th><th>آخر إشارة</th>
+                  <th>مسافة (كم)</th><th>تقارير</th><th>تقارير يومية</th><th>آخر إشارة</th>
                 </tr>
               </thead>
               <tbody>
@@ -108,7 +106,7 @@ export default function Performance({ reps, staleGpsMinutes = 10, timezone }: { 
                 <tr>
                   <td>الإجمالي</td><td>—</td><td>—</td><td>{formatNumber(totals.visits)}</td><td>—</td>
                   <td>{formatNumber(totals.distanceMeters / 1000)}</td><td>{formatNumber(totals.reports)}</td>
-                  <td>{formatNumber(totals.collected)}</td><td>{formatNumber(totals.dailyReports)}</td><td>—</td>
+                  <td>{formatNumber(totals.dailyReports)}</td><td>—</td>
                 </tr>
               </tfoot>
             </table>
@@ -138,7 +136,6 @@ function KpiTableRow({ row, rep, staleMinutes, timezone }: { row: KpiRow; rep?: 
       <td>{durationText(row.avgVisitSeconds)}</td>
       <td className="mono">{formatNumber(row.distanceMeters / 1000)}</td>
       <td className="mono">{formatNumber(row.reports)}</td>
-      <td className="mono">{row.collected ? formatNumber(row.collected) : '—'}</td>
       <td className="mono">{formatNumber(row.dailyReports)}</td>
       <td>{row.lastFixAt ? ago(row.lastFixAt) : '—'}</td>
     </tr>

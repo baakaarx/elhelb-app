@@ -337,16 +337,6 @@ export async function checkOutVisit(id: string, body: CheckOutBody, expectedToke
   return result;
 }
 
-/* ---------------------------------------------- تحصيل الميدان: طلب بيتأكده المكتب */
-
-export type FieldCollection = {
-  id: string; customerId: string; customerName: string; amount: number; note: string;
-  status: 'pending' | 'approved' | 'rejected'; decidedByName?: string; decidedAt?: number | null;
-  /** ليه المكتب رفض. فاضي على الطلبات المعلّقة، وبيظهر للمهندس في قائمته. */
-  reason?: string;
-  receiptId?: string | null; createdAt: number; hasImage?: boolean;
-};
-
 /**
  * العميل الجديد اللي المهندس بيجيبه: بيتسجّل في السيرفر باسمه هو — الإسناد ذاتي، ونوع السعر
  * والمكتب بيقرروا بعد كده. الطلب بيرجع العميل عشان القائمة تتحدّث فورًا.
@@ -354,11 +344,3 @@ export type FieldCollection = {
 export const createCustomer = (input: { name: string; phone?: string; governorate?: string; district?: string; village?: string; notes?: string }) =>
   post<{ customer: Customer }>('/api/customers', input);
 
-/** صنف واحد في شاشة «المخزن»: الكمية من المخازن مباشرة، لحظة القراءة. */
-export type AvailableItem = { id: string; name: string; category: string; unit: string; unitSize: string; qty: number };
-
-/**
- * الرصيد المتاح لايف من السيرفر — نفس أرقام شاشة المكتب، من غير تخزين محلي: المهندس بيراجع
- * الاستوك وهو عايزه الآن، مش نسخة امتحنت من أسبوع.
- */
-export const availableStock = () => get<{ items: AvailableItem[] }>('/api/warehouse/available');

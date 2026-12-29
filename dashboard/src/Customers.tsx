@@ -244,7 +244,7 @@ export default function Customers() {
             <table className="kpi-table">
               <thead>
                 <tr>
-                  <th>العميل</th><th>المهندس</th><th>المرحلة</th><th>نوع السعر</th><th>الزيارات</th><th></th>
+                  <th>العميل</th><th>المهندس</th><th>المرحلة</th><th>الزيارات</th><th></th>
                 </tr>
               </thead>
               <tbody>
@@ -275,10 +275,7 @@ export default function Customers() {
                       {busyRow === customer.id ? <small>جارٍ الحفظ…</small> : null}
                     </td>
                     <td><span className={customer.stage === 'lost' ? 'pill warn' : 'pill'}>{customerStageLabels[customer.stage]}</span></td>
-                    <td>
-                      {customer.priceTierName || <span className="pill warn" title="نوع السعر مش محدد له">باليد</span>}
-                    </td>
-                    <td>
+                                        <td>
                       <span className="mono">{formatNumber(customer.visitCount)}</span>
                       {customer.openVisits ? <em className="pill ok"> جارية</em> : null}
                       <small>{customer.lastVisitAt ? ago(customer.lastVisitAt) : 'ما اتزارش'}</small>

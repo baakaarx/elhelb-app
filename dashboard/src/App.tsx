@@ -14,7 +14,6 @@ import Performance from './Performance';
 import AgentPanel from './AgentPanel';
 import Monthly from './Monthly';
 import Customers from './Customers';
-import Warehouses from './Warehouses';
 import Staff from './Staff';
 import SearchableList from './SearchableList';
 import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, RouteResponse, User, Visit } from './types';
@@ -242,7 +241,7 @@ export default function App() {
   }, [bumpReports, clearSession]);
 
   useEffect(() => {
-    if (!user || user.role !== 'admin' || user.accessScope === 'warehouse') return;
+    if (!user || user.role !== 'admin') return;
     refresh();
     const socket = io('/', { auth: { token: getToken() }, transports: ['websocket', 'polling'], reconnectionDelayMax: 5000 });
     socketRef.current = socket;
@@ -277,7 +276,7 @@ export default function App() {
   // was always the initial `false` — so a connected dashboard kept asking three endpoints every
   // two seconds instead of every thirty. Re-creating only the timer keeps the socket untouched.
   useEffect(() => {
-    if (!user || user.role !== 'admin' || user.accessScope === 'warehouse') return;
+    if (!user || user.role !== 'admin') return;
     const poll = setInterval(refresh, connected ? 30000 : 2000);
     return () => clearInterval(poll);
   }, [user, refresh, connected]);
@@ -386,11 +385,6 @@ export default function App() {
   if (user === undefined) return <div className="boot">جارٍ التحقق من الجلسة…</div>;
   if (!user) return <Login onLogin={setUser} />;
   if (!isManager(user)) return <EngineerOnlyNotice />;
-  if (user.accessScope === 'warehouse') return <div className="app warehouse-app"><main className="content">
-    <header className="topbar"><div><h1>المخازن</h1><p className="muted small">{user.name}</p></div>
-      <button className="btn ghost sm" onClick={async () => { if (await logout()) clearSession(); }}>خروج</button></header>
-    <Warehouses userId={user.id} />
-  </main></div>;
 
   return (
     <div className="app">
@@ -584,7 +578,7 @@ export default function App() {
         {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} version={reportsVersion} timezone={overview?.timezone} />}
         {tab === 'customers' && <Customers />}
         {tab === 'staff' && <Staff />}
-  {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} minimumPasswordLength={passwordPolicy?.repMinimumLength ?? null} />}
+  {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} minimumPasswordLength={passwordPolicy?.repMinimumLength ?? null} />}
         {tab === 'agent' && <AgentPanel alerts={alerts} onNavigate={navigate} />}
         {tab === 'account' && <Account user={user} overview={overview} onDeleted={clearSession} />}
       </main>
@@ -682,16 +676,10 @@ function impactText(impact: RepImpact): string {
     impact.locations ? `${formatNumber(impact.locations)} نقطة موقع` : '',
     impact.shifts ? `${formatNumber(impact.shifts)} يوم عمل` : '',
   ].filter(Boolean);
-  // A collection receipt is money in the monthly register. It used to be counted as «تقرير»
-  // and erased with the account; the server now refuses the deletion, and this line says why
-  // before the manager clicks rather than after.
-  const money = impact.collectionReceipts
-    ? ` فيه ${formatNumber(impact.collectionReceipts)} إيصال تحصيل بقيمة ${formatNumber(impact.collectionAmount)} ج.م — ده فلوس في السجل المالي، والحذف هيتوقف عندها.`
-    : '';
-  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه يوم عمل مفتوح هيتقفل.' : ''}.${money}`;
+  return `هيُحذف نهائيًا: ${rows.length ? rows.join(' · ') : 'مفيش سجلات ميدانية'}.${impact.trackingNow ? ' فيه يوم عمل مفتوح هيتقفل.' : ''}`;
 }
 
-function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLength }: { reps: Rep[]; onChange: () => void | Promise<void>; timezone?: string; onAddWarehouseStaff: () => void; minimumPasswordLength: number | null }) {
+function Team({ reps, onChange, timezone, minimumPasswordLength }: { reps: Rep[]; onChange: () => void | Promise<void>; timezone?: string; minimumPasswordLength: number | null }) {
   const [error, setError] = useState('');
   const [newRep, setNewRep] = useState({ name: '', email: '', password: '', phone: '', region: '' });
   const [createdReps, setCreatedReps] = useState<Rep[]>([]);
@@ -825,7 +813,6 @@ function Team({ reps, onChange, timezone, onAddWarehouseStaff, minimumPasswordLe
       <div className="panel">
         <h3 className="panel-title">إنشاء حساب مهندس</h3>
         <p className="muted small">أنشئ الحساب من هنا، ثم أرسل للمهندس بريده وكلمة المرور التي اخترتها عبر قناة آمنة. كلمة المرور {minimumPasswordLength === null ? 'بشرط السيرفر' : `${formatNumber(minimumPasswordLength)} أحرف على الأقل`}.</p>
-        <button type="button" className="btn ghost sm" onClick={onAddWarehouseStaff}>إضافة حساب مسؤول مخازن</button>
         <form className="stack" onSubmit={event => void createRep(event)}>
           <div className="two-col">
             <label className="field">

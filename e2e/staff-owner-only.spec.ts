@@ -9,8 +9,8 @@ import { E2E_ADMIN, E2E_API } from './fixtures';
  * a sales clerk who was not the owner saw a full management form and two buttons per row, and
  * each one answered 403.
  *
- * A clerk is created here with `full` scope, because a warehouse account never reaches this
- * screen at all — `App` sends that scope to the warehouse shell before any tab renders.
+ * A clerk is created here with `full` scope: only the oldest full account (the owner)
+ * may manage office accounts, everyone else sees only their own row.
  *
  * This test signs in through the form rather than borrowing `E2E_ADMIN_TOKEN`. That token is
  * process-wide and `session.spec.ts` logs it out for real against the API; every later file
@@ -39,7 +39,7 @@ test('a full-scope clerk who is not the owner sees no account controls that the 
   await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات (GPS)' })).toBeVisible();
 
   await page.getByRole('button', { name: 'حسابات المكتب', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'حسابات المكتب والمخازن' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'حسابات المكتب' })).toBeVisible();
 
   // The account list still loads — it carries this clerk's own row — and says so.
   await expect(page.locator('.staff-row').first()).toBeVisible();
@@ -57,7 +57,7 @@ test('a full-scope clerk who is not the owner sees no account controls that the 
     const response = await fetch('/api/staff', {
       method: 'POST',
       headers: { 'X-Mandoub-Token': token || '', 'X-Mandoub-Client': 'admin', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'محاولة', email: 'attempt@test.example', password: 'WhateverPassword123!', accessScope: 'warehouse' }),
+      body: JSON.stringify({ name: 'محاولة', email: 'attempt@test.example', password: 'WhateverPassword123!' }),
     });
     return response.status;
   });

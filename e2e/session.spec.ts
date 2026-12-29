@@ -53,7 +53,7 @@ test.describe('تسجيل الدخول', () => {
   test('the manager login explains that engineers use the mobile app', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('.login-engineer-note')).toContainText('مهندسو iPhone يستخدمون موقع المهندس');
-    await expect(page.locator('.login-engineer-note')).toContainText('لحسابات المكتب والمخازن');
+    await expect(page.locator('.login-engineer-note')).toContainText('لحسابات المكتب');
     await expect(page.locator('a[href="/app"]')).toHaveCount(0);
   });
 });

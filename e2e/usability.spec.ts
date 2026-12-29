@@ -65,7 +65,7 @@ test('أزرار التعديل وكلمة المرور تفتح النماذج 
   await signIn(page);
   const headers={'X-Mandoub-Token':token,'X-Mandoub-Client':'admin'};
   const send=async(path:string,data:object)=>{const r=await page.request.post(path,{headers,data});expect(r.ok(),await r.text()).toBeTruthy();return r.json();};
-  const staff=(await send('/api/staff',{name:'حساب فتح نموذج',email:`staff-open-${Date.now()}@test.example`,password:'WarehousePassword123!',accessScope:'warehouse'})).user;
+  const staff=(await send('/api/staff',{name:'حساب فتح نموذج',email:`staff-open-${Date.now()}@test.example`,password:'WarehousePassword123!'})).user;
   await page.getByRole('button',{name:'حسابات المكتب',exact:true}).click();
   await page.locator('.staff-row').filter({hasText:staff.email}).getByRole('button',{name:'كلمة مرور جديدة'}).click();
   const staffForm=page.locator('form.panel').filter({has:page.getByRole('heading',{name:`كلمة مرور جديدة لـ ${staff.name}`})});

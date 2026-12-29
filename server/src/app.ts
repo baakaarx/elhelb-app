@@ -26,7 +26,7 @@ import { createNotifier, mountPushRoutes, mountWebPushRoutes } from './pushRoute
 import { configureWebPush } from './webPush.js';
 import { mountDailyReports } from './dailyReportsRoutes.js';
 import { mountTotpRoutes } from './totpRoutes.js';
-import { createWarehouseRouter, createStaffRouter } from './warehouse.js';
+import { createStaffRouter } from './warehouse.js';
 import { buildXlsx, XLSX_CONTENT_TYPE, type CellValue } from './xlsx.js';
 import { contentSecurityPolicy } from './csp.js';
 
@@ -369,7 +369,6 @@ export function createApp(overrides: Partial<Config> = {}) {
   const auth = requireAuth(store);
   mountTotpRoutes(app, { store, auth });
   const adminOnly = requireAuth(store, 'admin');
-  app.use('/api/warehouse', auth, createWarehouseRouter(store));
   app.use('/api/staff', adminOnly, createStaffRouter(store, id => io.in(`user:${id}`).disconnectSockets(true)));
   // «أولويات الشغل» — the morning screen — answers only questions about the books, so it lives in
   // its own module with no dependency beyond the store.
@@ -738,7 +737,7 @@ export function createApp(overrides: Partial<Config> = {}) {
 
   io.use((socket, next) => {
     const user = sessionUser(store, socket.handshake.auth.token);
-    if (!user || user.access_scope === 'warehouse') return next(new Error('Unauthorized'));
+    if (!user) return next(new Error('Unauthorized'));
     socket.data.user = user;
     const session = store.get('SELECT expires_at FROM sessions WHERE token_hash=?', tokenHash(socket.handshake.auth.token));
     socket.data.expiresAt = session?.expires_at || Date.now();
@@ -2756,12 +2755,12 @@ export function createApp(overrides: Partial<Config> = {}) {
     if ('error' in range) { res.status(400).json(range.error); return; }
     res.json({ from: range.from, to: range.to, timezone: config.timezone, rows: kpiRowsFor(range.from, range.to) });
   });
-  const KPI_HEADER = ['المهندس', 'المنطقة', 'أيام النشاط', 'عدد الزيارات', 'متوسط الزيارة (دقيقة)', 'المسافة (كم)', 'التقارير', 'مبالغ ميدانية قديمة غير محاسبية (ج.م)', 'التقارير اليومية'];
-  const KPI_WIDTHS = [26, 18, 12, 14, 16, 12, 12, 14, 14];
+  const KPI_HEADER = ['المهندس', 'المنطقة', 'أيام النشاط', 'عدد الزيارات', 'متوسط الزيارة (دقيقة)', 'المسافة (كم)', 'التقارير', 'التقارير اليومية'];
+  const KPI_WIDTHS = [26, 18, 12, 14, 16, 12, 12, 14];
   function kpiExportRows(from: string, to: string): CellValue[][] {
     return byActivity(kpiRowsFor(from, to)).map(r => [
       r.name, r.region, r.daysWithData, r.visits, r.avgVisitSeconds ? Math.round(r.avgVisitSeconds / 60) : 0,
-      Number((r.distanceMeters / 1000).toFixed(1)), r.reports, r.collected, r.dailyReports,
+      Number((r.distanceMeters / 1000).toFixed(1)), r.reports, r.dailyReports,
     ]);
   }
   app.get('/api/kpis.csv', adminOnly, (req, res) => {
@@ -2886,12 +2885,12 @@ export function createApp(overrides: Partial<Config> = {}) {
     const rows = byActivity(kpiRowsFor(from, to));
     res.json({ month, from, to, timezone: config.timezone, rows });
   });
-  const MONTHLY_HEADER = ['المهندس', 'المنطقة', 'الشهر', 'عدد الزيارات', 'مكتملة', 'متوسط الزيارة (دقيقة)', 'المسافة (كم)', 'التقارير الميدانية', 'التقارير اليومية', 'مبالغ ميدانية قديمة غير محاسبية (ج.م)'];
-  const MONTHLY_WIDTHS = [26, 18, 10, 12, 10, 16, 12, 14, 14, 14];
+  const MONTHLY_HEADER = ['المهندس', 'المنطقة', 'الشهر', 'عدد الزيارات', 'مكتملة', 'متوسط الزيارة (دقيقة)', 'المسافة (كم)', 'التقارير الميدانية', 'التقارير اليومية'];
+  const MONTHLY_WIDTHS = [26, 18, 10, 12, 10, 16, 12, 14, 14];
   function monthlyExportRows(month: string, from: string, to: string): CellValue[][] {
     return byActivity(kpiRowsFor(from, to)).map(r => [
       r.name, r.region, month, r.visits, r.visitsCompleted, r.avgVisitSeconds ? Math.round(r.avgVisitSeconds / 60) : 0,
-      Number((r.distanceMeters / 1000).toFixed(1)), r.reports, r.dailyReports, r.collected,
+      Number((r.distanceMeters / 1000).toFixed(1)), r.reports, r.dailyReports,
     ]);
   }
   app.get('/api/monthly.csv', adminOnly, (req, res) => {

@@ -637,7 +637,7 @@ test('the monthly export opens in Excel as real columns, in the same order as th
   assert.match(lines[0], /^"المهندس","المنطقة","الشهر","عدد الزيارات"/);
   const rows = lines.slice(1).map(line => line.split('","'));
   for (const row of rows) {
-    assert.equal(row.length, 10, `every exported row must have 10 columns: ${row.join('|')}`);
+    assert.equal(row.length, 9, `every exported row must have 9 columns: ${row.join('|')}`);
     assert.match(row[2].replace(/"/g, ''), /^\d{4}-\d{2}$/, 'the month column must hold the month');
   }
   const visits = rows.map(row => Number(row[3]));
@@ -667,7 +667,7 @@ test('the KPI Excel export is a real workbook too', async () => {
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.match(String(res.headers['content-type']), /spreadsheetml\.sheet/);
   const sheet = xlsxEntries(res.body as Buffer).get('xl/worksheets/sheet1.xml')!;
-  assert.match(sheet, /مبالغ ميدانية قديمة غير محاسبية/);
+  assert.doesNotMatch(sheet, /مبالغ ميدانية/, 'money columns are gone from the KPI export');
 });
 
 test('the representative stops tracking and their open shift is closed', async () => {
