@@ -4,10 +4,9 @@ import { ago, formatNumber } from './session';
 import type { ManagerAlert } from './types';
 
 type Priorities = {
-  orderCount:number; unassignedCustomers:number; openVisitCount:number; emptyStockCount:number; warehouses:number; uninitialized:number;
+  orderCount:number; unassignedCustomers:number; openVisitCount:number;
   waitingOrders:{id:string;customerName:string;repName:string;sentAt:number}[];
   openVisits:{id:string;customerName:string;repName:string;checkedInAt:number}[];
-  emptyStock:{warehouseName:string;productName:string;unit:string;unitSize:string}[];
 };
 
 export default function AgentPanel({ alerts, onNavigate }: { alerts:ManagerAlert[]; onNavigate:(tab:'reports'|'live')=>void }) {

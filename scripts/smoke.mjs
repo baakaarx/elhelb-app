@@ -178,27 +178,14 @@ check('the engineer finds his customer in his own book', book.some(row => row.id
 check('and every row he is handed is his', book.every(row => row.repId === repId), JSON.stringify([...new Set(book.map(row => row.repId))]));
 check('he cannot move a customer to a colleague', (await patch(`/api/customers/${bookCustomerId}`, rep, { repId: 'someone-else' }, 'rep')).status === 403);
 
-section('independent warehouses and restricted staff');
+section('office staff accounts');
 const whStaff = await post('/api/staff', admin, { name: 'أمين مخزن اختبار', email: `warehouse-${Date.now()}@smoke.test`, password: 'WarehousePassword123!', accessScope: 'warehouse' });
-const whLogin = await post('/api/auth/login', null, { email: whStaff.body?.user?.email, password: 'WarehousePassword123!' });
-const whToken = whLogin.body?.token;
-check('warehouse staff can sign in but cannot read the office dashboard', whStaff.status === 201 && whLogin.status === 200 && (await get('/api/overview', whToken)).status === 403);
-const whA = await post('/api/warehouse/warehouses', whToken, { name: `مخزن أ ${Date.now()}` });
-const whB = await post('/api/warehouse/warehouses', whToken, { name: `مخزن ب ${Date.now()}` });
-const whItem = await post('/api/warehouse/products', whToken, { name: `صنف مخازن ${Date.now()}`, category: 'other', unit: 'عبوة' });
-const whProductId = whItem.body?.product?.id;
-const wa = whA.body?.warehouse?.id, wb = whB.body?.warehouse?.id;
-const movement = body => post('/api/warehouse/movements', whToken, { id: crypto.randomUUID(), productId: whProductId, ...body });
-const unknown = await get(`/api/warehouse/stock?warehouseId=${wa}`, whToken);
-check('unrecorded stock is not guessed to be zero', unknown.body?.stock?.find(x => x.id === whProductId)?.qty === null);
-const openingA = await movement({ kind:'opening', toWarehouseId:wa, qty:4 });
-const openingB = await movement({ kind:'opening', toWarehouseId:wb, qty:0 });
-const transfer = await movement({ kind:'transfer', fromWarehouseId:wa, toWarehouseId:wb, qty:1.5 });
-const balanceA = (await get(`/api/warehouse/stock?warehouseId=${wa}`, whToken)).body?.stock?.find(x => x.id === whProductId)?.qty;
-const balanceB = (await get(`/api/warehouse/stock?warehouseId=${wb}`, whToken)).body?.stock?.find(x => x.id === whProductId)?.qty;
-check('a transfer changes both warehouses exactly once', openingA.status === 201 && openingB.status === 201 && transfer.status === 201 && balanceA === 2.5 && balanceB === 1.5);
-check('spending more than the balance is refused', (await movement({ kind:'out', fromWarehouseId:wb, qty:2 })).status === 409);
-check('assistant priorities report real work and distinguish missing opening balances', (await get('/api/work-priorities', admin)).status === 200);
+check('a warehouse-scope account can no longer be created', whStaff.status === 400, `status ${whStaff.status}`);
+const clerkStaff = await post('/api/staff', admin, { name: 'موظف مكتب اختبار', email: `clerk-${Date.now()}@smoke.test`, password: 'ClerkPassword123!', accessScope: 'full' });
+const clerkLogin = await post('/api/auth/login', null, { email: clerkStaff.body?.user?.email, password: 'ClerkPassword123!' });
+check('an office account signs in and reads the dashboard', clerkStaff.status === 201 && clerkLogin.body?.token && (await get('/api/overview', clerkLogin.body.token)).status === 200);
+check('the warehouse endpoints are gone', (await get('/api/warehouse/warehouses', admin)).status === 404);
+check('assistant priorities report real work', (await get('/api/work-priorities', admin)).status === 200);
 
 section('a visit is a check-in, a result and a duration');
 const visitId = crypto.randomUUID();

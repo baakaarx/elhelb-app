@@ -136,7 +136,6 @@ export interface RepSummary {
   openVisit: Visit | null;
   avgVisitSeconds: number | null;
   collectionsCount: number;
-  collectionAmount: number;
   dailyReport: { id: string; status: 'new' | 'reviewed'; createdAt: number } | null;
 }
 export interface RouteResponse {

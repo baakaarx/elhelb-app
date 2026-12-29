@@ -256,6 +256,8 @@ test('every route is either in the contract or declared public', async () => {
     // The manager's browser notifications: subscribe, test, and status are office controls.
     'GET /api/push/web/status', 'POST /api/push/web/subscribe',
     'POST /api/push/web/unsubscribe', 'POST /api/push/web/test',
+    // Office account management, mounted adminOnly in app.ts.
+    'GET /api/staff/', 'POST /api/staff/', 'PATCH /api/staff/:id',
   ]);
   const engineerRoutes = new Set([
     'GET /api/health',            // liveness probes and the bootstrap screen
@@ -276,16 +278,6 @@ test('every route is either in the contract or declared public', async () => {
     'GET /api/idle-reports', 'GET /api/work-priorities',
     'GET /api/push/status', 'POST /api/push/token', 'DELETE /api/push/token',
     'GET /api/reps/:id/route',
-    // Stock and warehouse: the warehouse router is the field's whole stock surface.
-    'GET /api/warehouse/products', 'POST /api/warehouse/products',
-    'GET /api/warehouse/warehouses', 'POST /api/warehouse/warehouses', 'GET /api/warehouse/stock',
-    // The live availability view: the one warehouse read the field is allowed, guarded by an
-    // explicit path exemption in warehouse.ts rather than by this list.
-    'GET /api/warehouse/available',
-    'GET /api/warehouse/movements', 'POST /api/warehouse/movements',
-    'PATCH /api/warehouse/products/:id', 'POST /api/warehouse/settle-rejection',
-    'POST /api/warehouse/stock-items', 'GET /api/warehouse/low-stock',
-    'GET /api/warehouse/', 'POST /api/warehouse/', 'PATCH /api/warehouse/:id',
     // Daily reports are the engineer's own account of his day; he writes and reads his own.
     'POST /api/daily-reports', 'GET /api/daily-reports', 'GET /api/daily-reports/:id',
     'GET /api/daily-reports/:id/pdf', 'DELETE /api/daily-reports/:id',

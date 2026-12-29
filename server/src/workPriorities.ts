@@ -24,14 +24,7 @@ export function mountWorkPriorities(app: Express, deps: { store: Store; adminOnl
     const openVisits = store.all(`SELECT v.id,v.customer_name AS customerName,u.name AS repName,v.checked_in_at AS checkedInAt
       FROM visits v JOIN users u ON u.id=v.user_id WHERE v.status='open' ORDER BY v.checked_in_at LIMIT 10`);
     const openVisitCount = Number(store.get("SELECT COUNT(*) AS c FROM visits WHERE status='open'")?.c || 0);
-    const emptyStock = store.all(`SELECT w.name AS warehouseName,p.name AS productName,p.unit,p.unit_size AS unitSize
-      FROM warehouse_stock s JOIN products p ON p.id=s.product_id JOIN warehouses w ON w.id=s.warehouse_id
-      WHERE p.active=1 AND s.milli_qty=0 AND w.id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1) ORDER BY w.name,p.name LIMIT 20`);
-    const emptyStockCount = Number(store.get('SELECT COUNT(*) AS c FROM warehouse_stock s JOIN products p ON p.id=s.product_id WHERE p.active=1 AND s.milli_qty=0 AND s.warehouse_id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1)')?.c || 0);
-    const warehouses = Number(store.get('SELECT COUNT(*) AS c FROM warehouses WHERE id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1)')?.c || 0);
-    const uninitialized = Number(store.get(`SELECT COUNT(*) AS c FROM warehouses w CROSS JOIN products p
-      LEFT JOIN warehouse_stock s ON s.warehouse_id=w.id AND s.product_id=p.id WHERE p.active=1 AND s.product_id IS NULL AND w.id NOT IN (SELECT warehouse_id FROM damaged_warehouse_v1)`)?.c || 0);
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ waitingOrders,orderCount,unassignedCustomers,openVisits,openVisitCount,emptyStock,emptyStockCount,warehouses,uninitialized });
+    res.json({ waitingOrders,orderCount,unassignedCustomers,openVisits,openVisitCount });
   });
 }

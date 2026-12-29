@@ -4,7 +4,7 @@ export interface User {
   name: string;
   email: string;
   role: Role;
-  accessScope?: 'full' | 'warehouse';
+  accessScope?: 'full';
   phone: string;
   region: string;
   color: string;
@@ -38,8 +38,6 @@ export interface Customer {
   lostReason: string;
   active: boolean;
   /** النوع اللي بيتسعّر بيه. null = المكتب ما حددش، والطلبية يتسعّر باليد. */
-  priceTierId: string | null;
-  priceTierName: string;
   createdAt: number;
   updatedAt: number;
   repName: string;
@@ -289,7 +287,6 @@ export interface KpiRow {
   visitsCompleted: number;
   avgVisitSeconds: number | null;
   reports: number;
-  collected: number;
   dailyReports: number;
   daysWithData: number;
   lastFixAt: number | null;
@@ -308,7 +305,6 @@ export interface RepSummary {
   openVisit: Visit | null;
   avgVisitSeconds: number | null;
   collectionsCount: number;
-  collectionAmount: number;
   dailyReport: { id: string; status: 'new' | 'reviewed'; createdAt: number } | null;
 }
 export const visitPurposeLabels: Record<VisitPurpose, string> = {
@@ -329,9 +325,7 @@ export interface RepImpact {
   /** Field reports only — a collection receipt is counted below, not here. */
   reports: number;
   /** `reports` rows with type='collection' and money: a receipt, not a report. */
-  collectionReceipts: number;
   /** Those receipts in pounds. Deleting the account is refused while this is above zero. */
-  collectionAmount: number;
   dailyReports: number;
   idleReports: number;
   /** True while he has an open shift on a phone — deleting closes it. */
@@ -370,13 +364,3 @@ export interface Product {
   prices?: ProductPrice[];
 }
 
-/** رأس قائمة الأسعار: أنواع المشترى اللي المكتب يسمّيها. */
-export interface PriceTier {
-  id: string;
-  name: string;
-  position: number;
-  active: boolean;
-  /** كام صنف عليه سعر تحت النوع ده، وكام عميل بيتسعّر بيه. */
-  priced: number;
-  customers: number;
-}
