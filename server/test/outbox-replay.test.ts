@@ -205,6 +205,6 @@ test('legacy field money rejected by the server stays on the phone, with a persi
   assert.equal(result.sent, 0); assert.match(result.notice!, /المبيعات/);
   assert.equal(pending.get(saved.key)?.payload, saved.payload); assert.equal(pending.get(saved.key)?.rejected, true);
   const again = await replayOutboxActions([...pending.values()], queue, send);
-  assert.match(again.notice!, /لم تُخصم/); assert.equal(pending.get(saved.key)?.payload, saved.payload);
+  assert.match(again.notice!, /رفضها السيرفر/); assert.equal(pending.get(saved.key)?.payload, saved.payload);
 });
 

@@ -20,9 +20,9 @@ import { IDBFactory } from 'fake-indexeddb';
  * after the signal returns delivers the lot — through the real replay engine, the real phone
  * queue, and the real server routes, with the office's own confirmation checks on every reply.
  *
- * One thing deliberately does NOT leave the phone: an «order» row written by an older build.
- * Sales were removed from this product, and the replay sends kinds by name — an unknown kind is
- * held with a notice instead of being silently sent somewhere it no longer belongs.
+ * One thing deliberately leaves the phone without being sent: an «order» row written by an older
+ * build. Sales were removed from this product, so the replay drops that legacy kind outright —
+ * holding it only nagged forever. A kind this build does not know at all is still held, not sent.
  */
 const storage=new Map<string,string>();
 (globalThis as unknown as {localStorage:Storage}).localStorage={getItem:k=>storage.get(k)??null,setItem:(k,v)=>{storage.set(k,v);},removeItem:k=>{storage.delete(k);},clear:()=>storage.clear(),key:()=>null,length:0} as Storage;
@@ -67,7 +67,7 @@ test('every kind of field work survives one network cut and arrives with the sig
  const report:ReportInput={id:randomUUID(),type:'note',title:'ملاحظة من الميدان',body:'كل شيء حُفظ على الهاتف أثناء القطع',customer:'عميل محاكاة كل الشغل',amount:null,location:{lat:31.2006,lng:29.9004,accuracy:9}};
  const checkOut={id:`checkout:${visitId}`,visitId,body:{outcome:'تمت الزيارة وسُلّمت التوصيات',notes:'',amount:null,location:{lat:31.2006,lng:29.9004,accuracy:9},recordedAt:now-60000} satisfies {body:CheckOutBody&{recordedAt:number}}};
  const daily:DailyReportInput={version:1,id:randomUUID(),engineerName:'مهندس المحاكاة الشاملة',reportDate:today(),leftAt:'08:00',returnedAt:'16:00',circumstances:'يوم عمل كامل بلا إشارة',visits:[{customerName:'عميل محاكاة كل الشغل',governorate:'الغربية',district:'',village:'',phone:'',areaFeddan:null,crops:'',recommendations:'ري موفّر',outcome:'تمت الزيارة'}],signedName:'مهندس المحاكاة الشاملة',confirmed:true,location:{lat:31.2,lng:29.9,accuracy:8}};
- // An «order» row left by an older build: sales are gone, so it must be held, not sent.
+ // An «order» row left by an older build: sales are gone, so replay drops it, never sends it.
  const oldOrder={id:randomUUID(),title:'طلبية من نسخة قديمة'};
 
  const queued=[['location',walkStart],['location',walkEnd],['visit-checkin',checkIn],['report',report],['visit-checkout',checkOut],['daily-report',daily],['order',oldOrder]] as const;
@@ -91,7 +91,7 @@ test('every kind of field work survives one network cut and arrives with the sig
  const firstPass=await replayOutboxActions((await queue.snapshot(null,200)).items,queue,offlineSenders,{});
  assert.equal(firstPass.sent,0,'a dead network confirms nothing');
  assert.equal(await replayLocationOutbox(await queue.listForReplay(200),queue,async()=>offline()),0);
- assert.equal(await queue.count(),7,'every row stays on the phone until the office has it');
+ assert.equal(await queue.count(),6,'everything not yet with the office stays on the phone — except the legacy order row, which replay drops locally even with no signal');
  assert.equal(instance.store.get('SELECT COUNT(*) AS n FROM visits')?.n,0);
  assert.equal(instance.store.get('SELECT COUNT(*) AS n FROM reports')?.n,0);
  assert.equal(instance.store.get('SELECT COUNT(*) AS n FROM daily_reports')?.n,0);
@@ -133,8 +133,8 @@ assert.equal(secondPass.sent,4,'the visit, its result, the note and the signed d
  assert.equal(await queue.count('report'),0);
  assert.equal(await queue.count('daily-report'),0);
  assert.equal(await queue.count('location'),0);
- assert.equal(await queue.count('order'),1,'the legacy order stays held on the phone — sales are gone, nothing sends it');
- assert.match(secondPass.notice??'',/نسخة تانية/,'the held row is surfaced to the engineer, not swallowed');
+ assert.equal(await queue.count('order'),0,'the legacy order row is dropped by replay — sales are gone, holding it only nagged');
+ assert.doesNotMatch(secondPass.notice??'',/نسخة تانية/,'dropping the dead kind is not surfaced as a warning');
 
  // ── What the office now holds: the whole stretch, with the times the phone kept. ──
  const visit=instance.store.get('SELECT status,outcome,checked_in_at,checked_out_at,customer_id,purpose FROM visits WHERE id=?',visitId) as Record<string,unknown>;

@@ -18,9 +18,10 @@ class MemoryQueue {
 const at = { key: 'a', attempts: 0, createdAt: 1 } as const;
 const orderPayload = (visitId: string) => ({ customerId: randomUUID(), visitId, lines: [{ productId: randomUUID(), quantity: 2 }], note: 'طلبية' });
 
-test('an order waits while its visit can still arrive', async () => {
-  // The other half of the rule: a check-in that failed with a retryable error must still hold its
-  // dependent order back, or the office receives a sale attached to a visit it has not seen yet.
+test('a legacy order row is dropped by replay, never sent behind its visit', async () => {
+  // Sales are gone and nothing creates this kind any more, so the old «order waits for its visit»
+  // rule is retired with it: the row is dropped on the spot instead of being held — and nagged
+  // about — forever. The check-in itself still waits for the network, untouched.
   const visitId = randomUUID();
   const queue = new MemoryQueue([
     { ...at, key: 'visit', kind: 'visit-checkin', payload: JSON.stringify({ id: visitId, customerId: randomUUID(), location: { lat: 31.2, lng: 29.9, accuracy: 5 }, recordedAt: 1 }) },
@@ -32,9 +33,9 @@ test('an order waits while its visit can still arrive', async () => {
     checkOut: async () => {}, report: async () => {}, dailyReport: async () => {},
     createOrder: async order => { sent.push(order); },
   }, {});
-  assert.equal(sent.length, 0, 'the order stays behind a visit that can still succeed');
-  assert.ok(queue.items.some(item => item.key === 'order'));
-  assert.ok(queue.items.every(item => item.kind !== 'order' || JSON.parse(item.payload).visitId === visitId), 'and nothing was detached from it');
+  assert.equal(sent.length, 0, 'the order is never sent');
+  assert.ok(!queue.items.some(item => item.key === 'order'), 'the legacy order row was dropped, not held');
+  assert.ok(queue.items.some(item => item.key === 'visit'), 'the check-in itself is untouched and still retryable');
 });
 
 test('the office sees what a phone is holding', async () => {

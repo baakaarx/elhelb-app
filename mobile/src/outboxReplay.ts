@@ -63,11 +63,7 @@ export async function replayOutboxActions(
 
     if (item.rejected && !options.retryRejected) {
       if (item.kind === 'visit-checkin') checkInsToRetry.add((payload as QueuedCheckIn).id);
-      const oldFieldMoney = (item.kind === 'visit-checkout' && Number((payload as QueuedCheckOut).body?.amount) > 0)
-        || (item.kind === 'report' && ((payload as ReportInput).type === 'collection' || Number((payload as ReportInput).amount) > 0));
-      notice ||= oldFieldMoney
-        ? 'بيانات تحصيل ميداني قديمة لم تُرسل وما زالت محفوظة على الهاتف، ولم تُخصم من حساب العميل. لا تحذف البيانات؛ راجع فريق المبيعات للدفع ومساعدة المكتب للبيانات المعلقة.'
-        : 'هناك بيانات محفوظة رفضها السيرفر؛ ما زالت على الهاتف ولم نكرر إرسالها تلقائيًا. افتح «حسابي» واضغط «مزامنة الآن» لإعادة المحاولة.';
+      notice ||= 'هناك بيانات محفوظة رفضها السيرفر؛ ما زالت على الهاتف ولم نكرر إرسالها تلقائيًا. افتح «حسابي» واضغط «مزامنة الآن» لإعادة المحاولة.';
       continue;
     }
     if (item.kind === 'visit-checkout') {
@@ -90,6 +86,14 @@ export async function replayOutboxActions(
       // Named, not fallen into: the last branch used to be «anything else», and a kind added without
       // a line here would have been silently replayed as a daily report.
       else if (item.kind === 'daily-report') await send.dailyReport(payload as DailyReportInput);
+      else if (item.kind === 'order') {
+        // Sales are gone and nothing creates this kind any more: a row an older build queued can
+        // never be delivered, so holding it only nagged «saved on the phone» forever. Drop it.
+        // A kind this build does not know at all still falls through to the notice below — a newer
+        // app's row must survive an older build reading the queue.
+        await queue.remove(item.key);
+        continue;
+      }
       else {
         notice ||= 'في بيانات محفوظة من نسخة تانية من التطبيق؛ ما زالت على الهاتف ولم تُرسل. حدّث التطبيق أو اطلب مساعدة.';
         continue;

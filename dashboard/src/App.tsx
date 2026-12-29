@@ -13,6 +13,7 @@ import Reports from './Reports';
 import Performance from './Performance';
 import AgentPanel from './AgentPanel';
 import Monthly from './Monthly';
+import Customers from './Customers';
 import Warehouses from './Warehouses';
 import Staff from './Staff';
 import SearchableList from './SearchableList';
@@ -20,12 +21,13 @@ import type { IdleReport, ManagerAlert, Overview, Rep, RepImpact, RouteResponse,
 import ConfirmAction from './ConfirmAction';
 import { visitPurposeLabels } from './types';
 
-type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'team' | 'account' | 'agent' | 'staff';
+type Tab = 'live' | 'performance' | 'monthly' | 'reports' | 'customers' | 'team' | 'account' | 'agent' | 'staff';
 const tabs: { id: Tab; label: string }[] = [
   { id: 'live', label: 'مركز العمليات (GPS)' },
   { id: 'monthly', label: 'سجل الفريق' },
   { id: 'performance', label: 'KPI' },
   { id: 'reports', label: 'الزيارات والتقارير' },
+  { id: 'customers', label: 'العملاء' },
   { id: 'staff', label: 'حسابات المكتب' },
   { id: 'team', label: 'فريق الميدان' },
   { id: 'agent', label: 'المساعد الذكي' },
@@ -580,6 +582,7 @@ export default function App() {
         {tab === 'performance' && <Performance reps={reps} staleGpsMinutes={overview?.staleGpsMinutes ?? 10} timezone={overview?.timezone} />}
         {tab === 'monthly' && <Monthly reps={reps} timezone={overview?.timezone} />}
         {tab === 'reports' && <Reports reps={reps} onReviewed={refresh} version={reportsVersion} timezone={overview?.timezone} />}
+        {tab === 'customers' && <Customers />}
         {tab === 'staff' && <Staff />}
   {tab === 'team' && <Team reps={reps} onChange={refresh} timezone={overview?.timezone} onAddWarehouseStaff={()=>navigate('staff')} minimumPasswordLength={passwordPolicy?.repMinimumLength ?? null} />}
         {tab === 'agent' && <AgentPanel alerts={alerts} onNavigate={navigate} />}
