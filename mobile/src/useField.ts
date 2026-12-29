@@ -125,10 +125,9 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
     const value = await queuedVisitState(user.id);
     if (mounted.current && currentUserId.current === user.id) setQueuedVisits(value);
   }, [user?.id]);
-  const pendingVisitNotice = (visits: number, orders: number) => [
-    visits > 0 ? `هناك ${visits} زيارة محفوظة على الهاتف ولم نتأكد من وصولها للسيرفر بعد.` : '',
-    orders > 0 ? `هناك ${orders} طلبية محفوظة على الهاتف ولم نتأكد من وصولها للمكتب بعد.` : '',
-  ].filter(Boolean).join(' ');
+  const pendingVisitNotice = (visits: number) => (
+    visits > 0 ? `هناك ${visits} زيارة محفوظة على الهاتف ولم نتأكد من وصولها للسيرفر بعد.` : ''
+  );
   /**
    * True while one sync tick is still running.
    *
@@ -287,7 +286,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
           // Cleared as soon as the server accepts the fixes again, so a fixed clock does not
           // leave a stale warning pinned to the screen all day.
           setSyncNotice(result.notice ?? '');
-          setOfflineNotice(pendingVisitNotice(result.pendingVisits, result.pendingOrders));
+          setOfflineNotice(pendingVisitNotice(result.pendingVisits));
         }
         await refreshQueuedVisits().catch(() => undefined);
         // If the OS killed the background service mid-shift, the engineer must know now —
@@ -304,7 +303,7 @@ export function useField(user: User | null, onSessionExpired: () => void): Field
       if (isCurrent()) {
         setPending(result.pending);
         setSyncNotice(result.notice ?? '');
-        setOfflineNotice(pendingVisitNotice(result.pendingVisits, result.pendingOrders));
+        setOfflineNotice(pendingVisitNotice(result.pendingVisits));
       }
     }).catch(() => { if (isCurrent()) setSyncNotice('تعذر قراءة أو مزامنة البيانات المحفوظة على الهاتف. حالة المزامنة غير مؤكدة؛ لا تمسح بيانات التطبيق واطلب المساعدة.'); });
     return () => { active = false; clearInterval(timer); };
