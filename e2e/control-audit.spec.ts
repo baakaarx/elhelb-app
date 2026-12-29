@@ -3,12 +3,12 @@ import {signInAsManager} from './helpers';
 import {E2E_ADMIN, E2E_API} from './fixtures';
 import {randomUUID} from 'node:crypto';
 
-test('تغيير كلمة مرور حساب المخازن وإيقافه وإعادة تفعيله من الواجهة',async({page})=>{
+test('تغيير كلمة مرور حساب مكتب وإيقافه وإعادة تفعيله من الواجهة',async({page})=>{
  await signInAsManager(page);
  const token=await page.evaluate(()=>localStorage.getItem('mandoub.token'));
  const headers={'X-Mandoub-Token':token!,'X-Mandoub-Client':'admin'};
- const email=`staff-controls-${Date.now()}@test.example`,oldPassword='WarehousePassword123!',newPassword='NewWarehousePassword123!';
- const created=await page.request.post('/api/staff',{headers,data:{name:'حساب أزرار اختبار',email,password:oldPassword,accessScope:'warehouse'}});
+ const email=`staff-controls-${Date.now()}@test.example`,oldPassword='ClerkPassword123!',newPassword='NewClerkPassword123!';
+ const created=await page.request.post('/api/staff',{headers,data:{name:'حساب أزرار اختبار',email,password:oldPassword}});
  expect(created.status(),await created.text()).toBe(201);
  await page.getByRole('button',{name:'حسابات المكتب',exact:true}).click();
  const row=page.locator('.staff-row').filter({hasText:email});await row.getByRole('button',{name:'كلمة مرور جديدة'}).click();

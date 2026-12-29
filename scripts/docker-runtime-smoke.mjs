@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Run only inside an isolated, newly created Docker test container with its own empty /data.
-// This writes customers, stock and a sale. Never run against a real installation.
+// This writes a customer and a staff account. Never run against a real installation.
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 
 if (process.env.CI_DOCKER_SMOKE !== '1' || !process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) {
@@ -23,10 +22,11 @@ async function json(method,path,body,expected=200){
 const login=await json('POST','/api/auth/login',{email:process.env.ADMIN_EMAIL,password:process.env.ADMIN_PASSWORD});
 token=login.token;assert.ok(token,'missing test login token');
 const agent=await json('GET','/api/agent/status');assert.equal(agent.ready,true,'agent skills are missing');assert.ok(agent.skills.some(s=>s.id==='elhelp-agent-core'),'core skill is missing');
-const warehouse=(await json('POST','/api/warehouse/warehouses',{name:'مخزن اختبار Docker'},201)).warehouse;
 const customer=(await json('POST','/api/customers',{name:'عميل اختبار Docker'},201)).customer;
-const product=(await json('POST','/api/warehouse/products',{name:'صنف اختبار Docker',category:'other',unit:'عبوة'},201)).product;
-await json('POST','/api/warehouse/movements',{id:randomUUID(),kind:'opening',productId:product.id,toWarehouseId:warehouse.id,qty:2},201);
-const moves=await json('GET',`/api/warehouse/movements?warehouseId=${warehouse.id}`);
-assert.ok(moves.movements.some(m=>m.kind==='opening'),'the opening movement is missing');
-console.log('Docker runtime smoke: health, agent skills and warehouse movement passed.');
+assert.ok(customer.id,'the customer was not created');
+// The warehouse feature is gone: its endpoints answer 404 and a warehouse-scope
+// staff account can no longer be created, while a normal office account can.
+await json('GET','/api/warehouse/warehouses',undefined,404);
+await json('POST','/api/staff',{name:'أمين مخزن Docker',email:`warehouse-${Date.now()}@docker-smoke.test`,password:'WarehousePassword123!',accessScope:'warehouse'},400);
+await json('POST','/api/staff',{name:'موظف مكتب Docker',email:`clerk-${Date.now()}@docker-smoke.test`,password:'ClerkPassword123!'},201);
+console.log('Docker runtime smoke: health, agent skills, customer and staff accounts passed.');

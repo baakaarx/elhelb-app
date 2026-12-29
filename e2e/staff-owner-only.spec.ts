@@ -57,7 +57,7 @@ test('a full-scope clerk who is not the owner sees no account controls that the 
     const response = await fetch('/api/staff', {
       method: 'POST',
       headers: { 'X-Mandoub-Token': token || '', 'X-Mandoub-Client': 'admin', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'محاولة', email: 'attempt@test.example', password: 'WhateverPassword123!', accessScope: 'warehouse' }),
+      body: JSON.stringify({ name: 'محاولة', email: 'attempt@test.example', password: 'WhateverPassword123!' }),
     });
     return response.status;
   });
