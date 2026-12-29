@@ -39,7 +39,7 @@ test('a full-scope clerk who is not the owner sees no account controls that the 
   await expect(page.getByRole('heading', { level: 1, name: 'مركز العمليات (GPS)' })).toBeVisible();
 
   await page.getByRole('button', { name: 'حسابات المكتب', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'حسابات المكتب' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'حسابات المكتب' })).toBeVisible();
 
   // The account list still loads — it carries this clerk's own row — and says so.
   await expect(page.locator('.staff-row').first()).toBeVisible();
